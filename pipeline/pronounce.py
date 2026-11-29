@@ -42,6 +42,9 @@ WORDS = {
     "lsclusters": "L-S clusters", "PGDG": "P-G-D-G",
     "fsync": "F-sync", "systemctl": "system control", "sudo": "soo-doo",
     "etcd": "E-T-C-D",
+    # system catalogs (ep 27)
+    "relkind": "rel kind", "relpages": "rel pages", "reltuples": "rel tuples", "relname": "rel name",
+    "nspname": "N-S-P name", "regclass": "reg class", "rolpassword": "role password",
     # signals (ep 15)
     "SIGHUP": "sig-hup", "SIGKILL": "sig-kill", "SIGTERM": "sig-term",
     # acronyms
