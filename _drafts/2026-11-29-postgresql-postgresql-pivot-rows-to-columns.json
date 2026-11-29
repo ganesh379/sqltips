@@ -1,0 +1,1028 @@
+{
+  "schemaVersion": 1,
+  "title": "PostgreSQL Pivot Rows to Columns: FILTER, crosstab and More",
+  "slug": "postgresql-pivot-rows-to-columns",
+  "category": "postgresql",
+  "description": "Pivot rows to columns in PostgreSQL with FILTER, crosstab() and \\crosstabview. Real output, the crosstab gap trap, dynamic columns and unpivot.",
+  "focusKeyword": "postgresql pivot rows to columns",
+  "tags": [
+    "postgresql",
+    "pivot",
+    "crosstab",
+    "aggregate-functions",
+    "sql"
+  ],
+  "related": [
+    "/posts/postgresql/postgresql-jsonb-query/",
+    "/posts/postgresql/postgresql-dba-part-4-psql-commands/",
+    "/posts/postgresql/postgresql-distinct-on/"
+  ],
+  "sources": [
+    {
+      "title": "PostgreSQL 18 docs: tablefunc (crosstab)",
+      "url": "https://www.postgresql.org/docs/18/tablefunc.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Value Expressions, Aggregate Expressions (FILTER, ORDER BY)",
+      "url": "https://www.postgresql.org/docs/18/sql-expressions.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Aggregate Functions",
+      "url": "https://www.postgresql.org/docs/18/functions-aggregate.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: psql (\\crosstabview, \\gexec)",
+      "url": "https://www.postgresql.org/docs/18/app-psql.html"
+    }
+  ],
+  "reviewNotes": "Regular Sunday article (not a series part). TESTED ON PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS, NOT on 18: the PGDG repository was reachable but postgresql-18 could not be installed because its dependency liburing2 comes from the Ubuntu archive, which the sandbox network blocks (same as previous runs). Docs followed: PostgreSQL 18 pages (/docs/18/). All outputs are real psql output from 16.15; FILTER, ROLLUP/GROUPING, tablefunc 1.0 crosstab, jsonb_object_agg with ORDER BY, \\crosstabview and \\gexec are unchanged in the 18 docs, so nothing is captioned as expected, but please re-run the crosstab error examples on 18 to confirm the error wording. The statement that tablefunc ships inside the postgresql-18 PGDG package (no separate contrib package) is from Debian/PGDG packaging knowledge, not the docs; please confirm. The \\gexec output block shows only the final result (psql prints the generated query's result, not the SQL). Topic chosen from Google autocomplete ('postgresql pivot rows to columns', 'pivot table dynamic columns', 'pivot table without crosstab'); top results mostly skip the one-argument crosstab gap problem and show little real output. MERGE was considered but the upsert draft already covers it in part.",
+  "generatedAt": "2026-11-29T13:30:00Z",
+  "blocks": [
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "PostgreSQL has no <code class=\"inline-code\">PIVOT</code> keyword, but you can still turn rows into columns in three ways: conditional aggregation with <code class=\"inline-code\">FILTER</code>, the <code class=\"inline-code\">crosstab()</code> function from the <code class=\"inline-code\">tablefunc</code> extension, or the <code class=\"inline-code\">\\crosstabview</code> command in psql. For most reports the first one is the best choice: it is plain SQL, needs no extension, and handles missing values correctly."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This guide builds one small sales table and pivots it with every method, with the real output after each query. You will also see the classic <code class=\"inline-code\">crosstab()</code> trap that silently puts numbers in the wrong column, how to pivot when you do not know the column names in advance, and how to unpivot columns back into rows."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "What pivoting means",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Pivoting takes values that are stored down a column and spreads them across the page as separate columns. A sales table stores one row per sale with a quarter column. A manager wants one row per region with Q1, Q2, Q3 and Q4 side by side. That reshaping is a pivot."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "SQL needs to know every output column when the query is planned. That is why PostgreSQL cannot create columns on the fly from data, and why every method below makes you name the columns, either in the query or by generating the query first."
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Method",
+            "Needs extension",
+            "Missing values",
+            "Best for"
+          ],
+          [
+            "sum(...) FILTER (WHERE ...)",
+            "No",
+            "Correct (NULL)",
+            "Most reports, views, application queries"
+          ],
+          [
+            "sum(CASE WHEN ...)",
+            "No",
+            "Correct",
+            "SQL that must also run on other databases"
+          ],
+          [
+            "crosstab(source, categories)",
+            "tablefunc",
+            "Correct (NULL)",
+            "Many columns from a pre-aggregated query"
+          ],
+          [
+            "crosstab(source) one argument",
+            "tablefunc",
+            "Values shift left",
+            "Only when no row has gaps"
+          ],
+          [
+            "\\crosstabview",
+            "No (psql only)",
+            "Empty cell",
+            "Quick looks at data in the terminal"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Sample setup",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Create a scratch database and this table to follow along. Note the gaps: South has no Q2 sales and West has nothing in Q1 or Q3. North and West also have more than one sale in the same quarter, so the pivot has to add them up."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE TABLE sales (\n    sale_id  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    region   text    NOT NULL,\n    quarter  text    NOT NULL,\n    amount   numeric(10,2) NOT NULL\n);\n\nINSERT INTO sales (region, quarter, amount) VALUES\n  ('North', 'Q1', 1200.00), ('North', 'Q1',  300.00),\n  ('North', 'Q2',  950.00), ('North', 'Q3', 1100.00),\n  ('North', 'Q4', 1400.00),\n  ('South', 'Q1',  800.00), ('South', 'Q3',  700.00),\n  ('South', 'Q4',  650.00),\n  ('West',  'Q2',  500.00), ('West',  'Q2',  250.00),\n  ('West',  'Q4',  900.00);",
+        "caption": "Sample table with gaps and repeated quarters"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Here is the data in its normal, long shape, one row per region and quarter:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region, quarter, sum(amount) AS total\n  FROM sales\n GROUP BY region, quarter\n ORDER BY region, quarter;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region | quarter |  total\n--------+---------+---------\n North  | Q1      | 1500.00\n North  | Q2      |  950.00\n North  | Q3      | 1100.00\n North  | Q4      | 1400.00\n South  | Q1      |  800.00\n South  | Q3      |  700.00\n South  | Q4      |  650.00\n West   | Q2      |  750.00\n West   | Q4      |  900.00\n(9 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Nine rows, and three of the twelve region and quarter combinations are missing. The goal is three rows with four quarter columns."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Method 1: pivot with FILTER (recommended)",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "An aggregate with a <code class=\"inline-code\">FILTER</code> clause only sees the rows that match its condition. The PostgreSQL documentation puts it simply: only the input rows for which the filter clause evaluates to true are fed to the aggregate function, and the other rows are discarded. So you write one aggregate per output column, each filtered to one quarter, and group by the row label."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region,\n       sum(amount) FILTER (WHERE quarter = 'Q1') AS q1,\n       sum(amount) FILTER (WHERE quarter = 'Q2') AS q2,\n       sum(amount) FILTER (WHERE quarter = 'Q3') AS q3,\n       sum(amount) FILTER (WHERE quarter = 'Q4') AS q4,\n       sum(amount)                               AS year_total\n  FROM sales\n GROUP BY region\n ORDER BY region;",
+        "caption": "Rows to columns with FILTER"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1    |   q2   |   q3    |   q4    | year_total\n--------+---------+--------+---------+---------+------------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00 |    4950.00\n South  |  800.00 |        |  700.00 |  650.00 |    2150.00\n West   |         | 750.00 |         |  900.00 |    1650.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Each region is one row, the two North Q1 sales were added into 1500.00, and every gap is in the right column. The empty cells are NULL, because <code class=\"inline-code\">sum</code> of no rows returns NULL, not zero. A total column costs nothing extra: it is just another aggregate without a filter."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Show 0 instead of NULL",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Reports usually want 0 in the empty cells. Wrap each aggregate in <code class=\"inline-code\">coalesce</code>, which the documentation suggests for exactly this case:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region,\n       coalesce(sum(amount) FILTER (WHERE quarter = 'Q1'), 0) AS q1,\n       coalesce(sum(amount) FILTER (WHERE quarter = 'Q2'), 0) AS q2,\n       coalesce(sum(amount) FILTER (WHERE quarter = 'Q3'), 0) AS q3,\n       coalesce(sum(amount) FILTER (WHERE quarter = 'Q4'), 0) AS q4\n  FROM sales\n GROUP BY region\n ORDER BY region;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1    |   q2   |   q3    |   q4\n--------+---------+--------+---------+---------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00\n South  |  800.00 |      0 |  700.00 |  650.00\n West   |       0 | 750.00 |       0 |  900.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The zeros print as <code class=\"inline-code\">0</code> rather than <code class=\"inline-code\">0.00</code> because the literal 0 has no decimal places. Use <code class=\"inline-code\">0.00</code> in the <code class=\"inline-code\">coalesce</code> if the display matters."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "The CASE version for portable SQL",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Before <code class=\"inline-code\">FILTER</code> existed, people wrote the same pivot with <code class=\"inline-code\">CASE</code> inside the aggregate. It gives the same result and works on almost every database, so it is useful when the query must also run on Oracle or MySQL:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region,\n       sum(CASE WHEN quarter = 'Q1' THEN amount ELSE 0 END) AS q1,\n       sum(CASE WHEN quarter = 'Q2' THEN amount ELSE 0 END) AS q2,\n       sum(CASE WHEN quarter = 'Q3' THEN amount ELSE 0 END) AS q3,\n       sum(CASE WHEN quarter = 'Q4' THEN amount ELSE 0 END) AS q4\n  FROM sales\n GROUP BY region\n ORDER BY region;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1    |   q2   |   q3    |   q4\n--------+---------+--------+---------+---------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00\n South  |  800.00 |      0 |  700.00 |  650.00\n West   |       0 | 750.00 |       0 |  900.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "In PostgreSQL, prefer <code class=\"inline-code\">FILTER</code>: the condition sits apart from the value, so the query is easier to read, and it works with any aggregate, including <code class=\"inline-code\">count(*)</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Different aggregates per column",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Nothing forces every column to use the same function or the same condition. Here one query counts orders per half year and finds the largest Q4 sale:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region,\n       count(*) FILTER (WHERE quarter IN ('Q1','Q2')) AS h1_orders,\n       count(*) FILTER (WHERE quarter IN ('Q3','Q4')) AS h2_orders,\n       max(amount) FILTER (WHERE quarter = 'Q4')      AS biggest_q4_sale\n  FROM sales\n GROUP BY region\n ORDER BY region;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region | h1_orders | h2_orders | biggest_q4_sale\n--------+-----------+-----------+-----------------\n North  |         3 |         2 |         1400.00\n South  |         1 |         2 |          650.00\n West   |         2 |         1 |          900.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Note that <code class=\"inline-code\">count</code> returns 0, not NULL, when no rows match. It is the one aggregate in the list that never returns NULL for an empty group."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Add a grand total row",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">GROUP BY ROLLUP (region)</code> adds one extra row that aggregates all regions. In that row <code class=\"inline-code\">region</code> is NULL, so give it a label with <code class=\"inline-code\">coalesce</code> and sort it last with <code class=\"inline-code\">GROUPING(region)</code>, which returns 1 for the rollup row and 0 for the others:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT coalesce(region, 'All regions') AS region,\n       sum(amount) FILTER (WHERE quarter = 'Q1') AS q1,\n       sum(amount) FILTER (WHERE quarter = 'Q2') AS q2,\n       sum(amount) FILTER (WHERE quarter = 'Q3') AS q3,\n       sum(amount) FILTER (WHERE quarter = 'Q4') AS q4\n  FROM sales\n GROUP BY ROLLUP (region)\n ORDER BY GROUPING(region), region;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "   region    |   q1    |   q2    |   q3    |   q4\n-------------+---------+---------+---------+---------\n North       | 1500.00 |  950.00 | 1100.00 | 1400.00\n South       |  800.00 |         |  700.00 |  650.00\n West        |         |  750.00 |         |  900.00\n All regions | 2300.00 | 1700.00 | 1800.00 | 2950.00\n(4 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Method 2: pivot with crosstab() from tablefunc",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">crosstab()</code> is a function in the <code class=\"inline-code\">tablefunc</code> extension, which ships with PostgreSQL as a contrib module. On Ubuntu with the PGDG packages it is already installed with <code class=\"inline-code\">postgresql-18</code>; you only need to enable it in each database where you use it. The module is marked trusted, so a non-superuser with <code class=\"inline-code\">CREATE</code> privilege on the database can enable it."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE EXTENSION IF NOT EXISTS tablefunc;\n\\dx tablefunc",
+        "caption": "Enable tablefunc in the current database"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE EXTENSION\n                               List of installed extensions\n   Name    | Version | Schema |                        Description\n-----------+---------+--------+------------------------------------------------------------\n tablefunc | 1.0     | public | functions that manipulate whole tables, including crosstab\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">crosstab()</code> takes your query as a text string and returns <code class=\"inline-code\">setof record</code>, so you must describe the output columns yourself in an <code class=\"inline-code\">AS ct(...)</code> list after the call. The source query must return three columns: the row label, the category and the value."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "The one-argument trap",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The simplest form, <code class=\"inline-code\">crosstab(source_sql)</code>, looks like it works. Run it on our data:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT *\n  FROM crosstab(\n    $$SELECT region, quarter, sum(amount)\n        FROM sales\n       GROUP BY region, quarter\n       ORDER BY 1, 2$$\n  ) AS ct(region text, q1 numeric, q2 numeric, q3 numeric, q4 numeric);",
+        "caption": "One-argument crosstab: wrong result when there are gaps"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1    |   q2   |   q3    |   q4\n--------+---------+--------+---------+---------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00\n South  |  800.00 | 700.00 |  650.00 |\n West   |  750.00 | 900.00 |         |\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "North is right, but South's Q3 sales (700.00) now sit under <code class=\"inline-code\">q2</code>, and West's Q2 sales sit under <code class=\"inline-code\">q1</code>. No error, just wrong numbers. The documentation explains why: this form ignores the category column completely and fills the value columns left to right with whatever rows each group has. If a group has fewer rows than output columns, the extra columns become NULL."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "warning",
+        "title": "Use the two-argument form",
+        "text": "Only use one-argument crosstab() when every row label is guaranteed to have every category. On real data with gaps it moves values into the wrong columns without any warning."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "The correct two-argument form",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">crosstab(source_sql, category_sql)</code> takes a second query that lists the categories, one per output column, in the order of your column list. Now each value goes to the column whose category matches, and missing categories become NULL:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT *\n  FROM crosstab(\n    $$SELECT region, quarter, sum(amount)\n        FROM sales\n       GROUP BY region, quarter\n       ORDER BY 1$$,\n    $$VALUES ('Q1'), ('Q2'), ('Q3'), ('Q4')$$\n  ) AS ct(region text, q1 numeric, q2 numeric, q3 numeric, q4 numeric);",
+        "caption": "Two-argument crosstab: correct pivot"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1    |   q2   |   q3    |   q4\n--------+---------+--------+---------+---------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00\n South  |  800.00 |        |  700.00 |  650.00\n West   |         | 750.00 |         |  900.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This matches the FILTER result. The rules from the documentation that matter in practice:"
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "The source query needs <code class=\"inline-code\">ORDER BY 1</code> so all rows for one region arrive together. Rows for the same label that are not next to each other produce separate output rows.",
+            "items": []
+          },
+          {
+            "content": "Aggregate in the source query. crosstab() does not add values up; give it one value per label and category.",
+            "items": []
+          },
+          {
+            "content": "The category query must return exactly one column, at least one row and no duplicate values.",
+            "items": []
+          },
+          {
+            "content": "The value columns in the AS list must have the type of the value column, and there must be exactly as many of them as the category query returns rows, in the same order.",
+            "items": []
+          },
+          {
+            "content": "A category that is not in the category list is silently ignored.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Dollar quoting (<code class=\"inline-code\">$$ ... $$</code>) keeps the inner queries readable. With normal single quotes you would have to double every quote inside them, as in <code class=\"inline-code\">''Q1''</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Method 3: \\crosstabview in psql",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "When you only want to look at a pivot in the terminal, psql can do it with no SQL changes. Write a normal query that returns three columns and end it with <code class=\"inline-code\">\\crosstabview</code> instead of a semicolon. The first column becomes the row header and the second becomes the column header:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region, quarter, sum(amount) AS total\n  FROM sales\n GROUP BY region, quarter\n ORDER BY region, quarter\n\\crosstabview",
+        "caption": "Run in psql"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   Q1    |   Q2   |   Q3    |   Q4\n--------+---------+--------+---------+---------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00\n South  |  800.00 |        |  700.00 |  650.00\n West   |         | 750.00 |         |  900.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Swap the first two columns and you get the transposed view, with one row per quarter and one column per region:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT quarter, region, sum(amount) AS total\n  FROM sales\n GROUP BY region, quarter\n ORDER BY 1, 2\n\\crosstabview",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " quarter |  North  | South  |  West\n---------+---------+--------+--------\n Q1      | 1500.00 | 800.00 |\n Q2      |  950.00 |        | 750.00\n Q3      | 1100.00 | 700.00 |\n Q4      | 1400.00 | 650.00 | 900.00\n(4 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The column headers come from the data, so <code class=\"inline-code\">\\crosstabview</code> is the only method here that picks up new categories automatically. The catch is that it is a psql display feature: an application, a view or another client never sees these columns. If two rows land in the same cell, psql refuses, so aggregate first. Without the <code class=\"inline-code\">GROUP BY</code>:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "\\crosstabview: query result contains multiple data values for row \"North\", column \"Q1\"",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The <a href=\"/posts/postgresql/postgresql-dba-part-4-psql-commands/\">psql commands guide</a> covers more meta-commands like this one."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Dynamic pivot: when you do not know the columns",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "If the categories change (new products, new months), hard-coding columns means editing the query each time. Because SQL needs the columns at planning time, the answer is two steps: first generate the pivot query from the data, then run it. <code class=\"inline-code\">string_agg</code> builds one <code class=\"inline-code\">FILTER</code> expression per distinct category, and <code class=\"inline-code\">format</code> with <code class=\"inline-code\">%L</code> (a quoted literal) and <code class=\"inline-code\">%I</code> (a quoted identifier) keeps the generated SQL safe from odd values:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT format(\n  'SELECT region, %s FROM sales GROUP BY region ORDER BY region',\n  string_agg(format('sum(amount) FILTER (WHERE quarter = %L) AS %I',\n                    quarter, lower(quarter)), ', ' ORDER BY quarter)\n) AS pivot_sql\nFROM (SELECT DISTINCT quarter FROM sales) AS q;",
+        "caption": "Generate the pivot query"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " SELECT region, sum(amount) FILTER (WHERE quarter = 'Q1') AS q1, sum(amount) FILTER (WHERE quarter = 'Q2') AS q2, sum(amount) FILTER (WHERE quarter = 'Q3') AS q3, sum(amount) FILTER (WHERE quarter = 'Q4') AS q4 FROM sales GROUP BY region ORDER BY region\n(1 row)",
+        "caption": "Output (the generated SQL, shown without the column header)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "In psql, end the same query with <code class=\"inline-code\">\\gexec</code> instead of a semicolon. psql runs each value in the result as a statement, so you get the pivot directly:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1    |   q2   |   q3    |   q4\n--------+---------+--------+---------+---------\n North  | 1500.00 | 950.00 | 1100.00 | 1400.00\n South  |  800.00 |        |  700.00 |  650.00\n West   |         | 750.00 |         |  900.00\n(3 rows)",
+        "caption": "Output of the generated query run with \\gexec"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "In application code, run the first query, read the string, and execute it as a second statement. Inside PL/pgSQL you can <code class=\"inline-code\">RETURN QUERY EXECUTE</code> it, but a function still has to declare its output columns, which defeats the purpose. A common alternative is to return one <code class=\"inline-code\">jsonb</code> object per row instead of real columns, which any client can read:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT region,\n       jsonb_object_agg(quarter, total ORDER BY quarter) AS by_quarter\n  FROM (SELECT region, quarter, sum(amount) AS total\n          FROM sales GROUP BY region, quarter) AS t\n GROUP BY region\n ORDER BY region;",
+        "caption": "Pivot into a JSON object per row"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |                         by_quarter\n--------+-------------------------------------------------------------\n North  | {\"Q1\": 1500.00, \"Q2\": 950.00, \"Q3\": 1100.00, \"Q4\": 1400.00}\n South  | {\"Q1\": 800.00, \"Q3\": 700.00, \"Q4\": 650.00}\n West   | {\"Q2\": 750.00, \"Q4\": 900.00}\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Missing quarters are simply absent from the object. See <a href=\"/posts/postgresql/postgresql-jsonb-query/\">PostgreSQL JSONB queries</a> for reading values back out."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Unpivot: columns back to rows",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The reverse job, turning <code class=\"inline-code\">q1</code>..<code class=\"inline-code\">q4</code> columns into rows, comes up when you load a spreadsheet-shaped table. PostgreSQL has no <code class=\"inline-code\">UNPIVOT</code> keyword either, but a <code class=\"inline-code\">LATERAL</code> join to a <code class=\"inline-code\">VALUES</code> list does it cleanly. First make a wide table from our pivot:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE TABLE sales_wide AS\nSELECT region,\n       sum(amount) FILTER (WHERE quarter = 'Q1') AS q1,\n       sum(amount) FILTER (WHERE quarter = 'Q2') AS q2,\n       sum(amount) FILTER (WHERE quarter = 'Q3') AS q3,\n       sum(amount) FILTER (WHERE quarter = 'Q4') AS q4\n  FROM sales\n GROUP BY region;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "SELECT 3",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Now each wide row joins to a four-row VALUES list built from its own columns:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT w.region, v.quarter, v.amount\n  FROM sales_wide AS w\n CROSS JOIN LATERAL (VALUES ('Q1', w.q1),\n                            ('Q2', w.q2),\n                            ('Q3', w.q3),\n                            ('Q4', w.q4)) AS v(quarter, amount)\n WHERE v.amount IS NOT NULL\n ORDER BY w.region, v.quarter;",
+        "caption": "Unpivot with CROSS JOIN LATERAL (VALUES ...)"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region | quarter | amount\n--------+---------+---------\n North  | Q1      | 1500.00\n North  | Q2      |  950.00\n North  | Q3      | 1100.00\n North  | Q4      | 1400.00\n South  | Q1      |  800.00\n South  | Q3      |  700.00\n South  | Q4      |  650.00\n West   | Q2      |  750.00\n West   | Q4      |  900.00\n(9 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "We are back to the nine long rows from the start. <code class=\"inline-code\">LATERAL</code> lets the VALUES list refer to columns of the row on its left, and the <code class=\"inline-code\">WHERE</code> clause drops the NULL cells. Remove it if you want a row for every quarter."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Common mistakes",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: function crosstab(unknown, unknown) does not exist",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The <code class=\"inline-code\">tablefunc</code> extension is not enabled in this database (it is per database, not per server), or it is installed in a schema that is not on your <code class=\"inline-code\">search_path</code>. Fix it with <code class=\"inline-code\">CREATE EXTENSION tablefunc;</code> in the database you are connected to."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  function crosstab(unknown, unknown) does not exist\nLINE 1: SELECT * FROM crosstab('select 1','select 1') AS ct(a int, b...\n                      ^\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: a column definition list is required",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  a column definition list is required for functions returning \"record\"",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You called <code class=\"inline-code\">crosstab()</code> without the <code class=\"inline-code\">AS ct(column type, ...)</code> list. Add it after the closing parenthesis."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: invalid return type",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  invalid return type\nDETAIL:  Query-specified return tuple has 4 columns but crosstab returns 5.",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The category query returned four categories, so crosstab produces one label column plus four value columns, but the AS list only had four columns in total. Make the counts match."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: duplicate category name",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Your category query returned the same value twice, for example <code class=\"inline-code\">SELECT quarter FROM sales</code> without <code class=\"inline-code\">DISTINCT</code>. Use <code class=\"inline-code\">SELECT DISTINCT quarter FROM sales ORDER BY 1</code> or a fixed <code class=\"inline-code\">VALUES</code> list."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Wrong value type in the column list",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Declaring <code class=\"inline-code\">q1 int</code> for <code class=\"inline-code\">numeric</code> values fails with <code class=\"inline-code\">invalid input syntax for type integer: \"1500.00\"</code>. Declare the value columns with the same type the source query returns, or cast in the source query."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Not aggregating before pivoting",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "With FILTER, forgetting <code class=\"inline-code\">GROUP BY</code> gives an error you will notice. With crosstab() and repeated rows per label and category, the second-argument form keeps only one of them, so totals are silently too small. Always <code class=\"inline-code\">GROUP BY</code> label and category in the source query."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT * FROM crosstab(\n  $$SELECT region, quarter, amount FROM sales ORDER BY 1$$,\n  $$VALUES ('Q1'), ('Q2'), ('Q3'), ('Q4')$$\n) AS ct(region text, q1 numeric, q2 numeric, q3 numeric, q4 numeric);",
+        "caption": "Source query without GROUP BY"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " region |   q1   |   q2   |   q3    |   q4\n--------+--------+--------+---------+---------\n North  | 300.00 | 950.00 | 1100.00 | 1400.00\n South  | 800.00 |        |  700.00 |  650.00\n West   |        | 250.00 |         |  900.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "North Q1 should be 1500.00 and West Q2 should be 750.00. Each cell kept just one of the raw sales, and nothing warned about it."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Performance tips",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "A FILTER pivot reads the table once. All the filtered aggregates are computed in the same pass; <code class=\"inline-code\">EXPLAIN</code> shows a single <code class=\"inline-code\">HashAggregate</code> over one <code class=\"inline-code\">Seq Scan on sales</code>, however many columns you add.",
+            "items": []
+          },
+          {
+            "content": "Put a WHERE clause on the outer query (for example one year of data) so the scan only reads the rows you need. An index on that filter column helps here, not on the category column.",
+            "items": []
+          },
+          {
+            "content": "crosstab() runs your source query and then reshapes the result, so its cost is the cost of the source query. It is rarely faster than FILTER for the same pivot.",
+            "items": []
+          },
+          {
+            "content": "For dashboards that read the same pivot often, store it in a materialized view and refresh it on a schedule instead of pivoting raw rows on every page load.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "Which method should I use?",
+        "text": "Use FILTER for anything that lives in code, views or reports. Use two-argument crosstab() if you already have it in an existing system or have many columns from a ready-made aggregate query. Use \\crosstabview for quick checks in psql."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Frequently asked questions",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Does PostgreSQL have a PIVOT function?",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "No. PostgreSQL has no <code class=\"inline-code\">PIVOT</code> or <code class=\"inline-code\">UNPIVOT</code> clause like SQL Server or Oracle. Use aggregates with <code class=\"inline-code\">FILTER</code>, the <code class=\"inline-code\">crosstab()</code> function from the <code class=\"inline-code\">tablefunc</code> extension, or <code class=\"inline-code\">\\crosstabview</code> in psql."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "How do I pivot rows to columns without crosstab?",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Group by the row label and write one aggregate per output column with a filter, for example <code class=\"inline-code\">sum(amount) FILTER (WHERE quarter = 'Q1') AS q1</code>. It needs no extension and handles missing categories correctly."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "How do I create a pivot with dynamic columns in PostgreSQL?",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A single SQL statement cannot do it, because the columns must be known before the query runs. Generate the pivot SQL with <code class=\"inline-code\">string_agg</code> and <code class=\"inline-code\">format</code> from the distinct categories, then execute it (<code class=\"inline-code\">\\gexec</code> in psql, or a second call from your application). Or return a <code class=\"inline-code\">jsonb_object_agg</code> column instead of real columns."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Why does crosstab put values in the wrong columns?",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You are using the one-argument form on data with gaps. It ignores the category and fills columns left to right. Switch to crosstab(source_sql, category_sql) with a category list in the same order as your output columns."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "How do I show 0 instead of NULL in a pivot?",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Wrap each column in <code class=\"inline-code\">coalesce(..., 0)</code>. With crosstab(), use <code class=\"inline-code\">coalesce(q1, 0)</code> in the outer SELECT instead of <code class=\"inline-code\">SELECT *</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Summary",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "checklist",
+        "items": [
+          {
+            "content": "PostgreSQL has no PIVOT keyword; you name the output columns yourself.",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Default choice: sum(...) FILTER (WHERE ...) per column with GROUP BY on the row label.",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Wrap columns in coalesce(..., 0) when the report needs zeros instead of NULL.",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "With crosstab(), always use the two-argument form and ORDER BY 1 in the source query.",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Aggregate in the source query; crosstab() does not add values up.",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Use \\crosstabview for quick terminal pivots and \\gexec or generated SQL for dynamic columns.",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Unpivot with CROSS JOIN LATERAL (VALUES ...).",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          }
+        ]
+      }
+    }
+  ],
+  "linkedin": {
+    "post": "crosstab() can put your numbers in the wrong column with no error at all. Here is how to pivot rows to columns safely in PostgreSQL.\n\nPostgreSQL has no PIVOT keyword. You have three options:\n\n1. FILTER (the one to use by default)\nOne aggregate per column: sum(amount) FILTER (WHERE quarter = 'Q1') AS q1, then GROUP BY region. Plain SQL, no extension, one scan of the table, and gaps land in the right column.\n\n2. crosstab() from tablefunc\nThe one-argument form ignores the category and fills columns left to right. If South has no Q2 sales, its Q3 total shows up under Q2. Always pass a second query listing the categories in column order.\n\n3. \\crosstabview in psql\nEnd a three-column query with it and psql draws the grid for you. Great for a quick look, but your application never sees those columns.\n\nTwo more things that help:\n→ sum() of no rows is NULL, not 0. Wrap columns in coalesce(..., 0) for reports.\n→ Columns unknown in advance? Generate the SQL with string_agg + format, then run it.\n\nWhich one does your team use today: FILTER, CASE or crosstab?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #DataEngineering",
+    "slides": [
+      {
+        "title": "Pivot Rows to Columns in PostgreSQL",
+        "body": "FILTER, crosstab() and \\crosstabview, with the trap to avoid"
+      },
+      {
+        "title": "No PIVOT keyword, three options",
+        "points": [
+          "FILTER: plain SQL, the default choice",
+          "crosstab(): tablefunc extension",
+          "\\crosstabview: psql display only",
+          "Every method needs the columns named up front"
+        ]
+      },
+      {
+        "title": "Method 1: FILTER",
+        "code": "SELECT region,\n  sum(amount) FILTER\n    (WHERE quarter = 'Q1') AS q1,\n  sum(amount) FILTER\n    (WHERE quarter = 'Q2') AS q2\nFROM sales\nGROUP BY region;",
+        "lang": "postgresql"
+      },
+      {
+        "title": "The crosstab() trap",
+        "body": "crosstab(source_sql) ignores the category and fills columns left to right. If a region has no Q2 sales, its Q3 value moves into Q2. No error, just wrong numbers."
+      },
+      {
+        "title": "Safe crosstab: two arguments",
+        "code": "SELECT * FROM crosstab(\n  $$SELECT region, quarter,\n      sum(amount) FROM sales\n    GROUP BY 1, 2 ORDER BY 1$$,\n  $$VALUES ('Q1'),('Q2')$$\n) AS ct(region text,\n  q1 numeric, q2 numeric);",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Small fixes that matter",
+        "points": [
+          "sum() of no rows is NULL: use coalesce(..., 0)",
+          "Aggregate before crosstab(), it does not add up",
+          "Dynamic columns: generate SQL with string_agg",
+          "Unpivot: CROSS JOIN LATERAL (VALUES ...)"
+        ]
+      }
+    ]
+  }
+}
