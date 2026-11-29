@@ -115,7 +115,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain extension availability versus CREATE EXTENSION, privileges, versioning and controlled rollout.
   - Format: Extension demo · Level: Intermediate
   - Hook: PostgreSQL extensions: plug-ins for your database.
-- [ ] Ep 027 | 2026-11-30 | Useful PostgreSQL Catalogs and Information Schema
+- [x] Ep 027 | 2026-11-30 | Useful PostgreSQL Catalogs and Information Schema (posted 2026-11-30 13:00, Buffer 6b0bbad95e276ead9f027b72)
   - Objective: Introduce pg_database, pg_class, pg_namespace, pg_roles and information_schema; distinguish catalog internals from stable interfaces.
   - Format: Catalog explorer · Level: Intermediate
   - Hook: Where does PostgreSQL keep metadata about your tables?
