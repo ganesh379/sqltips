@@ -61,3 +61,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-11-28 | 13:00 | Instagram | Series Ep 025 | Tablespaces: When and Why | reels/2026-11-28-1300 | 6b091683062ed764a8e87141
 - 2026-11-29 | 13:00 | Instagram | Series Ep 026 | Extensions: Install, Create and Manage | reels/2026-11-29-1300 | 6b0a6c25eab081a3f5298105
 - 2026-11-30 | 13:00 | Instagram | Series Ep 027 | Useful PostgreSQL Catalogs and Information Schema | reels/2026-11-30-1300 | 6b0bbad95e276ead9f027b72
+- 2026-12-01 | 13:00 | Instagram | Series Ep 028 | Transactions: BEGIN, COMMIT and ROLLBACK | reels/2026-12-01-1300 | 6b0d0b203e3c7401221d30c8

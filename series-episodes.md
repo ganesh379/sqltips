@@ -122,7 +122,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
 
 ## SQL & Transactions
 
-- [ ] Ep 028 | 2026-12-01 | Transactions: BEGIN, COMMIT and ROLLBACK
+- [x] Ep 028 | 2026-12-01 | Transactions: BEGIN, COMMIT and ROLLBACK (posted 2026-12-01 13:00, Buffer 6b0d0b203e3c7401221d30c8)
   - Objective: Show atomic transaction lifecycle and practical multi-statement example.
   - Format: Transaction animation · Level: Beginner
   - Hook: How does PostgreSQL keep multiple SQL statements together?
