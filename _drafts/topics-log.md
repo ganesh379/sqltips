@@ -75,3 +75,4 @@
 - 2026-11-27 [PostgreSQL] postgresql index types -> _drafts/2026-11-27-postgresql-postgresql-dba-part-27-index-strategy.json
 - 2026-11-28 [PostgreSQL] postgresql generate_series date -> _drafts/2026-11-28-postgresql-postgresql-generate-series-date.json
 - 2026-11-29 [PostgreSQL] postgresql pivot rows to columns -> _drafts/2026-11-29-postgresql-postgresql-pivot-rows-to-columns.json
+- 2026-11-30 [PostgreSQL] postgresql memory tuning -> _drafts/2026-11-30-postgresql-postgresql-dba-part-28-memory-tuning.json

@@ -1,0 +1,1487 @@
+{
+  "schemaVersion": 1,
+  "title": "PostgreSQL DBA Part 28: Memory Tuning, shared_buffers and work_mem",
+  "slug": "postgresql-dba-part-28-memory-tuning",
+  "category": "postgresql",
+  "description": "Tune PostgreSQL memory: size shared_buffers with huge pages, catch work_mem spills, set maintenance_work_mem and effective_cache_size, with tested steps.",
+  "focusKeyword": "postgresql memory tuning",
+  "tags": [
+    "postgresql-dba-series",
+    "postgresql",
+    "performance",
+    "memory-tuning",
+    "configuration"
+  ],
+  "related": [
+    "/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/",
+    "/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/",
+    "/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/"
+  ],
+  "sources": [
+    {
+      "title": "PostgreSQL 18 docs: Resource Consumption (Memory)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Query Planning (effective_cache_size)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-query.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Managing Kernel Resources (Linux huge pages, memory overcommit)",
+      "url": "https://www.postgresql.org/docs/18/kernel-resources.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Preset Options (huge_pages_status, shared_memory_size_in_huge_pages)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-preset.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: postgres (-C option)",
+      "url": "https://www.postgresql.org/docs/18/app-postgres.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: pg_buffercache",
+      "url": "https://www.postgresql.org/docs/18/pgbuffercache.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Error Reporting and Logging (log_temp_files)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-logging.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: The Cumulative Statistics System (pg_stat_io, pg_stat_database)",
+      "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Automatic Vacuuming (autovacuum_max_workers)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-vacuum.html"
+    },
+    {
+      "title": "PostgreSQL 18 release notes",
+      "url": "https://www.postgresql.org/docs/18/release-18.html"
+    },
+    {
+      "title": "PostgreSQL 17 release notes (VACUUM memory, huge_pages_status)",
+      "url": "https://www.postgresql.org/docs/18/release-17.html"
+    }
+  ],
+  "reviewNotes": "Series part 28. Publish Part 27 first (Parts 21-27 are not live yet; Parts 26 and 27 are named without links and are not in related). TEST ENVIRONMENT: PostgreSQL 18 could NOT be installed in this sandbox: postgresql-18 from PGDG depends on liburing2 from the Ubuntu archive, which the sandbox network blocks ('E: Unable to correct problems, you have held broken packages'). As the task allows, every statement was run on the distribution PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS (16 GB RAM, 4 CPUs), with paths changed from 16 to 18 in the article; outputs are real 16.15 output and captioned '(expected output)'. The sandbox has no systemd, so restarts/reloads were done with pg_ctlcluster 16 main stop/start and pg_reload_conf(); the article uses systemctl ...@18-main as the series does. Documentation followed: PostgreSQL 18 (/docs/18/ URLs). PLEASE CHECK ON 18: (1) SHOW huge_pages_status does not exist on 16, so its 'on' output in Step 5 is written from the docs (added in 17), not run; (2) huge pages count 2107 and 'could not map anonymous shared memory' request size (4418699264 bytes) come from 16; shared memory size on 18 may differ slightly (e.g. AIO and autovacuum_worker_slots), so re-run postgres -C; (3) Step 9 VACUUM index scans: 6 at 1MB is from 16; 17+ stores dead TIDs more compactly (release notes), so 18 will likely show fewer passes; the text says so; (4) EXPLAIN on 18 prints BUFFERS by default and fractional rows, noted in a callout; (5) pg_buffercache counts after the ring-buffer scan depend on parallel workers. LENGTH: about 4,000 words of prose (incl. tables/lists) plus code, above the 3,200 guideline because the part covers four parameters plus huge pages in 11 tested steps; a pg_backend_memory_contexts step was cut to keep it shorter. The memory budget worksheet is labelled as a planning example, not a doc formula. The timing remark in Step 8 (in-memory not clearly faster on this box) is honest from repeated runs: 4MB/64MB/256MB hash agg 1143/1254/1036 ms, sort 1165/1619/1481 ms. effective_cache_size plan flip verified at customer_id <= 40000 (128MB -> Sort+Bitmap, 4GB and 12GB -> Index Scan). log_temp_files = 10MB and autovacuum_work_mem = 512MB are suggested values, not documentation defaults.",
+  "generatedAt": "2026-11-30T13:10:00Z",
+  "blocks": [
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This is <b>Part 28 of the PostgreSQL DBA series</b>. In Part 27 we chose the right index for each kind of query. This part is about the memory PostgreSQL uses to run those queries. By the end you will be able to size <code class=\"inline-code\">shared_buffers</code>, <code class=\"inline-code\">work_mem</code>, <code class=\"inline-code\">maintenance_work_mem</code> and <code class=\"inline-code\">effective_cache_size</code> for a real server, prove with numbers that each change helped, and avoid the settings that get the database killed by the Linux out-of-memory killer."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The short answer to \"how do I tune PostgreSQL memory\": on a dedicated server, start <b>shared_buffers at 25% of RAM</b> (this needs a restart), keep <b>work_mem modest</b> for everyone and raise it only for the sessions that sort or hash a lot, give <b>maintenance_work_mem</b> a generous value because few maintenance jobs run at once, and set <b>effective_cache_size</b> to how much data you expect to be cached in total. That last one allocates nothing. It is only a hint for the planner."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "What you will learn",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "The two kinds of PostgreSQL memory: one shared pool for everyone, and private memory for each session",
+            "items": []
+          },
+          {
+            "content": "How to size <code class=\"inline-code\">shared_buffers</code> and back it with Linux huge pages",
+            "items": []
+          },
+          {
+            "content": "How to catch sorts and hashes that spill to disk, and fix them with <code class=\"inline-code\">work_mem</code> without risking the whole server",
+            "items": []
+          },
+          {
+            "content": "What <code class=\"inline-code\">maintenance_work_mem</code> and <code class=\"inline-code\">autovacuum_work_mem</code> change for VACUUM and CREATE INDEX",
+            "items": []
+          },
+          {
+            "content": "Why <code class=\"inline-code\">effective_cache_size</code> changes query plans but uses no memory",
+            "items": []
+          },
+          {
+            "content": "How to add it all up into a memory budget you can defend",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Prerequisites",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "Parts 1 to 27 of this series. You need to know how to edit postgresql.conf and the difference between reload and restart (<a href=\"/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/\">Part 5</a>), what VACUUM does (<a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">Part 12</a>) and how to read <code class=\"inline-code\">EXPLAIN (ANALYZE, BUFFERS)</code> (Part 26).",
+            "items": []
+          },
+          {
+            "content": "One Ubuntu server (current LTS) with PostgreSQL 18 from the PGDG repository, cluster 18 main, as installed in <a href=\"/posts/postgresql/postgresql-dba-part-2-install-postgresql-18-ubuntu/\">Part 2</a>. The examples use a test machine with 16 GB of RAM and 4 CPUs.",
+            "items": []
+          },
+          {
+            "content": "A user with sudo rights. Two steps restart PostgreSQL, so use a test server, not production.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "How it works",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "PostgreSQL uses memory in three places, and each tuning parameter belongs to exactly one of them. Keep this picture in mind and the rest of the part is easy."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "+--------------------- RAM on db1 (16 GB) ----------------------+\n|                                                                |\n|  Shared memory (allocated once at server start)                |\n|    shared_buffers: cached 8 kB table and index pages           |\n|    WAL buffers, lock table, other shared data                  |\n|                                                                |\n|  Private memory (each backend process, allocated as needed)    |\n|    work_mem       per sort / hash step of a query              |\n|    maintenance_work_mem   VACUUM, CREATE INDEX, ADD FOREIGN KEY|\n|    temp_buffers   temporary tables                             |\n|                                                                |\n|  Linux page cache (everything the kernel caches from disk)     |\n|    effective_cache_size only DESCRIBES this to the planner     |\n+----------------------------------------------------------------+",
+        "caption": "Where each memory setting lives"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Shared memory</b> is one big block that every PostgreSQL process can see. Most of it is <b>shared_buffers</b>, the database's own page cache. When a query needs a table page, PostgreSQL looks in shared_buffers first. If the page is there it is a \"hit\"; if not, it asks Linux to read the file. Think of shared_buffers as the desk in a library: books on the desk are instant, books on the shelves take a walk."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Private memory</b> belongs to one backend process, the process that serves one connection (Part 1). When a query sorts rows or builds a hash table, it may use up to <b>work_mem</b> for that step. If the data does not fit, PostgreSQL writes the overflow to temporary files on disk. That is called <b>spilling</b>, and it is the most common memory problem a DBA fixes."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>The Linux page cache</b> is free RAM that the kernel fills with recently read file data. PostgreSQL relies on it, which is why you do not give shared_buffers all your RAM. A page can sit in both caches at once. <b>effective_cache_size</b> tells the planner how much cache it can count on; it reserves nothing."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Here are the main parameters with their PostgreSQL 18 defaults and how a change is applied:"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Parameter",
+            "Default",
+            "Scope",
+            "How a change applies"
+          ],
+          [
+            "shared_buffers",
+            "128MB",
+            "Whole server",
+            "Restart only"
+          ],
+          [
+            "huge_pages",
+            "try",
+            "Whole server",
+            "Restart only"
+          ],
+          [
+            "work_mem",
+            "4MB",
+            "Each sort or hash step, in each process",
+            "Reload, or SET per session"
+          ],
+          [
+            "hash_mem_multiplier",
+            "2.0",
+            "Multiplies work_mem for hash steps",
+            "Reload, or SET per session"
+          ],
+          [
+            "maintenance_work_mem",
+            "64MB",
+            "Each maintenance command",
+            "Reload, or SET per session"
+          ],
+          [
+            "autovacuum_work_mem",
+            "-1 (use maintenance_work_mem)",
+            "Each autovacuum worker",
+            "Reload (postgresql.conf only)"
+          ],
+          [
+            "effective_cache_size",
+            "4GB",
+            "Planner estimate only",
+            "Reload, or SET per session"
+          ],
+          [
+            "temp_buffers",
+            "8MB",
+            "Temporary tables, per session",
+            "SET before first temp table use"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The key warning comes straight from the documentation: a complex query can run several sort and hash steps at the same time, each allowed up to work_mem, and many sessions can do this at once. So the total can be <b>many times</b> work_mem. With parallel query it grows again, because work_mem applies to each parallel worker separately."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Check your starting point",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 1: Check the RAM and the current memory settings",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, as a user with sudo.</b> First find out how much memory the machine has, then what PostgreSQL is using now."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "free -h",
+        "caption": "RAM on the server"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "               total        used        free      shared  buff/cache   available\nMem:            15Gi       659Mi        14Gi       152Mi       1.0Gi        15Gi\nSwap:             0B          0B          0B",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">total</code> is the RAM (16 GB shows as 15Gi). <code class=\"inline-code\">buff/cache</code> is the Linux page cache. On a busy database server this column grows large, and that cache is what effective_cache_size describes."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Now read the current values from the <code class=\"inline-code\">pg_settings</code> view (Part 5):"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql -d shop",
+        "caption": "Connect as the postgres user"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT name, current_setting(name) AS current_value, context\n  FROM pg_settings\n WHERE name IN ('shared_buffers', 'work_mem', 'hash_mem_multiplier',\n                'maintenance_work_mem', 'autovacuum_work_mem',\n                'effective_cache_size', 'huge_pages', 'max_connections')\n ORDER BY name;",
+        "caption": "Current memory settings"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "         name         | current_value |  context\n----------------------+---------------+------------\n autovacuum_work_mem  | -1            | sighup\n effective_cache_size | 4GB           | user\n hash_mem_multiplier  | 2             | user\n huge_pages           | try           | postmaster\n maintenance_work_mem | 64MB          | user\n max_connections      | 100           | postmaster\n shared_buffers       | 128MB         | postmaster\n work_mem             | 4MB           | user\n(8 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "These are the defaults. The <code class=\"inline-code\">context</code> column tells you how each one can be changed: <code class=\"inline-code\">postmaster</code> means restart only, <code class=\"inline-code\">sighup</code> means reload of the configuration file, and <code class=\"inline-code\">user</code> means any session can also change it with SET. The 128MB for shared_buffers is far too small for a 16 GB server."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The examples use the <code class=\"inline-code\">shop</code> database with a 2 million row <code class=\"inline-code\">orders</code> table (127 MB). If you want to follow along exactly, create it like this:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE DATABASE shop;\n\\c shop\nCREATE TABLE orders (\n  order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  customer_id int NOT NULL,\n  amount      numeric(10,2) NOT NULL,\n  status      text NOT NULL,\n  created_at  timestamptz NOT NULL\n);\nINSERT INTO orders (customer_id, amount, status, created_at)\nSELECT (random()*99999)::int + 1,\n       round((random()*5000)::numeric, 2),\n       (ARRAY['pending','paid','shipped','cancelled'])[1 + (g % 4)],\n       timestamptz '2026-01-01' + (g * interval '15 seconds')\nFROM generate_series(1, 2000000) AS g;\nCREATE INDEX orders_customer_id_idx ON orders (customer_id);\nVACUUM ANALYZE orders;",
+        "caption": "Practice table: 2 million orders"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Because the data uses random(), your amounts and some counts will differ slightly from the outputs below. Sizes and plan shapes should match."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "shared_buffers: the database page cache",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 2: Look inside shared_buffers before you change it",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, in psql as postgres, connected to shop.</b> The <code class=\"inline-code\">pg_buffercache</code> extension ships with PostgreSQL (it is a contrib module) and shows what sits in shared_buffers. Reading it needs superuser or the <code class=\"inline-code\">pg_monitor</code> role."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE EXTENSION pg_buffercache;\n\nSELECT count(*) FROM orders;\n\nSELECT buffers_used, buffers_unused, buffers_dirty, buffers_pinned,\n       round(usagecount_avg::numeric, 2) AS usagecount_avg\n  FROM pg_buffercache_summary();",
+        "caption": "Read the whole table, then summarise shared_buffers"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " buffers_used | buffers_unused | buffers_dirty | buffers_pinned | usagecount_avg\n--------------+----------------+---------------+----------------+----------------\n          410 |          15974 |            42 |              0 |           2.89\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Each buffer is one 8 kB page, so 128MB is 16,384 buffers. Only 410 are used even though we just read the whole 127 MB table. Which tables are those 410 buffers holding?"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT c.relname, count(*) AS buffers,\n       pg_size_pretty(count(*) * 8192) AS cached\n  FROM pg_buffercache b\n  JOIN pg_class c ON b.relfilenode = pg_relation_filenode(c.oid)\n WHERE b.reldatabase = (SELECT oid FROM pg_database\n                         WHERE datname = current_database())\n GROUP BY c.relname\n ORDER BY buffers DESC\n LIMIT 5;",
+        "caption": "Top tables in shared_buffers"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "      relname      | buffers | cached\n-------------------+---------+--------\n orders            |      96 | 768 kB\n pg_attribute      |      32 | 256 kB\n pg_proc           |      19 | 152 kB\n pg_class          |      14 | 112 kB\n pg_proc_oid_index |       9 | 72 kB\n(5 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Only 768 kB of <code class=\"inline-code\">orders</code> stayed in the cache. This is on purpose: a sequential scan of a table that is large compared with shared_buffers reads through a small, private <b>ring buffer</b> instead of pushing everything else out of the cache. You can see it in <code class=\"inline-code\">pg_stat_io</code> (PostgreSQL 16 and later), where this I/O is counted in the <code class=\"inline-code\">bulkread</code> context and the <code class=\"inline-code\">reuses</code> column counts how often a ring buffer slot was reused:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT backend_type, context, reads, hits, reuses\n  FROM pg_stat_io\n WHERE object = 'relation' AND context = 'bulkread' AND reads > 0;",
+        "caption": "Large sequential reads that bypass shared_buffers"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "   backend_type    | context  | reads | hits | reuses\n-------------------+----------+-------+------+--------\n client backend    | bulkread |  8160 | 5703 |   7356\n background worker | bulkread | 12958 | 6633 |  12830\n(2 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The background workers are the parallel workers that helped scan the table. Also check the cache hit ratio for the database. It counts only hits in shared_buffers, not in the Linux page cache:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT datname, blks_read, blks_hit,\n       round(100.0 * blks_hit / nullif(blks_hit + blks_read, 0), 2) AS hit_pct\n  FROM pg_stat_database\n WHERE datname = 'shop';",
+        "caption": "Buffer cache hit ratio"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " datname | blks_read | blks_hit | hit_pct\n---------+-----------+----------+---------\n shop    |     28738 |  6272767 |   99.54\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The counters add up from the last statistics reset, so a big load earlier (our INSERT) can make the ratio look better than everyday traffic. Compare it over time, before and after a change, rather than reading one number."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 3: Set shared_buffers to 25% of RAM",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, as a user with sudo.</b> The documentation says: on a dedicated server with 1 GB or more of RAM, a reasonable starting value is <b>25% of the memory</b>, and more than 40% is unlikely to work better, because PostgreSQL also relies on the operating system cache. For 16 GB that is 4GB."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo nano /etc/postgresql/18/main/postgresql.conf",
+        "caption": "Open the main configuration file"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "# before\nshared_buffers = 128MB\t\t\t# min 128kB\n\n# after\nshared_buffers = 4GB\t\t\t# min 128kB",
+        "caption": "/etc/postgresql/18/main/postgresql.conf"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On Ubuntu, the cluster creation step writes <code class=\"inline-code\">shared_buffers = 128MB</code> into the file as an active line, so edit that line rather than adding a second one. shared_buffers <b>can only be set at server start</b>. Do not restart yet: first we prepare huge pages in Step 4."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "note",
+        "title": "Bigger shared_buffers, bigger max_wal_size",
+        "text": "The documentation adds that a larger shared_buffers usually needs a larger <code class=\"inline-code\">max_wal_size</code>, so the writing of changed data is spread over a longer time. We tuned checkpoints and max_wal_size in <a href=\"/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/\">Part 16</a>; re-check those numbers after this change."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 4: Calculate and reserve Linux huge pages",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Linux normally manages memory in 4 kB pages. For a 4 GB shared memory block that is about a million pages for the CPU to track. <b>Huge pages</b> are 2 MB (or 1 GB) pages, so the same block needs only about two thousand. The documentation says this gives smaller page tables and less CPU time spent on memory management. With the default <code class=\"inline-code\">huge_pages = try</code>, PostgreSQL uses huge pages if Linux has enough reserved, and quietly falls back to normal pages if not."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, as a user with sudo.</b> Stop the cluster, then ask the postgres binary how many huge pages the new settings need. This runtime-computed value can only be read with <code class=\"inline-code\">postgres -C</code> while the server is shut down."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo systemctl stop postgresql@18-main\n\nsudo -u postgres /usr/lib/postgresql/18/bin/postgres \\\n  -D /var/lib/postgresql/18/main \\\n  -c config_file=/etc/postgresql/18/main/postgresql.conf \\\n  -C shared_memory_size_in_huge_pages\n\ngrep ^Hugepagesize /proc/meminfo",
+        "caption": "Ask PostgreSQL how many huge pages it needs"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Option",
+            "What it does"
+          ],
+          [
+            "-D /var/lib/postgresql/18/main",
+            "The data directory of the cluster"
+          ],
+          [
+            "-c config_file=...",
+            "Sets a run-time parameter for this call. Ubuntu keeps postgresql.conf in /etc, not in the data directory, so we point to it"
+          ],
+          [
+            "-C shared_memory_size_in_huge_pages",
+            "Prints the value of the named parameter and exits; it does not start the server"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "2107\nHugepagesize:       2048 kB",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "PostgreSQL needs 2,107 huge pages of 2 MB, a little over 4 GB, because shared memory also holds WAL buffers, the lock table and other shared data. Reserve them with sysctl and make the setting survive a reboot:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo sysctl -w vm.nr_hugepages=2107\necho 'vm.nr_hugepages = 2107' | sudo tee /etc/sysctl.d/60-postgresql-hugepages.conf\ngrep -E 'HugePages_(Total|Free)' /proc/meminfo",
+        "caption": "Reserve the huge pages"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "vm.nr_hugepages = 2107\nvm.nr_hugepages = 2107\nHugePages_Total:    2107\nHugePages_Free:     2107",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Reserved huge pages are taken away from normal use straight away, even before PostgreSQL starts, so never reserve far more than you need. If other programs on the machine also use huge pages, reserve more. If the kernel cannot find enough free contiguous memory, HugePages_Total comes back lower than requested; the documentation says to repeat the command or reboot."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 5: Start PostgreSQL and verify",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, as a user with sudo.</b>"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo systemctl start postgresql@18-main\npg_lsclusters\ngrep -E 'HugePages_(Total|Free|Rsvd)' /proc/meminfo\nsudo -u postgres psql -c \"SHOW shared_buffers;\" -c \"SHOW huge_pages_status;\"",
+        "caption": "Start and check"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\nHugePages_Total:    2107\nHugePages_Free:     2052\nHugePages_Rsvd:     2052\n shared_buffers\n----------------\n 4GB\n(1 row)\n\n huge_pages_status\n-------------------\n on\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "HugePages_Rsvd shows the pages PostgreSQL has claimed but not touched yet; they fill up as buffers are used. <code class=\"inline-code\">huge_pages_status</code> (added in PostgreSQL 17) answers the question <code class=\"inline-code\">huge_pages = try</code> leaves open: did huge pages actually work? It says <code class=\"inline-code\">on</code> here. Now repeat the Step 2 test, running the count twice:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT count(*) FROM orders;\nSELECT count(*) FROM orders;\nSELECT buffers_used, buffers_unused, buffers_dirty, buffers_pinned,\n       round(usagecount_avg::numeric, 2) AS usagecount_avg\n  FROM pg_buffercache_summary();",
+        "caption": "The whole table now stays cached"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " buffers_used | buffers_unused | buffers_dirty | buffers_pinned | usagecount_avg\n--------------+----------------+---------------+----------------+----------------\n        16472 |         507816 |             0 |              0 |           2.03\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Now 16,472 buffers are used, and the per-table query from Step 2 shows <code class=\"inline-code\">orders</code> with 16,261 buffers, all 127 MB. The table is small compared with 4 GB, so the scan uses shared_buffers normally instead of a ring buffer, and a second scan finds every page in memory."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Undo:</b> set shared_buffers back to 128MB, restart, then release the huge pages with <code class=\"inline-code\">sudo sysctl -w vm.nr_hugepages=0</code> and <code class=\"inline-code\">sudo rm /etc/sysctl.d/60-postgresql-hugepages.conf</code>."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "warning",
+        "title": "Transparent huge pages are a different thing",
+        "text": "Linux also has \"transparent huge pages\" (THP), which it applies automatically. The documentation says THP has been known to cause performance problems with PostgreSQL for some users on some Linux versions, and its use is discouraged. Check it with <code class=\"inline-code\">cat /sys/kernel/mm/transparent_hugepage/enabled</code>: the value in square brackets is active, and <code class=\"inline-code\">[madvise]</code> means only programs that ask for THP get it, while <code class=\"inline-code\">[always]</code> applies it to everything. Explicit huge pages, as in Step 4, are the recommended kind."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "work_mem: memory for sorts and hashes",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 6: Catch a sort and a hash that spill to disk",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, in psql as postgres, connected to shop.</b> work_mem is the most misunderstood setting because it is not \"memory per connection\". It is the limit for <b>each sort or hash step</b> in a plan. Sorts serve ORDER BY, DISTINCT and merge joins. Hash tables serve hash joins, hash aggregation (GROUP BY), memoize steps and IN subqueries. A hash step may use work_mem multiplied by <code class=\"inline-code\">hash_mem_multiplier</code>, so 8MB with the defaults."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "To keep the plans simple, turn off parallel query for this session. Parallel workers would each get their own work_mem and split the output into several lines."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET max_parallel_workers_per_gather = 0;\nSHOW work_mem;\n\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF)\nSELECT order_id, customer_id, amount\n  FROM orders\n ORDER BY amount DESC;",
+        "caption": "A big sort with the default 4MB"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " work_mem\n----------\n 4MB\n(1 row)\n\n                                 QUERY PLAN\n-----------------------------------------------------------------------------\n Sort (actual time=1155.146..1418.738 rows=2000000 loops=1)\n   Sort Key: amount DESC\n   Sort Method: external merge  Disk: 56760kB\n   Buffers: shared hit=16264, temp read=14186 written=14221\n   ->  Seq Scan on orders (actual time=27.613..153.758 rows=2000000 loops=1)\n         Buffers: shared hit=16261\n Planning:\n   Buffers: shared hit=75 read=2 dirtied=1\n Planning Time: 0.237 ms\n Execution Time: 3450.142 ms\n(10 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Two lines tell the story. <code class=\"inline-code\">Sort Method: external merge  Disk: 56760kB</code> means the sort did not fit in 4MB, so PostgreSQL sorted chunks, wrote them to a temporary file of about 55 MB and merged them. <code class=\"inline-code\">temp read=14186 written=14221</code> counts the 8 kB blocks of that temporary file. The table itself came entirely from shared_buffers (<code class=\"inline-code\">shared hit=16261</code>)."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)\nSELECT customer_id, sum(amount) AS total\n  FROM orders\n GROUP BY customer_id;",
+        "caption": "A GROUP BY with 100,000 groups"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "                                 QUERY PLAN\n----------------------------------------------------------------------------\n HashAggregate (actual time=661.274..1186.451 rows=100000 loops=1)\n   Group Key: customer_id\n   Batches: 21  Memory Usage: 8249kB  Disk Usage: 48656kB\n   Buffers: shared hit=16261, temp read=7279 written=11830\n   ->  Seq Scan on orders (actual time=0.017..130.227 rows=2000000 loops=1)\n         Buffers: shared hit=16261\n Planning:\n   Buffers: shared hit=16 read=2\n Planning Time: 0.155 ms\n Execution Time: 1195.731 ms\n(10 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "For a hash, the signs are <code class=\"inline-code\">Batches</code> greater than 1 and a <code class=\"inline-code\">Disk Usage</code> value. Memory Usage stopped at about 8 MB: work_mem 4MB times hash_mem_multiplier 2.0."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "note",
+        "title": "EXPLAIN output on PostgreSQL 18",
+        "text": "From PostgreSQL 18, EXPLAIN ANALYZE includes the Buffers lines without asking for BUFFERS, and row counts are printed with two decimals (rows=2000000.00). The Sort Method, Batches and Disk lines read the same way."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 7: Log and count temporary files for the whole server",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You will not run EXPLAIN on every query in production. Two tools find spills for you. The first is <code class=\"inline-code\">log_temp_files</code>: when a temporary file is deleted, PostgreSQL writes its size to the log if it is at least this many kilobytes. The default <code class=\"inline-code\">-1</code> logs nothing; <code class=\"inline-code\">0</code> logs every file."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, as a user with sudo.</b>"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "# before\n#log_temp_files = -1\t\t\t# log temporary files equal or larger\n\n# after\nlog_temp_files = 0",
+        "caption": "/etc/postgresql/18/main/postgresql.conf"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SHOW log_temp_files;\"",
+        "caption": "Apply with a reload and check"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " log_temp_files\n----------------\n 0\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A reload is enough. Now run a query that spills, and look at the log:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET max_parallel_workers_per_gather = 0;\nSELECT order_id FROM orders ORDER BY amount DESC LIMIT 1 OFFSET 1000000;",
+        "caption": "A query that has to sort all rows"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo tail -2 /var/log/postgresql/postgresql-18-main.log",
+        "caption": "Read the server log"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "2026-11-30 12:49:18.853 UTC [827] postgres@shop LOG:  temporary file: path \"base/pgsql_tmp/pgsql_tmp827.0\", size 50094080\n2026-11-30 12:49:18.853 UTC [827] postgres@shop STATEMENT:  SELECT order_id FROM orders ORDER BY amount DESC LIMIT 1 OFFSET 1000000;",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The log names the file (under <code class=\"inline-code\">base/pgsql_tmp</code> in the data directory), its size in bytes (about 48 MB) and the statement that made it. On a busy server, 0 can flood the log; a threshold such as <code class=\"inline-code\">log_temp_files = 10MB</code> keeps only the files worth acting on."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The second tool is <code class=\"inline-code\">pg_stat_database</code>, which counts every temporary file whatever log_temp_files says:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT datname, temp_files, pg_size_pretty(temp_bytes) AS temp_size\n  FROM pg_stat_database\n WHERE datname = 'shop';",
+        "caption": "Temporary files per database"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " datname | temp_files | temp_size\n---------+------------+-----------\n shop    |          1 | 48 MB\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Check these two numbers daily. A steady rise in temp_bytes means queries regularly run out of work_mem. (The statistics were reset just before this test, so only our one file shows.)"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 8: Raise work_mem only where it is needed",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, in psql as postgres, connected to shop.</b> First measure how much memory the two queries really need:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET max_parallel_workers_per_gather = 0;\nSET work_mem = '256MB';\n\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF)\nSELECT order_id, customer_id, amount FROM orders ORDER BY amount DESC;\n\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF)\nSELECT customer_id, sum(amount) AS total FROM orders GROUP BY customer_id;",
+        "caption": "Same queries with 256MB"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " Sort (actual time=1209.155..1627.102 rows=2000000 loops=1)\n   Sort Key: amount DESC\n   Sort Method: quicksort  Memory: 142902kB\n   Buffers: shared hit=16261\n   ->  Seq Scan on orders (actual time=1.881..178.618 rows=2000000 loops=1)\n         Buffers: shared hit=16261\n Planning Time: 0.063 ms\n Execution Time: 1706.050 ms\n\n HashAggregate (actual time=1341.447..1390.198 rows=100000 loops=1)\n   Group Key: customer_id\n   Batches: 1  Memory Usage: 47121kB\n   Buffers: shared hit=16261\n   ->  Seq Scan on orders (actual time=0.014..147.039 rows=2000000 loops=1)\n         Buffers: shared hit=16261\n Planning Time: 0.083 ms\n Execution Time: 1395.279 ms",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Both now run in memory: <code class=\"inline-code\">quicksort  Memory</code> and <code class=\"inline-code\">Batches: 1</code>, with no temp blocks. Look at the sizes, though. The sort needed about <b>140 MB in memory</b> for data that took 55 MB on disk, because in memory each row also carries per-row overhead. Giving every session 140 MB of work_mem on a server with 100 connections is how servers run out of memory."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Look at the timings too. On this test machine the in-memory runs were not clearly faster; repeated runs moved by a few hundred milliseconds either way. The temporary files were small and stayed in the Linux page cache, so the \"disk\" was really RAM. On a busy server where temp files compete with real I/O, spilling costs more. The lesson: measure your own queries and raise work_mem where the gain is real, not everywhere."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "There are three safe ways to give one workload more memory. A session can set it for itself (as above). One transaction can set it with SET LOCAL, which ends at COMMIT:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "BEGIN;\nSET LOCAL work_mem = '512MB';\nSHOW work_mem;\nCOMMIT;\nSHOW work_mem;",
+        "caption": "SET LOCAL lasts until the end of the transaction"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " work_mem\n----------\n 512MB\n(1 row)\n\n work_mem\n----------\n 4MB\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "And a role can get its own default, so every report connection gets more memory without touching anyone else (roles are covered in <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7</a>):"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE ROLE reporting LOGIN PASSWORD 'Report#2026';\nALTER ROLE reporting SET work_mem = '256MB';\n\\drds reporting",
+        "caption": "A per-role default for a reporting user"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "           List of settings\n   Role    | Database |    Settings\n-----------+----------+----------------\n reporting |          | work_mem=256MB\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Verify</b> by connecting as that role:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "psql -h localhost -U reporting -d shop -c \"SHOW work_mem;\"",
+        "caption": "Check the role default"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " work_mem\n----------\n 256MB\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The setting applies at the start of each new session. <b>Undo:</b> <code class=\"inline-code\">ALTER ROLE reporting RESET work_mem;</code> and, if it was only a test, <code class=\"inline-code\">DROP ROLE reporting;</code>. You can also scope it to one database with <code class=\"inline-code\">ALTER ROLE reporting IN DATABASE shop SET work_mem = ...</code>."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "Hash-heavy workloads",
+        "text": "If hash joins and GROUP BY spill but sorts do not, raise hash_mem_multiplier instead of work_mem. The documentation suggests values from 2.0 to 8.0 or more where spilling is regular, especially when work_mem is already 40MB or more."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "maintenance_work_mem and autovacuum_work_mem",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 9: See maintenance_work_mem at work in VACUUM",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">maintenance_work_mem</code> limits memory for VACUUM, CREATE INDEX and ALTER TABLE ADD FOREIGN KEY. A session runs only one of these at a time and few run at once, so the documentation says it is safe to set it well above work_mem. Larger values can speed up vacuuming and restoring dumps."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "For VACUUM, this memory holds the list of dead row pointers found in the table (Part 12). When the list is full, VACUUM must stop and scan <b>every index</b> of the table to remove those entries, then carry on. Too little memory means many full index passes. <b>On db1, in psql as postgres, connected to shop</b>, make a test copy and delete half its rows:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE TABLE orders_copy AS SELECT * FROM orders;\nALTER TABLE orders_copy ADD PRIMARY KEY (order_id);\nCREATE INDEX ON orders_copy (customer_id);\nVACUUM ANALYZE orders_copy;\nDELETE FROM orders_copy WHERE order_id % 2 = 0;\n\nSET maintenance_work_mem = '1MB';\nVACUUM (VERBOSE) orders_copy;",
+        "caption": "VACUUM with the smallest allowed memory"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "DELETE 1000000\nSET\nINFO:  vacuuming \"shop.public.orders_copy\"\nINFO:  launched 1 parallel vacuum worker for index vacuuming (planned: 1)\n  ... the same line 6 times in total ...\nINFO:  finished vacuuming \"shop.public.orders_copy\": index scans: 6\nindex scan needed: 16261 pages from table (99.64% of total) had 1000000 dead item identifiers removed\nsystem usage: CPU: user: 0.30 s, system: 0.04 s, elapsed: 0.79 s",
+        "caption": "Output, key lines (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">index scans: 6</code> means VACUUM filled its 1MB six times and walked both indexes six times. Now drop the copy, rebuild it the same way, delete the same rows, and vacuum with the 64MB default:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "DROP TABLE orders_copy;\n-- repeat the CREATE TABLE ... DELETE statements above, then:\nSET maintenance_work_mem = '64MB';\nVACUUM (VERBOSE) orders_copy;",
+        "caption": "Same VACUUM with 64MB"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "INFO:  finished vacuuming \"shop.public.orders_copy\": index scans: 1\nindex scan needed: 16261 pages from table (99.64% of total) had 1000000 dead item identifiers removed\nsystem usage: CPU: user: 0.24 s, system: 0.08 s, elapsed: 0.71 s",
+        "caption": "Output, key lines (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "One index pass instead of six. On a small test table the time difference is small; on a 500 GB table with five indexes, each extra pass reads every index from disk again, and that can add hours."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Two version notes. PostgreSQL 17 and later store dead row pointers much more compactly, so the same memory holds far more of them and you may see fewer passes at 1MB than in this test. And before PostgreSQL 17, VACUUM silently used at most 1GB here even if you set more; from 17 that limit is gone."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>autovacuum_work_mem</b> is the same limit for autovacuum workers. Its default, -1, means \"use maintenance_work_mem\". The documentation warns that up to <code class=\"inline-code\">autovacuum_max_workers</code> (default 3) times this memory may be used when autovacuum runs, so if you give maintenance_work_mem 1GB for your manual jobs, it is common to set autovacuum_work_mem lower. It can be set only in postgresql.conf or on the server command line, and a reload applies it."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "For CREATE INDEX, maintenance_work_mem decides whether the index build sort fits in memory. Parallel index builds share one maintenance_work_mem for the whole command, unlike parallel queries, where each worker gets its own work_mem. <b>Cleanup:</b> <code class=\"inline-code\">DROP TABLE orders_copy;</code>"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "effective_cache_size: a hint, not an allocation",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 10: Watch effective_cache_size change a plan",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "effective_cache_size tells the planner how much of the table and index data is likely to be cached between shared_buffers and the Linux page cache. A larger value makes index scans look cheaper, because repeated visits to the same pages are expected to be found in cache. It does not allocate memory or reserve the kernel cache."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, in psql as postgres, connected to shop.</b> The query below reads customers 1 to 40,000 (about 40% of the table) in customer order. Compare the plan with a pessimistic and a realistic value:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET max_parallel_workers_per_gather = 0;\n\nSET effective_cache_size = '128MB';\nEXPLAIN SELECT * FROM orders WHERE customer_id <= 40000 ORDER BY customer_id;\n\nSET effective_cache_size = '12GB';\nEXPLAIN SELECT * FROM orders WHERE customer_id <= 40000 ORDER BY customer_id;",
+        "caption": "Same query, two cache assumptions"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "                                            QUERY PLAN\n---------------------------------------------------------------------------------------------------\n Sort  (cost=136498.78..138508.40 rows=803850 width=33)\n   Sort Key: customer_id\n   ->  Bitmap Heap Scan on orders  (cost=9362.26..35671.39 rows=803850 width=33)\n         Recheck Cond: (customer_id <= 40000)\n         ->  Bitmap Index Scan on orders_customer_id_idx  (cost=0.00..9161.30 rows=803850 width=0)\n               Index Cond: (customer_id <= 40000)\n JIT:\n   Functions: 2\n   Options: Inlining false, Optimization false, Expressions true, Deforming true\n\n                                          QUERY PLAN\n-----------------------------------------------------------------------------------------------\n Index Scan using orders_customer_id_idx on orders  (cost=0.43..82243.80 rows=803850 width=33)\n   Index Cond: (customer_id <= 40000)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "With 128MB the planner assumes the 800,000 scattered table reads of an index scan would mostly miss the cache, so it prefers a bitmap scan plus a separate Sort (total cost 138,508). With 12GB it expects the pages to be cached, and the index scan, which also returns rows already in customer order, wins at 82,244. The JIT lines appear only because the first plan's cost is above the just-in-time compilation threshold; they are not related to memory."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The default 4GB gives the same plan as 12GB here, because the whole table and index fit in 4GB anyway. effective_cache_size matters most when tables are bigger than the value. A practical way to choose it on a dedicated server: shared_buffers plus the part of the Linux page cache you expect PostgreSQL data to use. On our 16 GB machine with 4GB of shared_buffers and little else running, 12GB is a reasonable estimate. Because it is only an estimate, a value a bit too high or low does no harm to memory."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Put it together: a memory budget",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 11: Write the final settings and reload",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Before writing numbers, add them up. This is a planning worksheet for our 16 GB server with 100 max_connections, not a formula from the documentation:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "db1: 16 GB RAM, dedicated to PostgreSQL, max_connections = 100\n\nshared_buffers        4 GB    fixed, allocated at start (25% of RAM)\nwork_mem              32 MB   x 100 sessions = 3.2 GB if every session\n                              runs one sort at once; a query with\n                              3 sort/hash steps can use 3x, and hash\n                              steps 2x (hash_mem_multiplier 2.0)\nmaintenance_work_mem  1 GB    manual VACUUM / CREATE INDEX, usually 1-2 at once\nautovacuum_work_mem   512 MB  x 3 workers = 1.5 GB worst case\nOS, other processes   ~1 GB\n-----------------------------------------------------------------\nRemaining RAM is the Linux page cache  -> effective_cache_size = 12GB",
+        "caption": "Memory budget for db1"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Real sessions are mostly idle or run small queries, so the worst case rarely happens all at once. But it can, for example when a batch job starts 50 reports together, and the budget tells you whether that day ends in swapping or in the out-of-memory killer. If you need many more connections, use a connection pooler (Part 30) rather than shrinking work_mem until queries spill."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>On db1, as a user with sudo.</b> Edit the file. The settings below are all reloadable; shared_buffers was already applied by the restart in Step 5."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "# before (all commented out = defaults)\n#work_mem = 4MB\n#maintenance_work_mem = 64MB\n#autovacuum_work_mem = -1\n#effective_cache_size = 4GB\n\n# after\nwork_mem = 32MB\nmaintenance_work_mem = 1GB\nautovacuum_work_mem = 512MB\neffective_cache_size = 12GB",
+        "caption": "/etc/postgresql/18/main/postgresql.conf"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo systemctl reload postgresql@18-main",
+        "caption": "Apply the reloadable settings"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Verify</b> that every value is live and came from the file, and that the file has no mistakes:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT name, current_setting(name) AS value, source, pending_restart\n  FROM pg_settings\n WHERE name IN ('shared_buffers', 'work_mem', 'maintenance_work_mem',\n                'autovacuum_work_mem', 'effective_cache_size', 'log_temp_files')\n ORDER BY name;\n\nSELECT name, setting, applied, error\n  FROM pg_file_settings\n WHERE name IN ('shared_buffers', 'work_mem', 'maintenance_work_mem',\n                'autovacuum_work_mem', 'effective_cache_size', 'log_temp_files');",
+        "caption": "Live values and file check"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "         name         | value |       source       | pending_restart\n----------------------+-------+--------------------+-----------------\n autovacuum_work_mem  | 512MB | configuration file | f\n effective_cache_size | 12GB  | configuration file | f\n log_temp_files       | 0     | configuration file | f\n maintenance_work_mem | 1GB   | configuration file | f\n shared_buffers       | 4GB   | configuration file | f\n work_mem             | 32MB  | configuration file | f\n(6 rows)\n\n         name         | setting | applied | error\n----------------------+---------+---------+-------\n shared_buffers       | 4GB     | t       |\n log_temp_files       | 0       | t       |\n work_mem             | 32MB    | t       |\n maintenance_work_mem | 1GB     | t       |\n autovacuum_work_mem  | 512MB   | t       |\n effective_cache_size | 12GB    | t       |\n(6 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Every row shows <code class=\"inline-code\">applied = t</code>, no error, and no pending restart. The server log also records each change, for example <code class=\"inline-code\">parameter \"work_mem\" changed to \"32MB\"</code>. <b>Undo:</b> comment the four lines out again and reload."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Common mistakes and how to fix them",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "FATAL: lock file \"postmaster.pid\" already exists",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "FATAL:  lock file \"postmaster.pid\" already exists\nHINT:  Is another postmaster (PID 609) running in data directory \"/var/lib/postgresql/18/main\"?",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You ran <code class=\"inline-code\">postgres -C shared_memory_size_in_huge_pages</code> while the cluster was running. Stop it first with <code class=\"inline-code\">sudo systemctl stop postgresql@18-main</code>. On a running server you can also read <code class=\"inline-code\">SHOW shared_memory_size_in_huge_pages;</code>, but that shows the value for the settings the server started with, not the ones you just edited."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "FATAL: could not map anonymous shared memory: Cannot allocate memory",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "FATAL:  could not map anonymous shared memory: Cannot allocate memory\nHINT:  This error usually means that PostgreSQL's request for a shared memory segment exceeded available memory, swap space, or huge pages. To reduce the request size (currently 4418699264 bytes), reduce PostgreSQL's shared memory usage, perhaps by reducing shared_buffers or max_connections.",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This happened with <code class=\"inline-code\">huge_pages = on</code> and only 1,000 huge pages reserved: with <code class=\"inline-code\">on</code>, PostgreSQL refuses to start rather than fall back. Fix: reserve the number <code class=\"inline-code\">postgres -C shared_memory_size_in_huge_pages</code> reports, or go back to <code class=\"inline-code\">huge_pages = try</code>. The same error without huge pages means shared_buffers is simply larger than the free RAM."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: invalid value for parameter \"work_mem\": \"64mb\"",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  invalid value for parameter \"work_mem\": \"64mb\"\nHINT:  Valid units for this parameter are \"B\", \"kB\", \"MB\", \"GB\", and \"TB\".",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Memory units are case-sensitive. Write <code class=\"inline-code\">64MB</code>, not 64mb or 64M. In postgresql.conf the same mistake stops the server from reloading that file, and pg_file_settings shows it in the error column."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "work_mem = 64 gives you 64kB, not 64MB",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A number without a unit is taken in the parameter's base unit: kilobytes for work_mem and maintenance_work_mem, 8 kB blocks for shared_buffers and effective_cache_size. <code class=\"inline-code\">SET work_mem = 64;</code> succeeds silently and <code class=\"inline-code\">SHOW work_mem</code> then says <code class=\"inline-code\">64kB</code>. Always write the unit."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: parameter \"shared_buffers\" cannot be changed without restarting the server",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You tried <code class=\"inline-code\">SET shared_buffers = ...</code> in a session. It is a server-start setting: change it in postgresql.conf (or with ALTER SYSTEM) and restart. A reload does not apply it; <code class=\"inline-code\">pending_restart</code> in pg_settings shows t until you restart."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "The server got killed after raising work_mem",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Setting work_mem to 1GB globally because one report needed it means any session can now use gigabytes. Under load Linux runs out of memory and the out-of-memory (OOM) killer ends a PostgreSQL process, which makes the whole server restart and drop every connection. Keep the global value small and use SET LOCAL or ALTER ROLE for the heavy work, as in Step 8. The documentation also describes strict overcommit, <code class=\"inline-code\">vm.overcommit_memory=2</code>, which makes Linux refuse allocations it cannot back instead of killing processes later; test it carefully before using it on a shared machine."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Practice exercise",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "ordered",
+        "items": [
+          {
+            "content": "With work_mem at its 4MB default, run EXPLAIN (ANALYZE) on SELECT status, count(DISTINCT customer_id) FROM orders GROUP BY status; and find the line that shows whether it spilled.",
+            "items": []
+          },
+          {
+            "content": "Find the smallest work_mem (try 32MB, 64MB, 128MB) that makes it run without temporary files, using SET in your session only. Then give the role reporting that value with ALTER ROLE.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "Answer",
+        "text": "count(DISTINCT ...) makes the plan sort all 2 million rows by status and customer_id under a GroupAggregate, so look at the Sort Method line. On the test machine, 4MB gave external merge Disk: 45072kB, 64MB still spilled, and 128MB gave quicksort Memory: 127277kB, with no temp read/written in Buffers. Your data is random, so read the Memory value from your own plan; it is close to the 128MB limit, which is why the answer may need a little more. Then run ALTER ROLE reporting SET work_mem = '&lt;that value&gt;'; and check it in a new session with SHOW work_mem. Also confirm with pg_stat_database that temp_files stopped increasing."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Quick reference",
+        "level": 2
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "# 1. RAM and current memory settings\nfree -h\nsudo -u postgres psql -c \"SELECT name, current_setting(name), context FROM pg_settings WHERE name IN ('shared_buffers','work_mem','maintenance_work_mem','autovacuum_work_mem','effective_cache_size','huge_pages');\"\n\n# 2. What is in shared_buffers (needs: CREATE EXTENSION pg_buffercache;)\nsudo -u postgres psql -d shop -c \"SELECT * FROM pg_buffercache_summary();\"\n\n# 3. shared_buffers = 4GB in postgresql.conf (restart needed)\nsudo nano /etc/postgresql/18/main/postgresql.conf\n\n# 4. Huge pages: stop, calculate, reserve\nsudo systemctl stop postgresql@18-main\nsudo -u postgres /usr/lib/postgresql/18/bin/postgres -D /var/lib/postgresql/18/main -c config_file=/etc/postgresql/18/main/postgresql.conf -C shared_memory_size_in_huge_pages\nsudo sysctl -w vm.nr_hugepages=2107\necho 'vm.nr_hugepages = 2107' | sudo tee /etc/sysctl.d/60-postgresql-hugepages.conf\n\n# 5. Start and verify\nsudo systemctl start postgresql@18-main\ngrep -E 'HugePages_(Total|Free|Rsvd)' /proc/meminfo\nsudo -u postgres psql -c \"SHOW shared_buffers;\" -c \"SHOW huge_pages_status;\"\n\n# 6. Spills: EXPLAIN (ANALYZE, BUFFERS) and look for \"external merge\" or \"Batches: N\"\n# 7. log_temp_files = 10MB in postgresql.conf, then reload; count temp files\nsudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT datname, temp_files, pg_size_pretty(temp_bytes) FROM pg_stat_database;\"\n\n# 8. More work_mem only where needed\nsudo -u postgres psql -c \"ALTER ROLE reporting SET work_mem = '256MB';\"\n\n# 9. VACUUM index passes\nsudo -u postgres psql -d shop -c \"VACUUM (VERBOSE) orders;\"\n\n# 11. Reloadable memory settings in postgresql.conf, then reload and check\nsudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT name, setting, applied, error FROM pg_file_settings WHERE error IS NOT NULL OR NOT applied;\"",
+        "caption": "Every command from this part, in order"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Summary and what's next",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "checklist",
+        "items": [
+          {
+            "content": "shared_buffers starts at 25% of RAM on a dedicated server, rarely above 40%, and needs a restart",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Huge pages are sized with postgres -C shared_memory_size_in_huge_pages and reserved with vm.nr_hugepages; huge_pages_status confirms them",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "work_mem is per sort or hash step, per process, per parallel worker; keep it modest globally",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Spills show as \"external merge\" or \"Batches\" in EXPLAIN, in the log with log_temp_files, and in pg_stat_database.temp_bytes",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Heavy workloads get more memory with SET LOCAL or ALTER ROLE ... SET work_mem",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "maintenance_work_mem can be large; autovacuum_work_mem is multiplied by autovacuum_max_workers",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "effective_cache_size allocates nothing; it only steers the planner toward or away from index scans",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Add everything up in a memory budget before changing production",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "In Part 29 we look at locks, blocking and deadlocks, and how to diagnose them with pg_locks."
+      }
+    }
+  ],
+  "linkedin": {
+    "post": "Your PostgreSQL work_mem is not per connection. One query can use it several times over.\n\nPart 28 of my PostgreSQL DBA series is memory tuning. What I tested on a 2 million row orders table:\n\n→ shared_buffers: start at 25% of RAM on a dedicated server. It needs a restart, so size huge pages first with postgres -C shared_memory_size_in_huge_pages.\n→ work_mem applies to each sort or hash step, in each session and each parallel worker. \"Sort Method: external merge Disk: 56760kB\" in EXPLAIN means it spilled.\n→ That sort needed about 140 MB to fit in memory. Give it to the report role with ALTER ROLE reporting SET work_mem = '256MB', not to all 100 connections.\n→ maintenance_work_mem: with 1MB, VACUUM scanned the indexes 6 times. With 64MB, once.\n→ effective_cache_size allocates nothing. Changing it from 128MB to 12GB switched the same query from bitmap scan plus Sort to an index scan.\n\nTurn on log_temp_files and watch temp_bytes in pg_stat_database to find the queries that spill.\n\nWhat value of work_mem do you run in production, and how did you choose it?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+    "slides": [
+      {
+        "title": "PostgreSQL memory tuning, step by step",
+        "body": "Part 28 of the PostgreSQL DBA series: shared_buffers, work_mem and more"
+      },
+      {
+        "title": "Three places memory lives",
+        "points": [
+          "Shared: shared_buffers, allocated once at server start",
+          "Private: work_mem and maintenance_work_mem, per process",
+          "Linux page cache: described by effective_cache_size"
+        ]
+      },
+      {
+        "title": "shared_buffers: 25% of RAM",
+        "points": [
+          "Dedicated server: start at 25% of RAM, rarely above 40%",
+          "Changing it needs a restart",
+          "Size huge pages with postgres -C first"
+        ],
+        "code": "SHOW shared_memory_size_in_huge_pages;\nSHOW huge_pages_status;",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Spot a work_mem spill",
+        "body": "work_mem is per sort or hash step, per session, per parallel worker. In EXPLAIN ANALYZE look for 'external merge Disk' or 'Batches' above 1.",
+        "code": "SELECT datname, temp_files,\n  pg_size_pretty(temp_bytes)\nFROM pg_stat_database;",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Raise work_mem only where needed",
+        "points": [
+          "Keep the global value modest",
+          "SET LOCAL for one transaction",
+          "ALTER ROLE for a reporting user"
+        ],
+        "code": "ALTER ROLE reporting\n  SET work_mem = '256MB';",
+        "lang": "postgresql"
+      },
+      {
+        "title": "maintenance_work_mem and VACUUM",
+        "points": [
+          "1MB: VACUUM scanned the indexes 6 times",
+          "64MB: once",
+          "autovacuum_work_mem x autovacuum_max_workers can all be used"
+        ]
+      },
+      {
+        "title": "effective_cache_size is a hint",
+        "body": "It allocates nothing. Set it to shared_buffers plus the OS cache you expect PostgreSQL data to use. Higher values make index scans look cheaper to the planner."
+      }
+    ]
+  }
+}
