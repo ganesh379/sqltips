@@ -27,3 +27,4 @@
 - Part 26 | postgresql-dba-part-26-explain-analyze-buffers | 2026-11-26
 - Part 27 | postgresql-dba-part-27-index-strategy | 2026-11-27
 - Part 28 | postgresql-dba-part-28-memory-tuning | 2026-11-30
+- Part 29 | postgresql-dba-part-29-locks-blocking-deadlocks | 2026-12-01

@@ -1,0 +1,1425 @@
+{
+  "schemaVersion": 1,
+  "title": "PostgreSQL DBA Part 29: Locks, Blocking and Deadlocks",
+  "slug": "postgresql-dba-part-29-locks-blocking-deadlocks",
+  "category": "postgresql",
+  "description": "Find blocking sessions with pg_blocking_pids and pg_locks, release them safely, log lock waits and read deadlock reports in PostgreSQL 18, step by step.",
+  "focusKeyword": "postgresql blocking locks query",
+  "tags": [
+    "postgresql-dba-series",
+    "postgresql",
+    "locking",
+    "deadlock",
+    "monitoring"
+  ],
+  "related": [
+    "/posts/postgresql/postgresql-dba-part-10-connections-sessions/",
+    "/posts/postgresql/postgresql-deadlock-detected/",
+    "/posts/postgresql/postgresql-for-update-skip-locked-job-queue/"
+  ],
+  "sources": [
+    {
+      "title": "PostgreSQL 18 docs: Explicit Locking (lock modes, deadlocks, advisory locks)",
+      "url": "https://www.postgresql.org/docs/18/explicit-locking.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: pg_locks",
+      "url": "https://www.postgresql.org/docs/18/view-pg-locks.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: System Information Functions (pg_blocking_pids)",
+      "url": "https://www.postgresql.org/docs/18/functions-info.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: System Administration Functions (pg_cancel_backend, pg_terminate_backend)",
+      "url": "https://www.postgresql.org/docs/18/functions-admin.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Lock Management (deadlock_timeout, max_locks_per_transaction)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-locks.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Error Reporting and Logging (log_lock_waits)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-logging.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Client Connection Defaults (lock_timeout, idle_in_transaction_session_timeout, transaction_timeout)",
+      "url": "https://www.postgresql.org/docs/18/runtime-config-client.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: The Cumulative Statistics System (wait events, pg_stat_database.deadlocks)",
+      "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+    },
+    {
+      "title": "PostgreSQL 19 docs (current): Error Reporting and Logging, log_lock_waits default on",
+      "url": "https://www.postgresql.org/docs/current/runtime-config-logging.html"
+    }
+  ],
+  "reviewNotes": "Series part 29. Publish Part 28 first (Parts 21-28 are not live yet; Part 28 is named without a link). TEST ENVIRONMENT: PostgreSQL 18 could NOT be installed in this sandbox: postgresql-18 from PGDG depends on liburing2 from the Ubuntu archive, and the sandbox network policy blocks archive.ubuntu.com and security.ubuntu.com ('E: Unable to correct problems, you have held broken packages'). As the task allows, every statement was run on the distribution PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS, with paths written for 18; outputs that could differ on 18 are captioned '(expected output)'. Lab sessions were driven by scripts (psql with application_name and \\\\! sleep to hold transactions idle), so PIDs, XIDs and timings are real 16.15 values. No systemd in the sandbox: reloads were done with pg_reload_conf(); the article also gives systemctl ...@18-main. Documentation followed: PostgreSQL 18 (/docs/18/ URLs). NOTE: /docs/current/ is now PostgreSQL 19 (released 2026-11-19); in 19 log_lock_waits defaults to on and max_locks_per_transaction to 128, while 18 has off and 64 (checked on the /docs/18/ pages). The article says 19 turns log_lock_waits on by default; please confirm. PLEASE CHECK ON 18: (1) the 'out of shared memory' HINT text is from 16; 17+ may quote the parameter name (HINT: You might need to increase \"max_locks_per_transaction\".); I could not reach the source to verify; (2) log_lock_waits message wording and 'Wait queue' DETAIL format on 18; (3) the deadlock ERROR/DETAIL text on 18. The 'Before' lines in Step 10 show only the setting without the trailing comment of the sample file. Lab role app_user is dropped in the Quick reference cleanup. LENGTH: about 3,400 words of prose (incl. tables and lists) plus code, slightly above the 3,200 guideline because the part covers blocking, the DDL lock queue, logging, deadlocks and timeouts in 14 tested steps.",
+  "generatedAt": "2026-12-01T12:53:57Z",
+  "blocks": [
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This is <b>Part 29 of the PostgreSQL DBA series</b>. In Part 28 we tuned the memory PostgreSQL uses to run queries. This part is about the moment every DBA meets sooner or later: the application hangs, nothing is using CPU, and queries simply wait. By the end you will be able to find the session that is blocking everyone, see exactly which lock it holds, release it safely, log every long lock wait, read a deadlock report and set timeouts so the problem does not come back."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The short answer to \"how do I find blocking locks in PostgreSQL\": ask <code class=\"inline-code\">pg_stat_activity</code> for sessions whose <code class=\"inline-code\">pg_blocking_pids(pid)</code> array is not empty. That function returns the process IDs (PIDs) holding the lock each waiting session needs. The session at the top of the chain is very often one that is <b>idle in transaction</b>: it changed a row and then stopped talking to the database without a COMMIT."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "What you will learn",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "What a lock is, the eight table-level lock modes and which commands take them",
+            "items": []
+          },
+          {
+            "content": "Why a waiting row update shows up in <code class=\"inline-code\">pg_locks</code> as a wait on a <i>transaction ID</i>",
+            "items": []
+          },
+          {
+            "content": "A tested query to find blocked sessions and the root blocker with <code class=\"inline-code\">pg_blocking_pids()</code>",
+            "items": []
+          },
+          {
+            "content": "When <code class=\"inline-code\">pg_cancel_backend()</code> is enough and when you need <code class=\"inline-code\">pg_terminate_backend()</code>",
+            "items": []
+          },
+          {
+            "content": "How an <code class=\"inline-code\">ALTER TABLE</code> waiting behind one open transaction freezes a whole table, and how <code class=\"inline-code\">lock_timeout</code> prevents it",
+            "items": []
+          },
+          {
+            "content": "How to turn on <code class=\"inline-code\">log_lock_waits</code>, read a deadlock report and count deadlocks per database",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Prerequisites",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "Parts 1 to 28 of this series. You need psql (<a href=\"/posts/postgresql/postgresql-dba-part-4-psql-commands/\">Part 4</a>), editing postgresql.conf and reloading it (<a href=\"/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/\">Part 5</a>), <code class=\"inline-code\">pg_stat_activity</code> (<a href=\"/posts/postgresql/postgresql-dba-part-10-connections-sessions/\">Part 10</a>) and how row versions work (<a href=\"/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/\">Part 11</a>).",
+            "items": []
+          },
+          {
+            "content": "One Ubuntu server (current LTS) with PostgreSQL 18 from the PGDG repository, cluster 18 main, as installed in <a href=\"/posts/postgresql/postgresql-dba-part-2-install-postgresql-18-ubuntu/\">Part 2</a>.",
+            "items": []
+          },
+          {
+            "content": "Three terminal windows on that server, each logged in with sudo rights. We call them <b>Session A</b>, <b>Session B</b> and <b>Monitor</b>. A few steps use a fourth window, Session C.",
+            "items": []
+          },
+          {
+            "content": "A test server. Several steps deliberately block or kill sessions.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "How it works",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A <b>lock</b> is a permission slip. Before a session reads or changes a table, it asks the <b>lock manager</b> (a table in shared memory) for a slip of a certain strength. If no other session holds a slip that conflicts, it gets it at once. If someone does, it waits in a queue until that slip is handed back. Slips are handed back only when the transaction that took them ends with COMMIT or ROLLBACK."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Thanks to MVCC (Part 11), readers and writers rarely conflict. A plain SELECT takes the weakest table lock, ACCESS SHARE, which conflicts only with ACCESS EXCLUSIVE. So SELECT does not block UPDATE and UPDATE does not block SELECT. Blocking happens when two sessions want to <b>change the same row</b>, or when a schema change needs the table to itself."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "These are the eight table-level lock modes, weakest to strongest, with the documentation's examples of who takes them:"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Lock mode",
+            "Taken by (examples)",
+            "Conflicts with"
+          ],
+          [
+            "ACCESS SHARE",
+            "SELECT",
+            "ACCESS EXCLUSIVE"
+          ],
+          [
+            "ROW SHARE",
+            "SELECT ... FOR UPDATE / FOR SHARE",
+            "EXCLUSIVE, ACCESS EXCLUSIVE"
+          ],
+          [
+            "ROW EXCLUSIVE",
+            "INSERT, UPDATE, DELETE, MERGE",
+            "SHARE and everything stronger"
+          ],
+          [
+            "SHARE UPDATE EXCLUSIVE",
+            "VACUUM (not FULL), ANALYZE, CREATE INDEX CONCURRENTLY",
+            "itself and everything stronger"
+          ],
+          [
+            "SHARE",
+            "CREATE INDEX (without CONCURRENTLY)",
+            "ROW EXCLUSIVE, SHARE UPDATE EXCLUSIVE, SHARE ROW EXCLUSIVE and stronger"
+          ],
+          [
+            "SHARE ROW EXCLUSIVE",
+            "CREATE TRIGGER, some ALTER TABLE forms",
+            "ROW EXCLUSIVE and everything stronger, including itself"
+          ],
+          [
+            "EXCLUSIVE",
+            "REFRESH MATERIALIZED VIEW CONCURRENTLY",
+            "everything except ACCESS SHARE"
+          ],
+          [
+            "ACCESS EXCLUSIVE",
+            "DROP TABLE, TRUNCATE, VACUUM FULL, CLUSTER, REINDEX, most ALTER TABLE",
+            "everything, even SELECT"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Row-level locks</b> work differently. PostgreSQL does not keep them in memory; it marks the row itself on disk. That is why there is no limit on how many rows you can lock. It also means <code class=\"inline-code\">pg_locks</code> does not list every locked row. Instead, a session that waits for a row waits for the <b>transaction</b> that locked it to finish, and that shows up as a wait on a <code class=\"inline-code\">transactionid</code> lock."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Two words to keep apart. <b>Blocking</b> is normal: session B waits because A holds what B needs, and B continues as soon as A finishes. A <b>deadlock</b> is a circle: A waits for B while B waits for A, so neither can ever finish. PostgreSQL checks for a circle after a session has waited <code class=\"inline-code\">deadlock_timeout</code> (default 1 second) and breaks it by cancelling one of the transactions."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "note",
+        "title": "Lock waits have no time limit by default",
+        "text": "So long as there is no deadlock, a session waits for a lock indefinitely. <code class=\"inline-code\">lock_timeout</code>, <code class=\"inline-code\">statement_timeout</code> and <code class=\"inline-code\">idle_in_transaction_session_timeout</code> are all 0 (disabled) by default. That is why one forgotten transaction can hold up an application for hours."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Build a small lab",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 1: Create a test database and table",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> on the database server, in the Monitor window, as the postgres operating system user through psql."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql -c \"CREATE DATABASE locklab;\"\nsudo -u postgres psql -d locklab",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE TABLE accounts (\n  acctnum  integer PRIMARY KEY,\n  owner    text    NOT NULL,\n  balance  numeric(12,2) NOT NULL\n);\nINSERT INTO accounts VALUES\n  (11111, 'Asha',   5000.00),\n  (22222, 'Ravi',   3000.00),\n  (33333, 'Meena',  7000.00);\nSELECT * FROM accounts ORDER BY acctnum;",
+        "caption": "Sample table: three bank accounts"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE TABLE\nINSERT 0 3\n acctnum | owner | balance\n---------+-------+---------\n   11111 | Asha  | 5000.00\n   22222 | Ravi  | 3000.00\n   33333 | Meena | 7000.00\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Check:</b> the SELECT returns three rows. To remove the lab later, run <code class=\"inline-code\">DROP DATABASE locklab;</code> from any other database."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "See the locks a transaction holds",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 2: Update a row and list your own locks",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> in Session A, as the postgres user. We give each window an <code class=\"inline-code\">application_name</code> so you can tell them apart in <code class=\"inline-code\">pg_stat_activity</code>."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql \"dbname=locklab application_name=session_a\"",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "BEGIN;\nUPDATE accounts SET balance = balance + 100.00 WHERE acctnum = 11111;\n\nSELECT locktype, relation::regclass AS relation, virtualxid,\n       transactionid, mode, granted, fastpath\n  FROM pg_locks\n WHERE pid = pg_backend_pid()\n ORDER BY locktype, relation::regclass::text;\nROLLBACK;",
+        "caption": "Every lock held by the current session"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "   locktype    |   relation    | virtualxid | transactionid |       mode       | granted | fastpath\n---------------+---------------+------------+---------------+------------------+---------+----------\n relation      | accounts      |            |               | RowExclusiveLock | t       | t\n relation      | accounts_pkey |            |               | RowExclusiveLock | t       | t\n relation      | pg_locks      |            |               | AccessShareLock  | t       | t\n transactionid |               |            |           733 | ExclusiveLock    | t       | f\n virtualxid    |               | 3/21       |               | ExclusiveLock    | t       | t\n(5 rows)",
+        "caption": "Output (expected output; IDs differ on your server)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "One small UPDATE holds five locks. ROW EXCLUSIVE on the table and on its primary key index, which conflicts only with strong modes, so other UPDATEs on <i>other</i> rows go ahead. ACCESS SHARE on <code class=\"inline-code\">pg_locks</code> itself, because our SELECT reads it. And an exclusive lock on its own transaction ID (733) and virtual transaction ID (3/21). Every transaction locks its own ID for its whole life; other sessions wait for it by asking for a share lock on that ID."
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "pg_locks column",
+            "What it tells you"
+          ],
+          [
+            "locktype",
+            "What kind of object: relation (table or index), transactionid, virtualxid, tuple, advisory and others"
+          ],
+          [
+            "relation",
+            "OID of the table or index; cast with ::regclass to see its name (works only for the current database)"
+          ],
+          [
+            "transactionid",
+            "The transaction ID that is locked, for transactionid locks"
+          ],
+          [
+            "mode",
+            "The lock mode held or wanted, e.g. RowExclusiveLock"
+          ],
+          [
+            "granted",
+            "true if the lock is held, false if the session is waiting for it"
+          ],
+          [
+            "fastpath",
+            "true if taken through the fast path for weak, non-conflicting locks"
+          ],
+          [
+            "waitstart",
+            "When the session started waiting; null for held locks"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Check:</b> the row count is 5 and every row shows <code class=\"inline-code\">granted = t</code>. Nothing is waiting yet."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Find who is blocking whom",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 3: Create a blocking chain",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> three windows on the server, all as the postgres user. Run them in this order."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Session A</b> starts a transaction, updates Asha's account and then does nothing, like an application that forgot to commit:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql \"dbname=locklab application_name=session_a\"",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "BEGIN;\nUPDATE accounts SET balance = balance + 100.00 WHERE acctnum = 11111;",
+        "caption": "Session A: leave the transaction open"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Session B</b> and <b>Session C</b> each try to update the same row. Their prompt does not come back:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql \"dbname=locklab application_name=session_b\"",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "UPDATE accounts SET balance = balance - 50.00 WHERE acctnum = 11111;",
+        "caption": "Session B: hangs"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql \"dbname=locklab application_name=session_c\"",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "UPDATE accounts SET balance = balance - 10.00 WHERE acctnum = 11111;",
+        "caption": "Session C: hangs"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Check:</b> Sessions B and C show no <code class=\"inline-code\">UPDATE 1</code> line. They are waiting, not broken."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 4: List the blocked sessions",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> in the Monitor window, as the postgres user, connected to locklab. The documentation recommends <code class=\"inline-code\">pg_blocking_pids()</code> for this job instead of joining <code class=\"inline-code\">pg_locks</code> to itself, because a self-join cannot model the wait queue order or parallel query workers correctly."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT pid, application_name AS app, wait_event_type, wait_event,\n       pg_blocking_pids(pid) AS blocked_by,\n       date_trunc('second', now() - query_start) AS waiting,\n       left(query, 40) AS query\n  FROM pg_stat_activity\n WHERE cardinality(pg_blocking_pids(pid)) > 0;",
+        "caption": "Blocked sessions and who blocks them"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pid |    app    | wait_event_type |  wait_event   | blocked_by | waiting  |                  query\n-----+-----------+-----------------+---------------+------------+----------+------------------------------------------\n 939 | session_b | Lock            | transactionid | {931}      | 00:00:04 | UPDATE accounts SET balance = balance -\n 945 | session_c | Lock            | tuple         | {939}      | 00:00:03 | UPDATE accounts SET balance = balance -\n(2 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Session B (PID 939) waits on a <code class=\"inline-code\">transactionid</code>: it is waiting for transaction of PID 931 (Session A) to finish. Session C waits on a <code class=\"inline-code\">tuple</code> lock held by B: B is first in line for that row, so C queues behind B. This is a chain: A blocks B, B blocks C."
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Column",
+            "Meaning"
+          ],
+          [
+            "wait_event_type = Lock",
+            "The session is waiting for a heavyweight lock (the kind listed in pg_locks)"
+          ],
+          [
+            "wait_event",
+            "Which kind: relation, tuple, transactionid, advisory and so on"
+          ],
+          [
+            "pg_blocking_pids(pid)",
+            "Array of PIDs that hold a conflicting lock, or wait for one and are ahead in the queue"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 5: Find the root blocker",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> Monitor window. In a long chain you want the session that blocks others but is not blocked itself. Killing anyone else just moves the queue forward by one."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT pid, application_name AS app, state,\n       date_trunc('second', now() - xact_start)   AS xact_age,\n       date_trunc('second', now() - state_change) AS idle_for,\n       left(query, 40) AS last_query\n  FROM pg_stat_activity\n WHERE pid IN (SELECT unnest(pg_blocking_pids(pid)) FROM pg_stat_activity)\n   AND cardinality(pg_blocking_pids(pid)) = 0;",
+        "caption": "Sessions that block others but are not blocked themselves"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pid |    app    |        state        | xact_age | idle_for |                last_query\n-----+-----------+---------------------+----------+----------+------------------------------------------\n 931 | session_a | idle in transaction | 00:00:05 | 00:00:05 | UPDATE accounts SET balance = balance +\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This is the classic picture. State <code class=\"inline-code\">idle in transaction</code> means the session is inside a transaction but not running anything. <code class=\"inline-code\">query</code> is the <i>last</i> statement it ran, not something running now. <code class=\"inline-code\">xact_age</code> tells you how long it has been holding its locks. On a real server, look at <code class=\"inline-code\">usename</code>, <code class=\"inline-code\">client_addr</code> and <code class=\"inline-code\">application_name</code> in <code class=\"inline-code\">pg_stat_activity</code> to find the application and person to talk to."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 6: See the exact locks in pg_locks",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> Monitor window. This shows the raw lock table for our three sessions, including how long each waiter has waited."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT l.pid, l.locktype, l.relation::regclass AS relation, l.page, l.tuple,\n       l.transactionid AS xid, l.mode, l.granted,\n       date_trunc('second', now() - l.waitstart) AS wait_time\n  FROM pg_locks l\n WHERE l.pid IN (SELECT pid FROM pg_stat_activity\n                  WHERE application_name LIKE 'session_%')\n   AND l.locktype <> 'virtualxid'\n ORDER BY l.pid, l.locktype, l.granted DESC;",
+        "caption": "Locks held and awaited by the lab sessions"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pid |   locktype    |   relation    | page | tuple | xid |       mode       | granted | wait_time\n-----+---------------+---------------+------+-------+-----+------------------+---------+-----------\n 931 | relation      | accounts      |      |       |     | RowExclusiveLock | t       |\n 931 | relation      | accounts_pkey |      |       |     | RowExclusiveLock | t       |\n 931 | transactionid |               |      |       | 753 | ExclusiveLock    | t       |\n 939 | relation      | accounts_pkey |      |       |     | RowExclusiveLock | t       |\n 939 | relation      | accounts      |      |       |     | RowExclusiveLock | t       |\n 939 | transactionid |               |      |       | 754 | ExclusiveLock    | t       |\n 939 | transactionid |               |      |       | 753 | ShareLock        | f       | 00:00:04\n 939 | tuple         | accounts      |    0 |    12 |     | ExclusiveLock    | t       |\n 945 | relation      | accounts_pkey |      |       |     | RowExclusiveLock | t       |\n 945 | relation      | accounts      |      |       |     | RowExclusiveLock | t       |\n 945 | transactionid |               |      |       | 755 | ExclusiveLock    | t       |\n 945 | tuple         | accounts      |    0 |    12 |     | ExclusiveLock    | f       | 00:00:03\n(12 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Read the two <code class=\"inline-code\">granted = f</code> rows. PID 939 wants a ShareLock on transaction 753, which PID 931 holds exclusively: it waits for A's transaction to end. It already holds the tuple lock on row (0,12), so PID 945 waits for that tuple lock. All three hold ROW EXCLUSIVE on the table at the same time, because that mode does not conflict with itself. The conflict is on the row, not the table."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "warning",
+        "title": "Do not poll pg_locks every second",
+        "text": "Reading <code class=\"inline-code\">pg_locks</code> or calling <code class=\"inline-code\">pg_blocking_pids()</code> briefly takes exclusive access to the lock manager's shared state. The documentation warns that frequent calls can affect database performance. Run these queries when you investigate, and use a monitoring interval of a minute or more."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 7: Release the blocker",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> Monitor window, as the postgres user (or a role with the privileges of <code class=\"inline-code\">pg_signal_backend</code>). There are two tools:"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Function",
+            "What it does"
+          ],
+          [
+            "pg_cancel_backend(pid)",
+            "Sends SIGINT: cancels the query the session is running now. The session stays connected."
+          ],
+          [
+            "pg_terminate_backend(pid, timeout)",
+            "Sends SIGTERM: ends the whole session, rolling back its open transaction. With a timeout in milliseconds it waits for the process to exit and returns false on timeout."
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "First try the gentle one on Session A, PID 931:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT pg_cancel_backend(931);\n\nSELECT pid, application_name AS app, state,\n       cardinality(pg_blocking_pids(pid)) AS n_blockers\n  FROM pg_stat_activity\n WHERE application_name LIKE 'session_%' ORDER BY 2;",
+        "caption": "Cancel, then check whether anything changed"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pg_cancel_backend\n-------------------\n t\n(1 row)\n\n pid |    app    |        state        | n_blockers\n-----+-----------+---------------------+------------\n 931 | session_a | idle in transaction |          0\n 939 | session_b | active              |          1\n 945 | session_c | active              |          1\n(3 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The function returned <code class=\"inline-code\">t</code> (the signal was sent) but nothing changed. An idle-in-transaction session is running no query, so there is nothing to cancel, and its locks stay. For this case you need to end the session:"
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "warning",
+        "title": "Terminating rolls back work",
+        "text": "pg_terminate_backend rolls back everything the session's open transaction did. On production, first find out who owns the session (usename, client_addr, application_name) and, if you can, ask them to commit or roll back. Never terminate background processes such as the checkpointer or WAL sender this way."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT pg_terminate_backend(931);",
+        "caption": "End Session A"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pg_terminate_backend\n----------------------\n t\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Session B finishes its UPDATE at once, then Session C. When Session A next sends anything, psql reports:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "FATAL:  terminating connection due to administrator command\nserver closed the connection unexpectedly\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request.\nconnection to server was lost",
+        "caption": "Output in Session A"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Check:</b> run the Step 4 query again. It returns 0 rows. In this lab Sessions B and C ran in autocommit mode, so their updates are already committed."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "The lock queue: one ALTER TABLE can stop every query",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Locks are granted in queue order. If a strong lock request is waiting, weaker requests that conflict with it queue <i>behind</i> it, even if they do not conflict with the lock actually held. This is how a two-millisecond <code class=\"inline-code\">ALTER TABLE</code> turns into an outage."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 8: Reproduce the pile-up",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> three windows, as the postgres user. A report reads the table inside a transaction and stays open:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "-- Window 1 (application_name=report)\nBEGIN;\nSELECT count(*) FROM accounts;\n-- leave it open\n\n-- Window 2 (application_name=migration)\nALTER TABLE accounts ADD COLUMN note text;\n\n-- Window 3 (application_name=app)\nSELECT balance FROM accounts WHERE acctnum = 22222;",
+        "caption": "Run in three windows, in this order"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Now in the Monitor window:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT pid, application_name AS app, state, wait_event_type, wait_event,\n       pg_blocking_pids(pid) AS blocked_by, left(query, 45) AS query\n  FROM pg_stat_activity\n WHERE application_name IN ('report','migration','app') ORDER BY pid;\n\nSELECT l.pid, a.application_name AS app, l.mode, l.granted\n  FROM pg_locks l JOIN pg_stat_activity a USING (pid)\n WHERE l.relation = 'accounts'::regclass ORDER BY l.pid;",
+        "caption": "Who waits for what on the accounts table"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pid  |    app    |        state        | wait_event_type | wait_event | blocked_by |                     query\n------+-----------+---------------------+-----------------+------------+------------+-----------------------------------------------\n 1042 | report    | idle in transaction | Client          | ClientRead | {}         | SELECT count(*) FROM accounts\n 1050 | migration | active              | Lock            | relation   | {1042}     | ALTER TABLE accounts ADD COLUMN note text\n 1056 | app       | active              | Lock            | relation   | {1050}     | SELECT balance FROM accounts WHERE acctnum =\n(3 rows)\n\n pid  |    app    |        mode         | granted\n------+-----------+---------------------+---------\n 1042 | report    | AccessShareLock     | t\n 1050 | migration | AccessExclusiveLock | f\n 1056 | app       | AccessShareLock     | f\n(3 rows)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The plain SELECT from the app (PID 1056) wants only ACCESS SHARE, which the report also holds. Yet it waits, and <code class=\"inline-code\">pg_blocking_pids</code> names the <i>migration</i>, not the report. The documentation calls this a soft block: a waiter ahead in the queue that wants a conflicting lock. Every new query on <code class=\"inline-code\">accounts</code> now joins the queue until the report finishes. In our test the ALTER TABLE waited 11 seconds and the simple SELECT 10 seconds."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "To undo the lab change after the report commits: <code class=\"inline-code\">ALTER TABLE accounts DROP COLUMN note;</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 9: Protect schema changes with lock_timeout",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> in the session that runs the migration. <code class=\"inline-code\">lock_timeout</code> cancels any statement that waits longer than the given time for one lock. A failed migration that you retry in a minute is far better than a frozen application."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET lock_timeout = '3s';\nALTER TABLE accounts ADD COLUMN note text;",
+        "caption": "Run with the report transaction from Step 8 still open"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "SET\nERROR:  canceling statement due to lock timeout\nTime: 3000.514 ms (00:03.001)",
+        "caption": "Output (with \\timing on)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "After three seconds the ALTER TABLE gives up and the queue behind it drains. Once the report commits, the same two commands succeed in about a millisecond. The setting is per session, so it ends when you disconnect; <code class=\"inline-code\">RESET lock_timeout;</code> returns to the default in the same session."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "Do not set lock_timeout in postgresql.conf",
+        "text": "The documentation says setting <code class=\"inline-code\">lock_timeout</code> in postgresql.conf is not recommended because it would affect all sessions. Set it per session for migrations, or per role with ALTER ROLE (Step 14). If <code class=\"inline-code\">statement_timeout</code> is set, a <code class=\"inline-code\">lock_timeout</code> equal to or larger than it is pointless, because the statement timeout fires first."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Log every long lock wait",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The queries above only help while the problem is happening. To investigate a slowdown that happened at 3 a.m., you need the server log to record lock waits. That is <code class=\"inline-code\">log_lock_waits</code>. It writes a log line when a session has waited longer than <code class=\"inline-code\">deadlock_timeout</code> for a lock."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 10: Turn on log_lock_waits",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> on the database server, as a user with sudo rights. Edit /etc/postgresql/18/main/postgresql.conf. The default in PostgreSQL 18 is off (PostgreSQL 19 changes the default to on)."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "# Before\n#log_lock_waits = off\n#deadlock_timeout = 1s\n\n# After\nlog_lock_waits = on\n#deadlock_timeout = 1s",
+        "caption": "/etc/postgresql/18/main/postgresql.conf"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SHOW log_lock_waits;\"",
+        "caption": "Reload is enough, no restart"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " pg_reload_conf\n----------------\n t\n(1 row)\n\n log_lock_waits\n----------------\n on\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Setting",
+            "Default (PostgreSQL 18)",
+            "Applied by"
+          ],
+          [
+            "log_lock_waits",
+            "off",
+            "reload (superuser or SET privilege can also set it per session)"
+          ],
+          [
+            "deadlock_timeout",
+            "1s",
+            "reload; also the threshold for log_lock_waits"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You can also use <code class=\"inline-code\">sudo systemctl reload postgresql@18-main</code>. Leave <code class=\"inline-code\">deadlock_timeout</code> at 1s: the documentation calls it about the smallest value you would want in practice, because each deadlock check is relatively expensive. <b>Undo:</b> put the comment sign back on <code class=\"inline-code\">log_lock_waits</code> and reload."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 11: Read the lock wait messages",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> on the server, as a user with sudo rights. Repeat Step 8, then read the log Ubuntu writes for cluster 18 main:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo tail -n 20 /var/log/postgresql/postgresql-18-main.log",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "2026-12-01 12:49:30.735 UTC [1050] postgres@locklab LOG:  process 1050 still waiting for AccessExclusiveLock on relation 16385 of database 16384 after 1000.145 ms\n2026-12-01 12:49:30.735 UTC [1050] postgres@locklab DETAIL:  Process holding the lock: 1042. Wait queue: 1050.\n2026-12-01 12:49:30.735 UTC [1050] postgres@locklab STATEMENT:  ALTER TABLE accounts ADD COLUMN note text\n2026-12-01 12:49:31.740 UTC [1056] postgres@locklab LOG:  process 1056 still waiting for AccessShareLock on relation 16385 of database 16384 after 1000.189 ms at character 21\n2026-12-01 12:49:31.740 UTC [1056] postgres@locklab DETAIL:  Process holding the lock: 1042. Wait queue: 1050, 1056.\n2026-12-01 12:49:31.740 UTC [1056] postgres@locklab STATEMENT:  SELECT balance FROM accounts WHERE acctnum = 22222\n2026-12-01 12:49:40.746 UTC [1050] postgres@locklab LOG:  process 1050 acquired AccessExclusiveLock on relation 16385 of database 16384 after 11011.110 ms\n2026-12-01 12:49:40.747 UTC [1056] postgres@locklab LOG:  process 1056 acquired AccessShareLock on relation 16385 of database 16384 after 10006.880 ms at character 21",
+        "caption": "Output (expected output; some STATEMENT lines removed)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Each wait produces a \"still waiting\" line after one second and an \"acquired\" line when it ends, so you get the total wait time. The DETAIL line names the holder (1042) and the full queue (1050, then 1056). The relation is shown as an OID; turn it into a name in the right database with <code class=\"inline-code\">SELECT 16385::regclass;</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Deadlocks: detect, read, prevent",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The article <a href=\"/posts/postgresql/postgresql-deadlock-detected/\">PostgreSQL Deadlock Detected: Causes, Examples and Fixes</a> covers deadlocks from the developer's side. Here is what a DBA sees and measures."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 12: Reproduce a deadlock",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> two windows, as the postgres user, connected to locklab. This is the documentation's own example: two transfers that touch the same two accounts in opposite order. Run the lines in the order of the numbers."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "-- 1. In window tx1\nBEGIN;\nUPDATE accounts SET balance = balance + 100.00 WHERE acctnum = 11111;\n\n-- 2. In window tx2\nBEGIN;\nUPDATE accounts SET balance = balance + 100.00 WHERE acctnum = 22222;\n\n-- 3. In window tx1 (this waits for tx2)\nUPDATE accounts SET balance = balance - 100.00 WHERE acctnum = 22222;\n\n-- 4. In window tx2 (this closes the circle)\nUPDATE accounts SET balance = balance - 100.00 WHERE acctnum = 11111;",
+        "caption": "Two transfers in opposite order"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  deadlock detected\nDETAIL:  Process 1145 waits for ShareLock on transaction 761; blocked by process 1140.\nProcess 1140 waits for ShareLock on transaction 762; blocked by process 1145.\nHINT:  See server log for query details.\nCONTEXT:  while updating tuple (0,15) in relation \"accounts\"",
+        "caption": "Output in one of the windows (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "About one second (<code class=\"inline-code\">deadlock_timeout</code>) after the circle closed, PostgreSQL aborted one transaction. The other one continued, and its COMMIT succeeds. The documentation says which transaction is aborted is difficult to predict and should not be relied upon. The aborted transaction must be rolled back and retried by the application."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 13: Read the server log and count deadlocks",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> on the server, as a user with sudo rights, and then in psql. The client only sees PIDs; the log also has both statements:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo grep -A6 'deadlock detected' /var/log/postgresql/postgresql-18-main.log | tail -n 7",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "2026-12-01 12:50:01.974 UTC [1145] postgres@locklab ERROR:  deadlock detected\n2026-12-01 12:50:01.974 UTC [1145] postgres@locklab DETAIL:  Process 1145 waits for ShareLock on transaction 761; blocked by process 1140.\n\tProcess 1140 waits for ShareLock on transaction 762; blocked by process 1145.\n\tProcess 1145: UPDATE accounts SET balance = balance - 100.00 WHERE acctnum = 11111\n\tProcess 1140: UPDATE accounts SET balance = balance - 100.00 WHERE acctnum = 22222\n2026-12-01 12:50:01.974 UTC [1145] postgres@locklab HINT:  See server log for query details.\n2026-12-01 12:50:01.974 UTC [1145] postgres@locklab CONTEXT:  while updating tuple (0,15) in relation \"accounts\"",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Each database also counts its deadlocks in <code class=\"inline-code\">pg_stat_database</code> (Part 24). Track this number over time; a rising count points to code that locks rows in an inconsistent order."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT datname, deadlocks\n  FROM pg_stat_database\n WHERE datname = 'locklab';",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " datname | deadlocks\n---------+-----------\n locklab |         1\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "How to prevent deadlocks, following the documentation's advice:"
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "Make every code path lock rows and tables in the <b>same order</b>, for example always the lower account number first. With the same order, the second transaction simply waits instead of closing a circle.",
+            "items": []
+          },
+          {
+            "content": "Take the <b>strongest lock you will need first</b>, for example SELECT ... FOR UPDATE before the UPDATE, rather than upgrading a weak lock later.",
+            "items": []
+          },
+          {
+            "content": "Keep transactions <b>short</b>. Never wait for user input inside a transaction.",
+            "items": []
+          },
+          {
+            "content": "Where you cannot rule deadlocks out, make the application <b>retry</b> transactions that fail with SQLSTATE 40P01 (deadlock_detected).",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Guard rails for idle transactions",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Most blocking incidents start with a session left idle in transaction. Besides locks, such a transaction also stops VACUUM from removing dead rows (Part 12), so tables bloat. <code class=\"inline-code\">idle_in_transaction_session_timeout</code> ends any session that stays idle inside a transaction for longer than the limit."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 14: Set timeouts for the application role",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Where:</b> Monitor window, as the postgres user. Setting it on the role affects only that role's new sessions, which is safer than a server-wide value. Here <code class=\"inline-code\">app_user</code> is the login role your application uses."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE ROLE app_user LOGIN;   -- only for the lab; your role exists already\nALTER ROLE app_user SET idle_in_transaction_session_timeout = '5min';\nALTER ROLE app_user SET lock_timeout = '10s';\nSELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'app_user';",
+        "caption": "Per-role timeouts"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE ROLE\nALTER ROLE\nALTER ROLE\n rolname  |                          rolconfig\n----------+-------------------------------------------------------------\n app_user | {idle_in_transaction_session_timeout=5min,lock_timeout=10s}\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Choose the values with the application team. With <code class=\"inline-code\">lock_timeout = '10s'</code> the application gets an error after waiting 10 seconds for a lock instead of hanging, so its code must handle that error. <b>Undo:</b> <code class=\"inline-code\">ALTER ROLE app_user RESET idle_in_transaction_session_timeout;</code> and the same for <code class=\"inline-code\">lock_timeout</code>."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<b>Check:</b> test the behaviour in a session of your own with a short value:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET idle_in_transaction_session_timeout = '5s';\nBEGIN;\nUPDATE accounts SET balance = balance + 1 WHERE acctnum = 33333;\n-- wait 7 seconds, then:\nCOMMIT;",
+        "caption": ""
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "FATAL:  terminating connection due to idle-in-transaction timeout\nserver closed the connection unexpectedly\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request.\nconnection to server was lost",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The session was closed after five idle seconds and its UPDATE rolled back, releasing the row lock. PostgreSQL 17 and later also have <code class=\"inline-code\">transaction_timeout</code>, which limits the total length of any transaction; like the other timeouts, the documentation advises against setting it in postgresql.conf for everyone."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Common mistakes and how to fix them",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: out of shared memory",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Every table or index a transaction touches takes a lock slot in shared memory. A transaction that touches thousands of objects (for example a script creating many tables, or a query on a parent table with thousands of partitions) can run out:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  out of shared memory\nHINT:  You might need to increase max_locks_per_transaction.\nCONTEXT:  SQL statement \"CREATE TABLE t_6389 (id int)\"",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Despite the wording, this is the lock table, not RAM in general. Raise <code class=\"inline-code\">max_locks_per_transaction</code> (default 64 in PostgreSQL 18) in /etc/postgresql/18/main/postgresql.conf, for example to 128, and <b>restart</b> with <code class=\"inline-code\">sudo systemctl restart postgresql@18-main</code>; the documentation marks it as server-start only. On a streaming standby it must be the same or higher than on the primary. It is not a row limit: row locks are unlimited."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "pg_cancel_backend returned true but the blocking continues",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The blocker is idle in transaction, so there is no running query to cancel (Step 7). Use <code class=\"inline-code\">pg_terminate_backend(pid)</code> after checking who owns the session."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Killing the wrong session in a chain",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Terminating a session in the middle of a chain only lets the next waiter take its place. Always find the root blocker first (Step 5): it blocks others and has an empty <code class=\"inline-code\">pg_blocking_pids</code> array itself."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Self-join queries on pg_locks that miss the real blocker",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Older blog queries join <code class=\"inline-code\">pg_locks</code> to itself on matching lock targets. They cannot see soft blocks in the queue (Step 8) or parallel workers. Use <code class=\"inline-code\">pg_blocking_pids()</code> as the documentation recommends."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "ERROR: canceling statement due to lock timeout",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This is <code class=\"inline-code\">lock_timeout</code> doing its job. Find the blocker with Step 5, wait for it or end it, then retry the statement. If you see it in application code, the role-level value may be too low for normal waits."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Running a migration without lock_timeout",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "ALTER TABLE, CREATE INDEX without CONCURRENTLY, TRUNCATE and VACUUM FULL take strong locks. Run them with <code class=\"inline-code\">SET lock_timeout</code> and retry on failure, and use CREATE INDEX CONCURRENTLY for indexes on busy tables."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Practice exercise",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "ordered",
+        "items": [
+          {
+            "content": "In Session A, run BEGIN and SELECT * FROM accounts WHERE acctnum = 22222 FOR UPDATE. In Session B, run DELETE FROM accounts WHERE acctnum = 22222. Use the Step 4 and Step 5 queries to name the waiting lock and the root blocker, then end the blocker without terminating Session B.",
+            "items": []
+          },
+          {
+            "content": "Repeat Step 12, but make both windows update account 11111 first and 22222 second. What happens now, and does pg_stat_database.deadlocks change?",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "Answers",
+        "text": "1. Session B shows wait_event_type Lock and wait_event transactionid, and blocked_by contains Session A's PID; Session A is idle in transaction with an empty blocker list. Run SELECT pg_terminate_backend(&lt;pid of A&gt;); (or type ROLLBACK in Session A) and the DELETE completes. 2. With the same order there is no deadlock: tx2 waits on account 11111 until tx1 commits, then finishes. The deadlocks counter stays the same."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Quick reference",
+        "level": 2
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "# Open psql with a name you can find in pg_stat_activity\nsudo -u postgres psql \"dbname=locklab application_name=session_a\"\n\n# Blocked sessions and their blockers\nsudo -u postgres psql -d locklab -c \"SELECT pid, application_name, wait_event_type, wait_event, pg_blocking_pids(pid) AS blocked_by, now() - query_start AS waiting, left(query, 40) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;\"\n\n# Root blockers (block others, not blocked themselves)\nsudo -u postgres psql -d locklab -c \"SELECT pid, application_name, state, now() - xact_start AS xact_age, left(query, 40) FROM pg_stat_activity WHERE pid IN (SELECT unnest(pg_blocking_pids(pid)) FROM pg_stat_activity) AND cardinality(pg_blocking_pids(pid)) = 0;\"\n\n# Locks waited for, with wait time\nsudo -u postgres psql -d locklab -c \"SELECT pid, locktype, relation::regclass, transactionid, mode, now() - waitstart AS wait_time FROM pg_locks WHERE NOT granted;\"\n\n# Cancel the running query of a session, or end the session\nsudo -u postgres psql -c \"SELECT pg_cancel_backend(931);\"\nsudo -u postgres psql -c \"SELECT pg_terminate_backend(931);\"\n\n# Run a schema change with a lock timeout\nsudo -u postgres psql -d locklab -c \"SET lock_timeout = '3s'\" -c \"ALTER TABLE accounts ADD COLUMN note text\"\n\n# Log lock waits: set log_lock_waits = on in postgresql.conf, then reload\nsudo nano /etc/postgresql/18/main/postgresql.conf\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo tail -n 20 /var/log/postgresql/postgresql-18-main.log\n\n# Deadlocks per database\nsudo -u postgres psql -c \"SELECT datname, deadlocks FROM pg_stat_database WHERE datname IS NOT NULL;\"\n\n# Per-role guard rails\nsudo -u postgres psql -c \"ALTER ROLE app_user SET idle_in_transaction_session_timeout = '5min';\"\nsudo -u postgres psql -c \"ALTER ROLE app_user SET lock_timeout = '10s';\"\n\n# Remove the lab\nsudo -u postgres psql -c \"DROP DATABASE locklab;\" -c \"DROP ROLE app_user;\"",
+        "caption": "Every command from this part, in order"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Summary and what's next",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "checklist",
+        "items": [
+          {
+            "content": "Locks are released only at COMMIT or ROLLBACK, and lock waits have no time limit by default",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "SELECT takes ACCESS SHARE and conflicts only with ACCESS EXCLUSIVE; most blocking is two writers on the same row or a schema change",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "A row lock wait appears in pg_locks as a ShareLock wait on the other session's transactionid",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Find blocked sessions with pg_blocking_pids(pid) and fix the root blocker, usually idle in transaction",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "pg_cancel_backend stops a running query; an idle-in-transaction blocker needs pg_terminate_backend",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Run DDL with SET lock_timeout so one waiting ALTER TABLE cannot freeze the queue",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "log_lock_waits = on (off by default in PostgreSQL 18) records every wait longer than deadlock_timeout",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Deadlocks are aborted automatically after deadlock_timeout; prevent them with a consistent lock order and retries, and watch pg_stat_database.deadlocks",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Set idle_in_transaction_session_timeout per role, not in postgresql.conf for everyone",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "In Part 30 we put a connection pooler in front of PostgreSQL with PgBouncer."
+      }
+    }
+  ],
+  "linkedin": {
+    "post": "One forgotten COMMIT can freeze a busy PostgreSQL table. Here is how to find it and stop it happening again.\n\nPart 29 of my PostgreSQL DBA series is locks, blocking and deadlocks. What I tested:\n\n→ Find blocked sessions: WHERE cardinality(pg_blocking_pids(pid)) > 0 on pg_stat_activity. The docs prefer this over self-joins on pg_locks.\n→ The root blocker is usually \"idle in transaction\". pg_cancel_backend does nothing to it, because no query is running. pg_terminate_backend ends it and rolls it back.\n→ A waiting ALTER TABLE makes every plain SELECT on that table queue behind it. Run migrations with SET lock_timeout = '3s' and retry.\n→ log_lock_waits is off by default in PostgreSQL 18. Turn it on and the log shows who held the lock and the full wait queue.\n→ Deadlocks: PostgreSQL aborts one transaction after deadlock_timeout (1s). Same lock order in every code path prevents them. Count them in pg_stat_database.deadlocks.\n\nWhat is the longest \"idle in transaction\" session you have found on a production server?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+    "slides": [
+      {
+        "title": "PostgreSQL locks, blocking and deadlocks",
+        "body": "Find the blocker, release it safely and stop it happening again"
+      },
+      {
+        "title": "Who is blocked, and by whom?",
+        "points": [
+          "pg_blocking_pids(pid) returns the PIDs holding you up",
+          "wait_event_type Lock means a heavyweight lock wait"
+        ],
+        "code": "SELECT pid, wait_event,\n  pg_blocking_pids(pid) AS blocked_by\nFROM pg_stat_activity\nWHERE cardinality(\n  pg_blocking_pids(pid)) > 0;",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Cancel or terminate?",
+        "points": [
+          "pg_cancel_backend stops the running query only",
+          "Idle in transaction? Nothing runs, so cancel does nothing",
+          "pg_terminate_backend ends the session and rolls it back"
+        ]
+      },
+      {
+        "title": "One ALTER TABLE can stop all reads",
+        "body": "A waiting ACCESS EXCLUSIVE request sits in the queue. Every new SELECT on that table waits behind it until the old transaction ends.",
+        "code": "SET lock_timeout = '3s';\nALTER TABLE accounts\n  ADD COLUMN note text;\n-- ERROR: canceling statement\n-- due to lock timeout",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Log every long lock wait",
+        "points": [
+          "log_lock_waits = on in postgresql.conf, then reload",
+          "Off by default in PostgreSQL 18",
+          "Log shows the holder PID and the full wait queue"
+        ]
+      },
+      {
+        "title": "Deadlocks",
+        "points": [
+          "Checked after deadlock_timeout (default 1s)",
+          "One transaction is aborted: retry SQLSTATE 40P01",
+          "Lock rows in the same order in every code path"
+        ],
+        "code": "SELECT datname, deadlocks\nFROM pg_stat_database;",
+        "lang": "postgresql"
+      }
+    ]
+  }
+}

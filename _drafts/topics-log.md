@@ -76,3 +76,4 @@
 - 2026-11-28 [PostgreSQL] postgresql generate_series date -> _drafts/2026-11-28-postgresql-postgresql-generate-series-date.json
 - 2026-11-29 [PostgreSQL] postgresql pivot rows to columns -> _drafts/2026-11-29-postgresql-postgresql-pivot-rows-to-columns.json
 - 2026-11-30 [PostgreSQL] postgresql memory tuning -> _drafts/2026-11-30-postgresql-postgresql-dba-part-28-memory-tuning.json
+- 2026-12-01 [PostgreSQL] postgresql blocking locks query -> _drafts/2026-12-01-postgresql-postgresql-dba-part-29-locks-blocking-deadlocks.json
