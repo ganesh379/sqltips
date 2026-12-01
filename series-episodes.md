@@ -126,7 +126,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Show atomic transaction lifecycle and practical multi-statement example.
   - Format: Transaction animation · Level: Beginner
   - Hook: How does PostgreSQL keep multiple SQL statements together?
-- [ ] Ep 029 | 2026-12-02 | ACID Properties in PostgreSQL
+- [x] Ep 029 | 2026-12-02 | ACID Properties in PostgreSQL (posted 2026-12-02 13:00, Buffer 6b0e5d7748bc0a8b6ee32f08)
   - Objective: Explain atomicity, consistency, isolation and durability with a bank-transfer example.
   - Format: Animated analogy · Level: Beginner
   - Hook: What does ACID actually protect?
