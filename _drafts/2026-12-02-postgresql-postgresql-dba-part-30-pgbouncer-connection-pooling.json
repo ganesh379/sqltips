@@ -1,0 +1,1570 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 30: Connection Pooling with PgBouncer",
+ "slug": "postgresql-dba-part-30-pgbouncer-connection-pooling",
+ "category": "postgresql",
+ "description": "Set up PgBouncer on Ubuntu for PostgreSQL 18: install from PGDG, SCRAM auth, pool modes, pool sizing, SHOW POOLS and PAUSE/RESUME, step by step.",
+ "focusKeyword": "pgbouncer setup ubuntu",
+ "tags": [
+  "postgresql-dba-series",
+  "pgbouncer",
+  "connection-pooling",
+  "postgresql-performance"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-10-connections-sessions/",
+  "/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/",
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/"
+ ],
+ "sources": [
+  {
+   "title": "PgBouncer: Configuration (pgbouncer.ini)",
+   "url": "https://www.pgbouncer.org/config.html"
+  },
+  {
+   "title": "PgBouncer: Usage (admin console, SHOW POOLS, PAUSE, RELOAD)",
+   "url": "https://www.pgbouncer.org/usage.html"
+  },
+  {
+   "title": "PgBouncer: Features and SQL feature map for pooling modes",
+   "url": "https://www.pgbouncer.org/features.html"
+  },
+  {
+   "title": "PgBouncer: Changelog (1.26.0, 1.26.1)",
+   "url": "https://www.pgbouncer.org/changelog.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Connections and Authentication (max_connections, reserved_connections)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Password Authentication (SCRAM)",
+   "url": "https://www.postgresql.org/docs/18/auth-password.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: DISCARD",
+   "url": "https://www.postgresql.org/docs/18/sql-discard.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: PREPARE",
+   "url": "https://www.postgresql.org/docs/18/sql-prepare.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pgbench",
+   "url": "https://www.postgresql.org/docs/18/pgbench.html"
+  },
+  {
+   "title": "PostgreSQL: Linux downloads (Ubuntu, PGDG apt repository)",
+   "url": "https://www.postgresql.org/download/linux/ubuntu/"
+  }
+ ],
+ "reviewNotes": "Series part 30. Publish Part 29 first (Parts 21-29 are not live yet; Part 29 is named without a link). TEST ENVIRONMENT: neither postgresql-18 nor pgbouncer could be installed in this sandbox: postgresql-18 needs liburing2 and pgbouncer needs libcares2 and libevent-2.1-7t64 from the Ubuntu archive, which the sandbox network policy blocks ('E: Unable to correct problems, you have held broken packages'). Building PgBouncer from source was not possible either. PostgreSQL-side statements (pg_settings limits, CREATE ROLE/DATABASE, password_encryption, the pg_authid -> userlist.txt query and its SCRAM line, sample table, SET LOCAL and ALTER ROLE SET demos, pgbench -i output) were run for real on the distribution PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS; the defaults shown (max_connections 100, superuser_reserved_connections 3, reserved_connections 0) match the PostgreSQL 18 docs. Everything that goes through PgBouncer (apt output, ls, log lines, ss, SHOW VERSION, SHOW POOLS, PAUSE, pg_stat_activity via the pooler, reload log line) is captioned '(expected output)'. The systemd unit, the packaged pgbouncer.ini active lines, file ownership/mode (postinst: chmod u=rw,g=r,o=) and version 1.26.1-1.pgdg24.04+1 were taken from the real PGDG .deb (apt-get download, unpacked). Error and log texts were checked against the PgBouncer 1.26.1 source: 'no more connections allowed (max_client_conn)', 'query_wait_timeout', 'password authentication failed', 'unsupported startup parameter: %s', 'listening on %s', 'got SIGHUP, re-reading config'. PLEASE CHECK ON A REAL PG18 + PGBOUNCER HOST: (1) SHOW POOLS sample values, and that the passwordless 'pgbouncer' admin login over the Unix socket works with auth_type = scram-sha-256; (2) Step 7 log line wording/order and the ls sizes in Steps 2 and 5; (3) that pgbench runs cleanly through transaction pooling. Documentation followed: PgBouncer 1.26.1 docs (config, usage, features, changelog) and PostgreSQL 18 docs (/docs/18/ URLs; /docs/current/ is now PostgreSQL 19). The lab password App#2026pass appears in commands on purpose; a callout points readers to ~/.pgpass.",
+ "generatedAt": "2026-12-02T12:53:14Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is <b>Part 30 of the PostgreSQL DBA series</b>. Every connection to PostgreSQL is a separate server process, so an application that opens hundreds of connections can use up <code class=\"inline-code\">max_connections</code> and memory long before the CPU is busy. A connection pooler fixes this: the application connects to the pooler, and the pooler shares a small, fixed number of real PostgreSQL connections between all of them. By the end of this part you will have <b>PgBouncer</b> installed on Ubuntu from the PostgreSQL apt repository, pooling connections to PostgreSQL 18 with SCRAM passwords, and you will know how to pick a pool mode, size the pool, and monitor and control it from the admin console."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 29 we covered locks, blocking and deadlocks. Pooling builds directly on <a href=\"/posts/postgresql/postgresql-dba-part-10-connections-sessions/\">Part 10: connections and sessions</a>, where you met <code class=\"inline-code\">max_connections</code> and <code class=\"inline-code\">pg_stat_activity</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Why many direct connections hurt PostgreSQL, and how a pooler solves it",
+      "items": []
+     },
+     {
+      "content": "The three PgBouncer pool modes (session, transaction, statement) and what breaks in transaction mode",
+      "items": []
+     },
+     {
+      "content": "How to install PgBouncer from the PGDG repository and configure it with SCRAM authentication",
+      "items": []
+     },
+     {
+      "content": "How to size default_pool_size against max_connections",
+      "items": []
+     },
+     {
+      "content": "How to read SHOW POOLS, and use RELOAD, PAUSE and RESUME for daily operations",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 1 to 29 of this series, especially Part 6 (pg_hba.conf and scram-sha-256), Part 7 (roles) and Part 10 (connections and sessions).",
+      "items": []
+     },
+     {
+      "content": "An Ubuntu server (we call it db1, 10.0.0.11) with PostgreSQL 18 from the PGDG repository, cluster 18 main running on port 5432 (Part 2). The PGDG repository also provides the pgbouncer package.",
+      "items": []
+     },
+     {
+      "content": "A user with sudo rights. The pgbench tool used for the load test comes with the postgresql-18 package.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Think of PostgreSQL connections as cashier counters in a bank. Opening a new counter is slow (PostgreSQL forks a new backend process, checks the password and builds its caches), and each open counter costs memory even when nobody is standing at it. Most application connections are idle most of the time, waiting for the next web request. A pooler is the token machine at the entrance: hundreds of customers can wait in the hall, and a small number of counters serve them one after another."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>PgBouncer</b> is a small, single-process connection pooler for PostgreSQL. Applications connect to PgBouncer (port 6432 by default) exactly as if it were PostgreSQL. PgBouncer opens real connections to PostgreSQL (we call these <b>server connections</b>) and lends them to <b>client connections</b> (the connections from your application). The group of server connections for one database and user pair is called a <b>pool</b>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "app server app1 (10.0.0.21)\n  500 client connections\n        |\n        v\ndb1 (10.0.0.11)\n  PgBouncer   127.0.0.1 / 10.0.0.11 : 6432\n        |  20 server connections per pool (default_pool_size)\n        v\n  PostgreSQL 18 cluster \"18 main\"  127.0.0.1 : 5432",
+    "caption": "Layout used in this part"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The key question for any pooler is: when can a server connection be given back to the pool and handed to another client? PgBouncer has three answers, called <b>pool modes</b>."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Pool mode",
+      "Server connection returns to the pool",
+      "What still works"
+     ],
+     [
+      "session (default)",
+      "When the client disconnects",
+      "Every PostgreSQL feature. Useful only when clients connect and disconnect often."
+     ],
+     [
+      "transaction",
+      "When the transaction (COMMIT or ROLLBACK, or a single autocommit statement) ends",
+      "Most applications. Session-level features such as SET, PREPARE, LISTEN and session advisory locks break."
+     ],
+     [
+      "statement",
+      "When the statement ends",
+      "Only autocommit statements. Multi-statement transactions are not allowed."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Transaction pooling</b> is what most busy web applications use, because a client only holds a server connection while it is actually inside a transaction. The trade-off is that two transactions from the same client can run on two different server connections, so anything that depends on <i>session state</i> is lost or, worse, leaks to another client. The PgBouncer documentation lists which features break:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Feature",
+      "Session pooling",
+      "Transaction pooling"
+     ],
+     [
+      "SET / RESET",
+      "Yes",
+      "Never"
+     ],
+     [
+      "LISTEN",
+      "Yes",
+      "Never"
+     ],
+     [
+      "NOTIFY",
+      "Yes",
+      "Yes"
+     ],
+     [
+      "WITH HOLD cursors",
+      "Yes",
+      "Never"
+     ],
+     [
+      "Protocol-level prepared statements",
+      "Yes",
+      "Yes (needs max_prepared_statements above 0)"
+     ],
+     [
+      "SQL PREPARE / DEALLOCATE",
+      "Yes",
+      "Never"
+     ],
+     [
+      "Temporary tables with PRESERVE or DELETE ROWS",
+      "Yes",
+      "Never"
+     ],
+     [
+      "ON COMMIT DROP temporary tables",
+      "Yes",
+      "Yes"
+     ],
+     [
+      "LOAD statement",
+      "Yes",
+      "Never"
+     ],
+     [
+      "Session-level advisory locks",
+      "Yes",
+      "Never"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two details changed recently. Since PgBouncer 1.21 the setting <code class=\"inline-code\">max_prepared_statements</code> lets PgBouncer track <i>protocol-level</i> prepared statements (the kind JDBC, psycopg and most drivers send) in transaction mode; since PgBouncer 1.24 its default is 200, so it is on. And since PgBouncer 1.26, together with PostgreSQL 18, PgBouncer tracks <code class=\"inline-code\">search_path</code>, because PostgreSQL 18 started reporting changes to <code class=\"inline-code\">search_path</code> to the client. On older PostgreSQL versions a <code class=\"inline-code\">SET search_path</code> in transaction mode leaks to other clients."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PgBouncer also does its own client authentication. It reads users and passwords from an <b>auth file</b> (<code class=\"inline-code\">/etc/pgbouncer/userlist.txt</code>) or looks them up in PostgreSQL with <code class=\"inline-code\">auth_query</code>. The same password or SCRAM secret is then used to log in to PostgreSQL."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Install PgBouncer from the PGDG repository",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Install the package",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a user with sudo rights. The PGDG repository you added in Part 2 ships the current PgBouncer release for Ubuntu."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo apt-get update\nsudo apt-get install -y pgbouncer\napt-cache policy pgbouncer",
+    "caption": "Install PgBouncer and check the version"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pgbouncer:\n  Installed: 1.26.1-1.pgdg24.04+1\n  Candidate: 1.26.1-1.pgdg24.04+1\n  Version table:\n *** 1.26.1-1.pgdg24.04+1 500\n        500 https://apt.postgresql.org/pub/repos/apt noble-pgdg/main amd64 Packages",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The package version 1.26.1 comes from the PGDG repository (noble-pgdg is Ubuntu 24.04). Version 1.26.1 contains security fixes for SCRAM login handling, so do not stay on an older PgBouncer."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> the package installs a systemd unit called pgbouncer, enables it and starts it."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "systemctl is-enabled pgbouncer\nsystemctl is-active pgbouncer",
+    "caption": "Verify the service"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "enabled\nactive",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Look at the files the package installed",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a user with sudo rights."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo ls -l /etc/pgbouncer/\nsystemctl cat pgbouncer",
+    "caption": "List the config files and show the unit"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw-r----- 1 postgres postgres 13093 ... pgbouncer.ini\n-rw-r----- 1 postgres postgres     0 ... userlist.txt\n\n# /usr/lib/systemd/system/pgbouncer.service\n[Unit]\nDescription=connection pooler for PostgreSQL\nDocumentation=man:pgbouncer(1)\nDocumentation=https://www.pgbouncer.org/\nAfter=network.target\n#Requires=pgbouncer.socket\n\n[Service]\nType=notify\nUser=postgres\nExecStart=/usr/sbin/pgbouncer /etc/pgbouncer/pgbouncer.ini\nExecReload=/bin/kill -HUP $MAINPID\nKillSignal=SIGINT\n#LimitNOFILE=1024\n\n[Install]\nWantedBy=multi-user.target",
+    "caption": "Output (unit file copied from the 1.26.1 PGDG package; ls output expected)"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "File or setting",
+      "What it means"
+     ],
+     [
+      "/etc/pgbouncer/pgbouncer.ini",
+      "Main configuration file, owned by postgres, mode 640 because it can hold passwords"
+     ],
+     [
+      "/etc/pgbouncer/userlist.txt",
+      "The auth file: user names and passwords or SCRAM secrets. Empty after install"
+     ],
+     [
+      "User=postgres",
+      "PgBouncer runs as the postgres OS user, like PostgreSQL itself"
+     ],
+     [
+      "ExecReload=/bin/kill -HUP",
+      "systemctl reload pgbouncer sends SIGHUP, which re-reads the config files"
+     ],
+     [
+      "/var/log/postgresql/pgbouncer.log",
+      "Log file, set by logfile in the packaged pgbouncer.ini"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prepare PostgreSQL for pooled connections",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Check how many server connections you can afford",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as the postgres OS user. Every server connection PgBouncer opens uses one PostgreSQL connection slot, so first see how many slots exist."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT name, setting, context FROM pg_settings WHERE name IN ('max_connections','superuser_reserved_connections','reserved_connections') ORDER BY name;\"",
+    "caption": "Read the connection limits"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "name",
+      "setting",
+      "context"
+     ],
+     [
+      "max_connections",
+      "100",
+      "postmaster"
+     ],
+     [
+      "reserved_connections",
+      "0",
+      "postmaster"
+     ],
+     [
+      "superuser_reserved_connections",
+      "3",
+      "postmaster"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "These are the documented defaults. <code class=\"inline-code\">postmaster</code> in the context column means each setting can only be changed with a restart. Ordinary roles can use at most <code class=\"inline-code\">max_connections - superuser_reserved_connections - reserved_connections</code>, which is 97 here. The rule for sizing is simple: the total of all PgBouncer pools that can be open at the same time, plus direct connections (DBA sessions, replication, monitoring, backups), must stay below that number."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With one database and one application user, PgBouncer has one pool. A <code class=\"inline-code\">default_pool_size</code> of 20 (the PgBouncer default) uses at most 20 slots, which leaves plenty for everything else. For a starting value, a pool somewhat larger than the number of CPU cores is common, then measure: if clients often wait while PostgreSQL is not busy, grow the pool; if PostgreSQL is overloaded, a bigger pool will not help."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Create the application role and database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as the postgres OS user. In Part 7 you learned to create login roles; here we make one for the application and a small sample database."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql <<'SQL'\nSHOW password_encryption;\nCREATE ROLE app_user LOGIN PASSWORD 'App#2026pass';\nCREATE DATABASE shop OWNER app_user;\nSQL",
+    "caption": "Create app_user and the shop database"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " password_encryption\n---------------------\n scram-sha-256\n(1 row)\n\nCREATE ROLE\nCREATE DATABASE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because <code class=\"inline-code\">password_encryption</code> is <code class=\"inline-code\">scram-sha-256</code> (the default since PostgreSQL 14), the password is stored as a SCRAM secret, not in plain text. Now create a small table as app_user, connecting directly to PostgreSQL for now:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='App#2026pass' psql -h 127.0.0.1 -p 5432 -U app_user -d shop <<'SQL'\nCREATE TABLE orders (\n    order_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer text NOT NULL,\n    amount   numeric(10,2) NOT NULL\n);\nINSERT INTO orders (customer, amount)\nVALUES ('Asha', 1200.00), ('Ravi', 850.50), ('Meena', 430.00);\nSQL",
+    "caption": "Create the sample table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 3",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "PGPASSWORD is for the lab only",
+    "text": "Putting a password on the command line is fine in a lab but it is visible in the shell history and process list. In production use a <code class=\"inline-code\">~/.pgpass</code> file (mode 600) as shown in Part 4."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Put the SCRAM secret in userlist.txt",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a user with sudo rights. PgBouncer must check the client's password and then log in to PostgreSQL as the same user. With SCRAM this works only when PgBouncer has <b>exactly the same SCRAM secret</b> as PostgreSQL (same salt and iteration count, not just the same password). The easiest way to guarantee that is to copy the secret from <code class=\"inline-code\">pg_authid</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -Atc \"SELECT format('\\\"%s\\\" \\\"%s\\\"', rolname, rolpassword) FROM pg_authid WHERE rolname = 'app_user'\" | sudo tee /etc/pgbouncer/userlist.txt",
+    "caption": "Write the auth file from pg_authid"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-A",
+      "Unaligned output: no padding or table borders"
+     ],
+     [
+      "-t",
+      "Tuples only: no column header and no row-count footer"
+     ],
+     [
+      "-c",
+      "Run the single SQL command and exit"
+     ],
+     [
+      "sudo tee FILE",
+      "Writes the output to the root-owned path and also prints it. The existing file keeps its postgres owner and 640 mode"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "\"app_user\" \"SCRAM-SHA-256$4096:Mitw4KyrG7NgzdKKeV3/lA==$Q87zGFG50EuOKlYBaO0tGiaPlR10HZ02a7ODGI0JlbY=:iInwJuK++R/yjPnXaEf0KnN2NswmxRWv2l9BrIzCC6U=\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each line of the auth file has at least two fields in double quotes: the user name and the password, MD5 hash or SCRAM secret. Your salt and keys will differ from the ones above because they are random for every password."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo ls -l /etc/pgbouncer/userlist.txt\nsudo wc -l /etc/pgbouncer/userlist.txt",
+    "caption": "Verify owner, mode and line count"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw-r----- 1 postgres postgres 153 ... /etc/pgbouncer/userlist.txt\n1 /etc/pgbouncer/userlist.txt",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Keep the auth file in step with PostgreSQL",
+    "text": "If someone changes app_user's password in PostgreSQL, the secret in userlist.txt no longer matches and logins through PgBouncer fail with password authentication failed. Re-run this step and reload PgBouncer after every password change. For many users, PgBouncer can instead fetch secrets with <code class=\"inline-code\">auth_user</code> and <code class=\"inline-code\">auth_query</code>; the documentation recommends a non-superuser that calls a SECURITY DEFINER function rather than reading <code class=\"inline-code\">pg_authid</code> directly."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Configure and start the pooler",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Edit pgbouncer.ini",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a user with sudo rights. Open the file with sudoedit (or your editor through sudo):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudoedit /etc/pgbouncer/pgbouncer.ini",
+    "caption": "Edit the PgBouncer configuration"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The packaged file is mostly comments. These are the active lines after installation:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "[databases]\n\n[users]\n\n[pgbouncer]\nlogfile = /var/log/postgresql/pgbouncer.log\npidfile = /var/run/postgresql/pgbouncer.pid\nlisten_addr = localhost\nlisten_port = 6432\nunix_socket_dir = /var/run/postgresql\nauth_type = md5\nauth_file = /etc/pgbouncer/userlist.txt",
+    "caption": "Before: /etc/pgbouncer/pgbouncer.ini (active lines)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Change it to this (keep the comment lines if you like; only the active lines matter):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "[databases]\nshop = host=127.0.0.1 port=5432 dbname=shop\n\n[users]\n\n[pgbouncer]\nlogfile = /var/log/postgresql/pgbouncer.log\npidfile = /var/run/postgresql/pgbouncer.pid\nlisten_addr = 127.0.0.1,10.0.0.11\nlisten_port = 6432\nunix_socket_dir = /var/run/postgresql\nauth_type = scram-sha-256\nauth_file = /etc/pgbouncer/userlist.txt\npool_mode = transaction\nmax_client_conn = 500\ndefault_pool_size = 20\nreserve_pool_size = 5",
+    "caption": "After: /etc/pgbouncer/pgbouncer.ini"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Setting",
+      "What it does (default)"
+     ],
+     [
+      "shop = host=... dbname=shop",
+      "In [databases]: clients asking for database shop are sent to PostgreSQL on 127.0.0.1:5432, database shop. No user= is set, so PgBouncer logs in as the client user and keeps one pool per user"
+     ],
+     [
+      "listen_addr",
+      "Comma-separated addresses for TCP connections. 127.0.0.1 for local tools, 10.0.0.11 for the app server (default: not set, Unix socket only)"
+     ],
+     [
+      "listen_port",
+      "Port for both TCP and the Unix socket (default 6432)"
+     ],
+     [
+      "auth_type = scram-sha-256",
+      "Clients must log in with SCRAM; auth_file must hold SCRAM secrets or plain-text passwords (default md5, which switches to SCRAM automatically for users with a SCRAM secret)"
+     ],
+     [
+      "pool_mode = transaction",
+      "A server connection goes back to the pool after each transaction (default session)"
+     ],
+     [
+      "max_client_conn",
+      "Maximum client connections PgBouncer accepts (default 100)"
+     ],
+     [
+      "default_pool_size",
+      "Maximum server connections per database and user pair (default 20)"
+     ],
+     [
+      "reserve_pool_size",
+      "Extra server connections a pool may open when a client has waited reserve_pool_timeout seconds (default 0, disabled; timeout default 5.0)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Server-side budget for this setup: at most 20 + 5 = 25 PostgreSQL connections for the shop pool, well under the 97 available. PgBouncer connects to PostgreSQL over TCP on 127.0.0.1, which the Ubuntu default <code class=\"inline-code\">pg_hba.conf</code> already allows with <code class=\"inline-code\">scram-sha-256</code> (Part 6), so no <code class=\"inline-code\">pg_hba.conf</code> change is needed."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Remote clients and the firewall",
+    "text": "Applications on app1 now connect to 10.0.0.11 port 6432 instead of 5432. If you use ufw, allow 6432 from the app server only, for example: sudo ufw allow from 10.0.0.21 to any port 6432 proto tcp. Undo with sudo ufw delete allow from 10.0.0.21 to any port 6432 proto tcp."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Restart PgBouncer and read the log",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a user with sudo rights. A change to <code class=\"inline-code\">listen_addr</code> or <code class=\"inline-code\">listen_port</code> needs a restart; most other settings only need a reload (Step 12). PgBouncer 1.26 removed the old online restart option (<code class=\"inline-code\">-R</code>), so a restart disconnects current clients. Do the first restart before any application uses PgBouncer."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart pgbouncer\nsudo tail -n 5 /var/log/postgresql/pgbouncer.log",
+    "caption": "Restart and check the log"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "... LOG kernel file descriptor limit: ... (hard: ...); max_client_conn: 500, max expected fd use: ...\n... LOG listening on 127.0.0.1:6432\n... LOG listening on 10.0.0.11:6432\n... LOG listening on unix:/var/run/postgresql/.s.PGSQL.6432\n... LOG process up: PgBouncer 1.26.1, libevent ...",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The listening lines confirm both TCP addresses and the Unix socket. The first line matters later: every client and server connection uses a file descriptor, so if the limit shown is lower than the expected use, raising <code class=\"inline-code\">max_client_conn</code> will not help. Raise it with <code class=\"inline-code\">sudo systemctl edit pgbouncer</code>, adding <code class=\"inline-code\">[Service]</code> and <code class=\"inline-code\">LimitNOFILE=10000</code>, then restart."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "ss -ltn | grep 6432",
+    "caption": "Confirm PgBouncer is listening"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LISTEN 0      128        127.0.0.1:6432       0.0.0.0:*\nLISTEN 0      128        10.0.0.11:6432       0.0.0.0:*",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Connect through PgBouncer",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1 (or app1), as any OS user. The only change for the client is the port (and the host, when connecting from another server)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='App#2026pass' psql -h 127.0.0.1 -p 6432 -U app_user -d shop -c \"SELECT current_user, current_database(), inet_server_port();\"",
+    "caption": "Run a query through PgBouncer"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Output (expected output):"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "current_user",
+      "current_database",
+      "inet_server_port"
+     ],
+     [
+      "app_user",
+      "shop",
+      "5432"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You connected to port 6432, yet <code class=\"inline-code\">inet_server_port()</code> reports 5432. That is the proof: the query ran on a PostgreSQL backend that PgBouncer opened on your behalf."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked from the PostgreSQL side.</b> On db1, as the postgres OS user, look at <code class=\"inline-code\">pg_stat_activity</code> (Part 10) while nothing else is running:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pid, usename, datname, client_addr, application_name, state FROM pg_stat_activity WHERE datname = 'shop';\"",
+    "caption": "See the server connection PgBouncer keeps open"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Output (expected output; your pid will differ):"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "pid",
+      "usename",
+      "datname",
+      "client_addr",
+      "application_name",
+      "state"
+     ],
+     [
+      "4721",
+      "app_user",
+      "shop",
+      "127.0.0.1",
+      "psql",
+      "idle"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The psql client has already disconnected, but its server connection is still there, <code class=\"inline-code\">idle</code>, with <code class=\"inline-code\">client_addr</code> 127.0.0.1 (PgBouncer) instead of the real client address. That connection waits in the pool for the next client and is closed after <code class=\"inline-code\">server_idle_timeout</code> (default 600 seconds). The application_name was passed through because PgBouncer tracks it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Monitor pools from the admin console",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Open the admin console",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as the postgres OS user. PgBouncer has a virtual database called <code class=\"inline-code\">pgbouncer</code> that accepts admin commands. The user name <code class=\"inline-code\">pgbouncer</code> may log in without a password when it connects through the Unix socket from the same OS user that runs PgBouncer, which is postgres here."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -h /var/run/postgresql -p 6432 -U pgbouncer pgbouncer",
+    "caption": "Connect to the admin console"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SHOW VERSION;\nSHOW CONFIG;",
+    "caption": "Inside the console"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     version\n------------------\n PgBouncer 1.26.1\n(1 row)",
+    "caption": "Output for SHOW VERSION (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">SHOW CONFIG</code> lists every setting with its current value, default and whether it can be changed without a restart. The console understands only PgBouncer commands, not SQL on tables. To let a monitoring account read stats over TCP, list it in <code class=\"inline-code\">stats_users</code> (read-only SHOW commands) or <code class=\"inline-code\">admin_users</code> (all commands) and add it to the auth file."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Put load on the pool and read SHOW POOLS",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as any OS user. First create the pgbench tables as app_user directly on PostgreSQL (port 5432), so app_user owns them, then run 40 clients through PgBouncer for 60 seconds. With <code class=\"inline-code\">default_pool_size = 20</code>, only 20 can run at a time and the rest must queue."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='App#2026pass' pgbench -i -s 10 -h 127.0.0.1 -p 5432 -U app_user shop\nPGPASSWORD='App#2026pass' pgbench -h 127.0.0.1 -p 6432 -U app_user -c 40 -j 2 -T 60 shop",
+    "caption": "Initialise pgbench and run 40 clients through PgBouncer"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-i",
+      "Initialisation mode: create and fill the pgbench tables"
+     ],
+     [
+      "-s 10",
+      "Scale factor: 10 times the default number of rows (1,000,000 accounts)"
+     ],
+     [
+      "-c 40",
+      "Number of simulated clients (concurrent database sessions)"
+     ],
+     [
+      "-j 2",
+      "Number of worker threads in pgbench"
+     ],
+     [
+      "-T 60",
+      "Run for 60 seconds"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "1000000 of 1000000 tuples (100%) done (elapsed 0.74 s, remaining 0.00 s)\nvacuuming...\ncreating primary keys...\ndone in 1.39 s (drop tables 0.00 s, create tables 0.01 s, client-side generate 0.98 s, vacuum 0.10 s, primary keys 0.29 s).",
+    "caption": "Output of the initialisation (last lines)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The pgbench run prints its own summary at the end; the throughput depends on your hardware, so it is not shown here. While pgbench runs, in the admin console from Step 9:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SHOW POOLS;",
+    "caption": "Pool state during the test"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "database",
+      "user",
+      "cl_active",
+      "cl_waiting",
+      "sv_active",
+      "sv_idle",
+      "sv_used",
+      "maxwait",
+      "pool_mode"
+     ],
+     [
+      "shop",
+      "app_user",
+      "20",
+      "20",
+      "20",
+      "0",
+      "0",
+      "0",
+      "transaction"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Output (expected output, numbers vary from second to second; some columns left out). The most useful columns:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Column",
+      "Meaning"
+     ],
+     [
+      "cl_active",
+      "Clients linked to a server connection, or idle with no query waiting"
+     ],
+     [
+      "cl_waiting",
+      "Clients that sent a query but have no server connection yet"
+     ],
+     [
+      "sv_active",
+      "Server connections linked to a client"
+     ],
+     [
+      "sv_idle",
+      "Server connections ready for immediate use"
+     ],
+     [
+      "sv_used",
+      "Server connections idle longer than server_check_delay, checked before reuse"
+     ],
+     [
+      "maxwait",
+      "Seconds the oldest waiting client has waited. If this keeps growing, the pool is too small or PostgreSQL is overloaded"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Here 40 clients share 20 server connections: 20 are working and 20 are queued. That queue is the point of a pooler. PostgreSQL never sees more than 20 sessions from this pool, and if a client waits <code class=\"inline-code\">reserve_pool_timeout</code> (5 seconds), PgBouncer may open up to 5 extra from the reserve pool. Run <code class=\"inline-code\">SHOW STATS;</code> for totals and averages per database (transactions per second, average query time, average wait time), and <code class=\"inline-code\">SHOW CLIENTS;</code> or <code class=\"inline-code\">SHOW SERVERS;</code> for one row per connection."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Write application code that works with transaction pooling",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Replace session settings with SET LOCAL or role settings",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In transaction mode, a plain <code class=\"inline-code\">SET statement_timeout</code> stays on the server connection after your transaction ends, so the next client that gets that connection inherits it. Two safe patterns: <code class=\"inline-code\">SET LOCAL</code>, which lasts only until the end of the current transaction, and <code class=\"inline-code\">ALTER ROLE ... SET</code>, which applies to every new session of that role. On db1, through PgBouncer:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='App#2026pass' psql -h 127.0.0.1 -p 6432 -U app_user -d shop <<'SQL'\nBEGIN;\nSET LOCAL statement_timeout = '5s';\nSHOW statement_timeout;\nCOMMIT;\nSHOW statement_timeout;\nSQL",
+    "caption": "SET LOCAL ends with the transaction"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nSET\n statement_timeout\n-------------------\n 5s\n(1 row)\n\nCOMMIT\n statement_timeout\n-------------------\n 0\n(1 row)",
+    "caption": "Output (run directly on PostgreSQL; identical through PgBouncer)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Inside the transaction the timeout is 5 seconds; after <code class=\"inline-code\">COMMIT</code> it is back to 0 (no timeout), so nothing leaks to the next client. For a value the whole application should always have, set it on the role. As the postgres OS user:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"ALTER ROLE app_user SET statement_timeout = '30s';\"",
+    "caption": "Role-level default"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER ROLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "New server connections for app_user now start with 30s. Existing pooled connections keep the old value until they are closed, so run <code class=\"inline-code\">RECONNECT shop;</code> in the admin console to replace them gradually. Undo with <code class=\"inline-code\">ALTER ROLE app_user RESET statement_timeout;</code>. Other rules for transaction mode: use <code class=\"inline-code\">pg_advisory_xact_lock()</code> instead of session advisory locks, use <code class=\"inline-code\">ON COMMIT DROP</code> for temporary tables, and run <code class=\"inline-code\">LISTEN</code> on a direct connection."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Daily operations: reload, pause and resume",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Change a setting with a reload",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a user with sudo rights. Most settings, including pool sizes and the <code class=\"inline-code\">[databases]</code> entries, take effect on reload without dropping clients. For example, raise <code class=\"inline-code\">default_pool_size</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "default_pool_size = 20",
+    "caption": "Before: /etc/pgbouncer/pgbouncer.ini"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "default_pool_size = 30",
+    "caption": "After: /etc/pgbouncer/pgbouncer.ini"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload pgbouncer\nsudo tail -n 1 /var/log/postgresql/pgbouncer.log",
+    "caption": "Reload PgBouncer"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "... LOG got SIGHUP, re-reading config",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The reload re-reads <code class=\"inline-code\">pgbouncer.ini</code> and <code class=\"inline-code\">userlist.txt</code>. The same can be done with <code class=\"inline-code\">RELOAD;</code> in the admin console. <b>Check it worked:</b> in the console, <code class=\"inline-code\">SHOW CONFIG;</code> should show <code class=\"inline-code\">default_pool_size</code> with value 30. Undo by setting it back to 20 and reloading again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Restart PostgreSQL without errors for clients",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Restarting PostgreSQL normally breaks every server connection, and clients see errors. With PgBouncer you can hold clients in a queue instead. <code class=\"inline-code\">PAUSE</code> waits until every server connection is released (in transaction mode, until the running transactions finish), closes them, and makes new queries wait. <code class=\"inline-code\">RESUME</code> lets them continue."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Plan the pause window",
+    "text": "While paused, every query waits. Clients that wait longer than <code class=\"inline-code\">query_wait_timeout</code> (default 120 seconds) are disconnected with the error query_wait_timeout. A long-running transaction also makes PAUSE itself wait. Check for long transactions in pg_stat_activity first, and do this in a maintenance window on a production system."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In the admin console (as postgres on db1):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "PAUSE shop;",
+    "caption": "Step 13a: drain and pause the shop database"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "PAUSE",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In a second terminal on db1, as a user with sudo rights:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart postgresql@18-main\npg_lsclusters",
+    "caption": "Step 13b: restart PostgreSQL 18"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Back in the admin console:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "RESUME shop;\nSHOW POOLS;",
+    "caption": "Step 13c: resume"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> clients that were waiting now run, <code class=\"inline-code\">cl_waiting</code> drops to 0 and new server connections appear as <code class=\"inline-code\">sv_active</code> or <code class=\"inline-code\">sv_idle</code>. Clients saw a delay instead of a connection error."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "FATAL: password authentication failed",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Through PgBouncer this almost always means the auth file does not match PostgreSQL: the user is missing from <code class=\"inline-code\">userlist.txt</code>, the password changed in PostgreSQL, or the SCRAM secret in the file was generated separately (same password, different salt). Fix: regenerate the line from <code class=\"inline-code\">pg_authid</code> as in Step 5 and run <code class=\"inline-code\">sudo systemctl reload pgbouncer</code>. Look in <code class=\"inline-code\">/var/log/postgresql/pgbouncer.log</code>, which says whether the client login or the server login failed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "FATAL: no more connections allowed (max_client_conn)",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PgBouncer has reached <code class=\"inline-code\">max_client_conn</code>. Client connections are cheap for PgBouncer, so raising it (and the file descriptor limit, Step 7) is usually right. Do not raise <code class=\"inline-code\">default_pool_size</code> to fix this error; that controls server connections, not clients."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "FATAL: query_wait_timeout",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A client waited longer than <code class=\"inline-code\">query_wait_timeout</code> (default 120 seconds) for a server connection. Look at <code class=\"inline-code\">SHOW POOLS</code>: high <code class=\"inline-code\">cl_waiting</code> and <code class=\"inline-code\">maxwait</code> with <code class=\"inline-code\">sv_active</code> at the pool size means every server connection is busy. Find slow queries and transactions that stay open (Parts 25 and 29) before you make the pool bigger."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: prepared statement \"...\" does not exist",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is a PostgreSQL error, for example <code class=\"inline-code\">ERROR:  prepared statement \"get_order\" does not exist</code>. In transaction mode it appears when the application uses SQL-level <code class=\"inline-code\">PREPARE</code> and <code class=\"inline-code\">EXECUTE</code>, which PgBouncer passes straight through, so the <code class=\"inline-code\">EXECUTE</code> lands on a different server connection. Use your driver's protocol-level prepared statements (tracked by PgBouncer because <code class=\"inline-code\">max_prepared_statements</code> defaults to 200), or set <code class=\"inline-code\">pool_mode = session</code> for that user in the <code class=\"inline-code\">[users]</code> section."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: unsupported startup parameter",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Some drivers send connection parameters PgBouncer does not track, and PgBouncer rejects the login with <code class=\"inline-code\">unsupported startup parameter: name</code>. Add the parameter to <code class=\"inline-code\">ignore_startup_parameters</code> only if your application does not depend on it, or to <code class=\"inline-code\">track_extra_parameters</code> if it does, and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Pool sizes that add up to more than max_connections",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every database and user pair gets its own pool. Ten users with <code class=\"inline-code\">default_pool_size = 20</code> can open 200 server connections, and PostgreSQL then refuses them with <code class=\"inline-code\">FATAL:  sorry, too many clients already</code>. Cap the total with <code class=\"inline-code\">max_db_connections</code> or <code class=\"inline-code\">max_user_connections</code>, or force one pool per database by setting <code class=\"inline-code\">user=</code> in the <code class=\"inline-code\">[databases]</code> entry."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Create a second role report_user with its own password, add it to <code class=\"inline-code\">userlist.txt</code> from <code class=\"inline-code\">pg_authid</code>, and make it use session pooling with a pool of 5 server connections, without changing the settings for app_user.",
+      "items": []
+     },
+     {
+      "content": "Find, from the admin console only, how many clients are currently waiting for the shop database.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "1) As postgres: <code class=\"inline-code\">CREATE ROLE report_user LOGIN PASSWORD ...;</code> then <code class=\"inline-code\">GRANT CONNECT ON DATABASE shop TO report_user;</code>. Append its line with the Step 5 query using <code class=\"inline-code\">sudo tee -a</code> (with -a, so app_user's line stays). In <code class=\"inline-code\">[users]</code> add <code class=\"inline-code\">report_user = pool_mode=session pool_size=5</code>, then <code class=\"inline-code\">sudo systemctl reload pgbouncer</code>. 2) Run <code class=\"inline-code\">SHOW POOLS;</code> and read <code class=\"inline-code\">cl_waiting</code> on the row for database shop (add up the rows if several users connect to shop)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "Lab cleanup only",
+    "text": "DROP DATABASE and DROP ROLE permanently remove the sample database and role. Run the cleanup only on your lab server, never on a production server where shop or app_user are real. Stop PgBouncer (sudo systemctl stop pgbouncer) first, because its pooled server connections keep the database in use and DROP DATABASE fails while other sessions are connected."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Install PgBouncer from PGDG and check the service\nsudo apt-get install -y pgbouncer\nsystemctl is-active pgbouncer\n\n# Check how many PostgreSQL connection slots exist\nsudo -u postgres psql -c \"SELECT name, setting FROM pg_settings WHERE name IN ('max_connections','superuser_reserved_connections','reserved_connections');\"\n\n# Create the application role and database\nsudo -u postgres psql -c \"CREATE ROLE app_user LOGIN PASSWORD 'App#2026pass';\"\nsudo -u postgres psql -c \"CREATE DATABASE shop OWNER app_user;\"\n\n# Copy the SCRAM secret into the auth file\nsudo -u postgres psql -Atc \"SELECT format('\\\"%s\\\" \\\"%s\\\"', rolname, rolpassword) FROM pg_authid WHERE rolname = 'app_user'\" | sudo tee /etc/pgbouncer/userlist.txt\n\n# Edit [databases] and [pgbouncer], then restart (listen_addr changes need a restart)\nsudoedit /etc/pgbouncer/pgbouncer.ini\nsudo systemctl restart pgbouncer\nsudo tail -n 5 /var/log/postgresql/pgbouncer.log\n\n# Connect through PgBouncer\npsql -h 127.0.0.1 -p 6432 -U app_user -d shop\n\n# Admin console (SHOW POOLS, SHOW STATS, SHOW CLIENTS, SHOW SERVERS, RELOAD, PAUSE, RESUME)\nsudo -u postgres psql -h /var/run/postgresql -p 6432 -U pgbouncer pgbouncer\n\n# Load test through the pooler\nPGPASSWORD='App#2026pass' pgbench -h 127.0.0.1 -p 6432 -U app_user -c 40 -j 2 -T 60 shop\n\n# Reload after changing pool sizes or userlist.txt\nsudo systemctl reload pgbouncer\n\n# Restart PostgreSQL behind a paused pooler: PAUSE shop; in the console, then\nsudo systemctl restart postgresql@18-main\n# then RESUME shop; in the console\n\n# Lab cleanup (removes the sample database and role)\nsudo -u postgres psql -c \"DROP DATABASE shop;\"\nsudo -u postgres psql -c \"DROP ROLE app_user;\"",
+    "caption": "All commands from this part"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Each PostgreSQL connection is a process; a pooler shares a few server connections among many clients",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "PgBouncer is installed from the PGDG repository and runs as the postgres user under the pgbouncer systemd unit",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The SCRAM secret in userlist.txt must be copied from pg_authid so it matches PostgreSQL exactly",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Transaction pooling suits most applications; avoid SET, SQL PREPARE, LISTEN and session advisory locks, use SET LOCAL and role settings instead",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The sum of all pool sizes plus direct connections must stay below max_connections minus the reserved slots",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "SHOW POOLS (cl_waiting, sv_active, maxwait) tells you if the pool is too small or PostgreSQL is too busy",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Reload for most changes, restart only for listen settings, and PAUSE and RESUME around a PostgreSQL restart",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 31 we will cover table partitioning for large tables."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "One app server with 500 open connections can exhaust PostgreSQL long before the CPU is busy. A pooler fixes that.\n\nEvery PostgreSQL connection is its own server process. Most of them sit idle, waiting for the next request. PgBouncer lets hundreds of clients share a small set of real connections.\n\nThis is Part 30 of my PostgreSQL DBA series. What it covers:\n\n1. Pool modes: session returns the connection when the client disconnects, transaction after each COMMIT. Most web apps want transaction mode.\n2. In transaction mode a plain SET leaks to the next client. Use SET LOCAL inside the transaction, or ALTER ROLE app_user SET ... for defaults.\n3. With SCRAM, copy the exact secret from pg_authid into userlist.txt. Same password with a different salt fails.\n4. Size it: all pools together plus DBA, backup and replication sessions must stay below max_connections minus the reserved slots.\n5. SHOW POOLS in the admin console: cl_waiting and maxwait growing means the pool is too small or the server is too busy.\n\nDo you run PgBouncer in transaction mode in production, and which feature broke first for you?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #PgBouncer #Database",
+  "slides": [
+   {
+    "title": "PgBouncer on Ubuntu with PostgreSQL 18",
+    "body": "PostgreSQL DBA series, Part 30: connection pooling step by step"
+   },
+   {
+    "title": "Why pool connections",
+    "points": [
+     "Every connection is a separate server process",
+     "Most app connections are idle most of the time",
+     "A pooler shares a few server connections among many clients"
+    ]
+   },
+   {
+    "title": "Pick a pool mode",
+    "points": [
+     "session: connection returns when the client disconnects",
+     "transaction: returns after each COMMIT or ROLLBACK",
+     "statement: autocommit only, no multi-statement transactions"
+    ]
+   },
+   {
+    "title": "Copy the SCRAM secret",
+    "body": "PgBouncer needs the exact SCRAM secret PostgreSQL stores. Copy it from pg_authid into /etc/pgbouncer/userlist.txt.",
+    "code": "SELECT format('\"%s\" \"%s\"',\n       rolname, rolpassword)\n  FROM pg_authid\n WHERE rolname = 'app_user';",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Minimal pgbouncer.ini",
+    "points": [
+     "[databases] shop = host=127.0.0.1 port=5432 dbname=shop",
+     "auth_type = scram-sha-256, pool_mode = transaction",
+     "default_pool_size = 20, max_client_conn = 500"
+    ]
+   },
+   {
+    "title": "No session state in transaction mode",
+    "body": "A plain SET leaks to the next client. Use SET LOCAL inside the transaction instead.",
+    "code": "BEGIN;\nSET LOCAL statement_timeout = '5s';\n-- your queries\nCOMMIT;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Watch the queue",
+    "points": [
+     "Admin console: psql -p 6432 -U pgbouncer pgbouncer",
+     "SHOW POOLS: cl_waiting and maxwait show queued clients",
+     "PAUSE and RESUME hold clients during a restart"
+    ]
+   }
+  ]
+ }
+}
