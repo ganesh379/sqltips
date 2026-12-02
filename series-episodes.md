@@ -130,7 +130,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain atomicity, consistency, isolation and durability with a bank-transfer example.
   - Format: Animated analogy · Level: Beginner
   - Hook: What does ACID actually protect?
-- [ ] Ep 030 | 2026-12-03 | MVCC: Multi-Version Concurrency Control
+- [x] Ep 030 | 2026-12-03 | MVCC: Multi-Version Concurrency Control (posted 2026-12-03 13:00, Buffer 6b0faf75c64318af526fe272)
   - Objective: Explain row versions, snapshots and concurrent readers/writers; avoid claiming readers always see latest committed data.
   - Format: Versioned-row animation · Level: Intermediate
   - Hook: How can two users read and update the same table safely?

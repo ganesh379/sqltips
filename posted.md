@@ -63,3 +63,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-11-30 | 13:00 | Instagram | Series Ep 027 | Useful PostgreSQL Catalogs and Information Schema | reels/2026-11-30-1300 | 6b0bbad95e276ead9f027b72
 - 2026-12-01 | 13:00 | Instagram | Series Ep 028 | Transactions: BEGIN, COMMIT and ROLLBACK | reels/2026-12-01-1300 | 6b0d0b203e3c7401221d30c8
 - 2026-12-02 | 13:00 | Instagram | Series Ep 029 | ACID Properties in PostgreSQL | reels/2026-12-02-1300 | 6b0e5d7748bc0a8b6ee32f08
+- 2026-12-03 | 13:00 | Instagram | Series Ep 030 | MVCC: Multi-Version Concurrency Control | reels/2026-12-03-1300 | 6b0faf75c64318af526fe272
