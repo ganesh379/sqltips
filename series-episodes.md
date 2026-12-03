@@ -134,7 +134,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain row versions, snapshots and concurrent readers/writers; avoid claiming readers always see latest committed data.
   - Format: Versioned-row animation · Level: Intermediate
   - Hook: How can two users read and update the same table safely?
-- [ ] Ep 031 | 2026-12-04 | Transaction Isolation Levels
+- [x] Ep 031 | 2026-12-04 | Transaction Isolation Levels (posted 2026-12-04 13:00, Buffer 6b10fe636393f7b525e2323a)
   - Objective: Compare Read Committed, Repeatable Read, Serializable and PostgreSQL behavior; demonstrate anomalies where appropriate.
   - Format: Timeline animation · Level: Intermediate
   - Hook: Why can the same query return different results?
