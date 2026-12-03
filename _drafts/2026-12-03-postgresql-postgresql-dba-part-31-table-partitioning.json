@@ -1,0 +1,1529 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 31: Table Partitioning for Large Tables",
+ "slug": "postgresql-dba-part-31-table-partitioning",
+ "category": "postgresql",
+ "description": "PostgreSQL table partitioning step by step on PostgreSQL 18: range, list and hash partitions, pruning in EXPLAIN, monthly attach, detach and drop.",
+ "focusKeyword": "postgresql table partitioning",
+ "tags": [
+  "postgresql-dba-series",
+  "partitioning",
+  "postgresql-performance",
+  "database-maintenance"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/",
+  "/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/",
+  "/posts/postgresql/postgresql-dba-part-9-tablespaces/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 5.12 Table Partitioning",
+   "url": "https://www.postgresql.org/docs/18/ddl-partitioning.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE TABLE (PARTITION BY, PARTITION OF, DEFAULT)",
+   "url": "https://www.postgresql.org/docs/18/sql-createtable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER TABLE (ATTACH / DETACH PARTITION)",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 24.1 Routine Vacuuming (autovacuum and partitioned tables)",
+   "url": "https://www.postgresql.org/docs/18/routine-vacuuming.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Partitioning Information Functions",
+   "url": "https://www.postgresql.org/docs/18/functions-admin.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_dump",
+   "url": "https://www.postgresql.org/docs/18/app-pgdump.html"
+  },
+  {
+   "title": "PostgreSQL 18 release notes",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ANALYZE",
+   "url": "https://www.postgresql.org/docs/18/sql-analyze.html"
+  }
+ ],
+ "reviewNotes": "Series part 31. Publish Part 30 first (Parts 23-30 are not live yet; Part 30 is named without a link and is not in related). TEST ENVIRONMENT: PostgreSQL 18 could NOT be installed in this sandbox: postgresql-18 from PGDG depends on liburing2 from the Ubuntu archive, which the sandbox network blocks ('E: Unable to correct problems, you have held broken packages'); building liburing into the system was not permitted. As the task allows, every statement in the article was run exactly as written, in the article's order, on the distribution PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS, with paths written for 18. All output blocks are real 16.15 output and captioned '(expected output)'. Error texts shown are the real 16.15 messages (no partition ... found for row, unique constraint on partitioned table must include all partitioning columns, would overlap partition, updated partition constraint for default partition ..., cannot detach partitions concurrently when a default partition exists, cannot create index on partitioned table ... concurrently, a hash-partitioned table may not have a default partition, partition constraint ... is violated by some row). DETACH ... CONCURRENTLY was also run successfully on a table without a default partition. PLEASE CHECK ON A REAL PG18 HOST: (1) \\d orders in Step 1 may differ slightly in 18; (2) EXPLAIN ANALYZE in 18 prints row counts with two decimals (rows=1.00) and may add 'Index Searches' lines, and costs in Step 6 may differ; BUFFERS OFF was added so buffers are hidden in 18; (3) Step 7 output depends on the run date (run 3 Dec 2026); (4) the pg_restore -l TOC ids in Step 12 will differ; (5) 'ANALYZE ONLY' (Step 17) is new in 18 and was not run (not available on 16). Step 12 deliberately uses -t, not --table-and-children, because the detached partition is a plain table. pg_partman is mentioned by name only. Documentation followed: PostgreSQL 18 (/docs/18/ URLs, since /docs/current/ now points to 19): ddl-partitioning, sql-createtable, sql-altertable, sql-analyze, routine-vacuuming, functions-admin (pg_partition_tree), app-pgdump, release-18. LENGTH: about 3,850 words of prose and table text (17 steps); at the top of the series range because this part covers range/list/hash, pruning, the monthly attach/detach/drop routine, indexing and converting an existing table. If it needs trimming, Steps 14-15 (list and hash) could be shortened first.",
+ "generatedAt": "2026-12-03T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is <b>Part 31 of the PostgreSQL DBA series</b>. Table partitioning splits one very large table into smaller physical tables, called partitions, while your application keeps using one table name. PostgreSQL sends every row to the right partition and skips partitions a query does not need. By the end of this part you will be able to build a range-partitioned table by month, check that queries only touch the partitions they need, add and remove partitions every month without long locks, and convert an existing table into a partitioned one."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 30 we covered connection pooling with PgBouncer. Partitioning also builds on earlier parts: retiring old data by dropping a partition avoids the dead rows and VACUUM work from <a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">Part 12: VACUUM and autovacuum</a>, and archiving a partition uses the pg_dump skills from <a href=\"/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/\">Part 17</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "What a partitioned table is, and when partitioning helps (and when it does not)",
+      "items": []
+     },
+     {
+      "content": "How to create range, list and hash partitioned tables, with a default partition",
+      "items": []
+     },
+     {
+      "content": "How partition pruning works at planning time and at run time, and how to see it in EXPLAIN",
+      "items": []
+     },
+     {
+      "content": "The monthly routine: create the next partition, attach a pre-loaded table, detach and drop old data",
+      "items": []
+     },
+     {
+      "content": "How to build indexes on a busy partitioned table and how to partition an existing table",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 1 to 30 of this series, especially Part 4 (psql), Part 12 (VACUUM), Part 17 (pg_dump) and Part 26 (reading EXPLAIN).",
+      "items": []
+     },
+     {
+      "content": "An Ubuntu server (we call it db1, 10.0.0.11) with PostgreSQL 18 from the PGDG repository and the cluster 18 main running on port 5432 (Part 2).",
+      "items": []
+     },
+     {
+      "content": "sudo access, so you can run psql as the postgres operating system user. Everything in this part runs on one server.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Think of a partitioned table as a filing cabinet. The cabinet has a label (the table name), but the papers are in drawers, one drawer per month. When you file a new paper, you look at its date and put it in the right drawer. When you look for last week's papers, you open only one drawer. When a year is over, you take that drawer out and archive it, without touching the others."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In PostgreSQL the cabinet is the <b>partitioned table</b> (also called the parent). It has no storage of its own. The drawers are the <b>partitions</b>: ordinary tables that hold the rows. The rule that decides which drawer a row goes into is the <b>partition key</b>, one or more columns such as <code class=\"inline-code\">order_date</code>. Each partition has a <b>partition bound</b>, the range or list of key values it accepts."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "orders  (partitioned table, no data of its own, key = order_date)\n |-- orders_2026_10   FROM 2026-10-01 TO 2026-11-01\n |-- orders_2026_11   FROM 2026-11-01 TO 2026-12-01\n |-- orders_2026_12   FROM 2026-12-01 TO 2027-01-01\n `-- orders_default   DEFAULT (rows that fit no other partition)",
+    "caption": "A partition tree for the orders table"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL offers three partitioning methods:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Method",
+      "How rows are placed",
+      "Typical use"
+     ],
+     [
+      "RANGE",
+      "By a range of key values. The lower bound is included, the upper bound is excluded.",
+      "Dates and timestamps: one partition per day, month or year"
+     ],
+     [
+      "LIST",
+      "By an explicit list of key values",
+      "Region, country, tenant or status codes"
+     ],
+     [
+      "HASH",
+      "By hash(key) modulo a number (MODULUS and REMAINDER)",
+      "Spreading rows evenly when there is no natural range or list"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The main benefit is <b>partition pruning</b>: when a query filters on the partition key, the planner removes the partitions that cannot contain matching rows. The second benefit is maintenance: removing a month of data becomes <code class=\"inline-code\">DROP TABLE</code> on one partition, which takes moments, instead of a <code class=\"inline-code\">DELETE</code> of millions of rows that leaves dead rows for VACUUM to clean."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Partitioning is not a free speed-up. The documentation gives a rule of thumb: it is worth it when the table would otherwise be larger than the server's memory. Every query that does not filter on the partition key has to visit every partition, and too many partitions increase planning time and memory use in each session. The planner handles up to a few thousand partitions well when typical queries prune all but a few. For small tables, a good index is usually the better answer."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "You cannot turn an ordinary table into a partitioned table with ALTER TABLE, or the other way round. You create a new partitioned table and move or attach the data. Step 16 shows how to do this for an existing table with very little downtime."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Create a range-partitioned orders table",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Create the partitioned parent table",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). First create a lab database from the shell, then connect to it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres createdb shopdb\nsudo -u postgres psql -d shopdb",
+    "caption": "Create and connect to the lab database"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now create the parent table. The only new part is the last line, which makes it a partitioned table with order_date as the key."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders (\n    order_id    bigint GENERATED ALWAYS AS IDENTITY,\n    customer_id int           NOT NULL,\n    order_date  date          NOT NULL,\n    amount      numeric(10,2) NOT NULL,\n    status      text          NOT NULL DEFAULT 'NEW'\n) PARTITION BY RANGE (order_date);",
+    "caption": "Create the partitioned table"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Clause",
+      "What it does"
+     ],
+     [
+      "PARTITION BY RANGE (order_date)",
+      "Makes orders a partitioned table. Rows are divided into partitions by ranges of order_date."
+     ],
+     [
+      "PARTITION BY LIST (...) / HASH (...)",
+      "The other two methods, shown in Steps 14 and 15."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify</b> with <code class=\"inline-code\">\\d orders</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                         Partitioned table \"public.orders\"\n   Column    |     Type      | Collation | Nullable |           Default\n-------------+---------------+-----------+----------+------------------------------\n order_id    | bigint        |           | not null | generated always as identity\n customer_id | integer       |           | not null |\n order_date  | date          |           | not null |\n amount      | numeric(10,2) |           | not null |\n status      | text          |           | not null | 'NEW'::text\nPartition key: RANGE (order_date)\nNumber of partitions: 0",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "psql calls it a \"Partitioned table\" and shows the partition key. It has no partitions yet, so it cannot store a single row."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Create monthly partitions",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders_2026_09 PARTITION OF orders\n    FOR VALUES FROM ('2026-09-01') TO ('2026-10-01');\nCREATE TABLE orders_2026_10 PARTITION OF orders\n    FOR VALUES FROM ('2026-10-01') TO ('2026-11-01');\nCREATE TABLE orders_2026_11 PARTITION OF orders\n    FOR VALUES FROM ('2026-11-01') TO ('2026-12-01');\nCREATE TABLE orders_2026_12 PARTITION OF orders\n    FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');",
+    "caption": "One partition per month"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Clause",
+      "What it does"
+     ],
+     [
+      "PARTITION OF orders",
+      "Creates the table as a partition of orders. It gets the parent's columns automatically."
+     ],
+     [
+      "FOR VALUES FROM (a) TO (b)",
+      "The range bound. FROM is inclusive and TO is exclusive, so 2026-10-01 belongs to orders_2026_10, not orders_2026_09."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because the upper bound is exclusive, each month ends where the next one starts, with no gap and no overlap. You do not need to write CHECK constraints for the bounds; PostgreSQL creates the partition constraint itself."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify</b> with the <code class=\"inline-code\">pg_partition_tree</code> function, which lists every member of the tree, and <code class=\"inline-code\">pg_get_expr</code>, which prints each partition's bound:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT relid, parentrelid, isleaf, level,\n       pg_get_expr(c.relpartbound, c.oid) AS bounds\n  FROM pg_partition_tree('orders') t\n  JOIN pg_class c ON c.oid = t.relid;",
+    "caption": "List the partition tree"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     relid      | parentrelid | isleaf | level |                      bounds\n----------------+-------------+--------+-------+--------------------------------------------------\n orders         |             | f      |     0 |\n orders_2026_09 | orders      | t      |     1 | FOR VALUES FROM ('2026-09-01') TO ('2026-10-01')\n orders_2026_10 | orders      | t      |     1 | FOR VALUES FROM ('2026-10-01') TO ('2026-11-01')\n orders_2026_11 | orders      | t      |     1 | FOR VALUES FROM ('2026-11-01') TO ('2026-12-01')\n orders_2026_12 | orders      | t      |     1 | FOR VALUES FROM ('2026-12-01') TO ('2027-01-01')\n(5 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Level 0 is the parent, level 1 its partitions. <code class=\"inline-code\">isleaf</code> is true for tables that actually store rows. Creating a partition with PARTITION OF takes an ACCESS EXCLUSIVE lock on the parent, so on a busy production table create partitions in advance, at a quiet time (Step 9)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Add the primary key and indexes on the parent",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). A natural first try is a primary key on order_id alone. It fails:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE orders ADD PRIMARY KEY (order_id);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  unique constraint on partitioned table must include all partitioning columns\nDETAIL:  PRIMARY KEY constraint on table \"orders\" lacks column \"order_date\" which is part of the partition key.",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each partition has its own index, and an index can only check uniqueness inside its own partition. PostgreSQL can only guarantee a unique key across the whole table if the key contains the partition key, so the same order_id can never land in two partitions. Include order_date:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE orders ADD PRIMARY KEY (order_id, order_date);\nCREATE INDEX orders_customer_idx ON orders (customer_id);",
+    "caption": "Indexes created on the parent"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An index created on the parent is created on every existing partition, and on every partition you add later. <b>Verify</b> on one partition:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT indexname FROM pg_indexes WHERE tablename = 'orders_2026_11' ORDER BY 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "           indexname\n--------------------------------\n orders_2026_11_customer_id_idx\n orders_2026_11_pkey\n(2 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both indexes exist on the partition with generated names. To undo, drop the index on the parent (DROP INDEX orders_customer_idx), which drops all the partition indexes with it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Load data and see where rows go",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). Insert 400,000 sample orders spread evenly over September to December 2026. You always insert into the parent; PostgreSQL routes each row."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, order_date, amount)\nSELECT (random() * 999)::int + 1,\n       DATE '2026-09-01' + (g % 122),\n       round((random() * 5000)::numeric, 2)\n  FROM generate_series(1, 400000) AS g;",
+    "caption": "Load sample data through the parent"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify</b> the routing. The hidden column <code class=\"inline-code\">tableoid</code> tells you which table a row physically lives in:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT tableoid::regclass AS partition, count(*),\n       min(order_date), max(order_date)\n  FROM orders GROUP BY 1 ORDER BY 1;",
+    "caption": "Rows per partition"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   partition    | count  |    min     |    max\n----------------+--------+------------+------------\n orders_2026_09 |  98369 | 2026-09-01 | 2026-09-30\n orders_2026_10 | 101649 | 2026-10-01 | 2026-10-31\n orders_2026_11 |  98364 | 2026-11-01 | 2026-11-30\n orders_2026_12 | 101618 | 2026-12-01 | 2026-12-31\n(4 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every month went to its own partition. Now try a date that no partition accepts:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, order_date, amount) VALUES (7, '2027-01-05', 120.00);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  no partition of relation \"orders\" found for row\nDETAIL:  Partition key of the failing row contains (order_date) = (2027-01-05).",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the error your application sees on 1 January if nobody created the January partition. Step 9 makes sure that never happens."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Add a default partition as a safety net",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). A default partition catches rows that fit no other partition, so inserts do not fail."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders_default PARTITION OF orders DEFAULT;\nINSERT INTO orders (customer_id, order_date, amount) VALUES (7, '2027-01-05', 120.00);\nSELECT tableoid::regclass, order_id, order_date\n  FROM orders WHERE order_date = '2027-01-05';",
+    "caption": "Create the default partition and retry"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "    tableoid    | order_id | order_date\n----------------+----------+------------\n orders_default |   400002 | 2027-01-05\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The row was stored in orders_default. (order_id is 400002, not 400001, because the failed insert in Step 4 had already used a value from the identity sequence.) A default partition has costs that you will meet in Steps 9 and 11, so treat it as an alarm: it should normally be empty, and a row in it means a partition is missing."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "See partition pruning in EXPLAIN",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Plan-time pruning with a constant",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). Pruning is controlled by <code class=\"inline-code\">enable_partition_pruning</code>, which is on by default. First refresh statistics, then check the setting and look at a plan for one month:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ANALYZE orders;\nSHOW enable_partition_pruning;\nEXPLAIN SELECT count(*), sum(amount) FROM orders\n WHERE order_date >= '2026-11-01' AND order_date < '2026-12-01';",
+    "caption": "Query one month"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " enable_partition_pruning\n--------------------------\n on\n(1 row)\n\n                                         QUERY PLAN\n--------------------------------------------------------------------------------------------\n Aggregate  (cost=2691.28..2691.29 rows=1 width=40)\n   ->  Seq Scan on orders_2026_11 orders  (cost=0.00..2199.46 rows=98364 width=6)\n         Filter: ((order_date >= '2026-11-01'::date) AND (order_date < '2026-12-01'::date))\n(3 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The plan scans only orders_2026_11. The other four partitions were removed while the query was being planned, because the date range is a constant. Note that the scan is a sequential scan: the whole partition is needed, so reading it start to end is the cheapest choice. Pruning uses the partition bounds, not indexes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Run-time pruning with a value known only at execution",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). When the filter uses a value that is only known when the query runs, such as <code class=\"inline-code\">CURRENT_DATE</code>, a parameter of a prepared statement or the result of a subquery, PostgreSQL prunes during execution instead. We turn off parallel query for this session only, to keep the plan short."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, BUFFERS OFF, COSTS OFF, TIMING OFF, SUMMARY OFF)\nSELECT count(*) FROM orders WHERE order_date >= CURRENT_DATE - 7;\nRESET max_parallel_workers_per_gather;",
+    "caption": "Last 7 days of orders"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "EXPLAIN option",
+      "What it does"
+     ],
+     [
+      "ANALYZE",
+      "Runs the query and shows actual row counts"
+     ],
+     [
+      "BUFFERS OFF",
+      "Hides buffer counts. In PostgreSQL 18, EXPLAIN ANALYZE shows buffers by default."
+     ],
+     [
+      "COSTS OFF, TIMING OFF, SUMMARY OFF",
+      "Hide cost estimates, per-node timing and the planning/execution time lines to keep the plan short"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                                                  QUERY PLAN\n--------------------------------------------------------------------------------------------------------------\n Aggregate (actual rows=1 loops=1)\n   ->  Append (actual rows=118009 loops=1)\n         Subplans Removed: 2\n         ->  Index Only Scan using orders_2026_11_pkey on orders_2026_11 orders_1 (actual rows=16390 loops=1)\n               Index Cond: (order_date >= (CURRENT_DATE - 7))\n               Heap Fetches: 0\n         ->  Seq Scan on orders_2026_12 orders_2 (actual rows=101618 loops=1)\n               Filter: (order_date >= (CURRENT_DATE - 7))\n         ->  Seq Scan on orders_default orders_3 (actual rows=1 loops=1)\n               Filter: (order_date >= (CURRENT_DATE - 7))\n(10 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "We ran this on 3 December 2026, so the filter meant \"from 26 November\". The line <code class=\"inline-code\">Subplans Removed: 2</code> shows that two partitions (September and October) were pruned when execution started; they do not appear in the plan at all. Your dates and counts will differ. The default partition is always kept here, because it could contain any date."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Queries without the partition key visit every partition",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "EXPLAIN (COSTS OFF) SELECT count(*) FROM orders WHERE customer_id = 42;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                                         QUERY PLAN\n---------------------------------------------------------------------------------------------\n Aggregate\n   ->  Append\n         ->  Index Only Scan using orders_2026_09_customer_id_idx on orders_2026_09 orders_1\n               Index Cond: (customer_id = 42)\n         ->  Index Only Scan using orders_2026_10_customer_id_idx on orders_2026_10 orders_2\n               Index Cond: (customer_id = 42)\n         ->  Index Only Scan using orders_2026_11_customer_id_idx on orders_2026_11 orders_3\n               Index Cond: (customer_id = 42)\n         ->  Index Only Scan using orders_2026_12_customer_id_idx on orders_2026_12 orders_4\n               Index Cond: (customer_id = 42)\n         ->  Seq Scan on orders_default orders_5\n               Filter: (customer_id = 42)\n(12 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No partition can be ruled out, so all five are searched, one index per partition. With 5 partitions this is cheap. With 3,000 daily partitions it would be 3,000 index lookups. This is why the partition key should be the column most of your queries filter on, and why more partitions is not automatically better."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The monthly routine: add, attach, detach, drop",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Create next month's partition before it is needed",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). Try to create the January 2027 partition now:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders_2027_01 PARTITION OF orders\n    FOR VALUES FROM ('2027-01-01') TO ('2027-02-01');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  updated partition constraint for default partition \"orders_default\" would be violated by some row",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When a default partition exists, every new partition takes values away from it, so PostgreSQL scans the default partition to check that none of its rows belong to the new partition. Our January row from Step 5 is still there. Move it in one transaction: delete it from the default partition, create the partition, insert it again through the parent."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nCREATE TEMP TABLE moved AS\n  WITH d AS (DELETE FROM orders_default\n              WHERE order_date >= '2027-01-01' AND order_date < '2027-02-01'\n             RETURNING *)\n  SELECT * FROM d;\nCREATE TABLE orders_2027_01 PARTITION OF orders\n    FOR VALUES FROM ('2027-01-01') TO ('2027-02-01');\nINSERT INTO orders OVERRIDING SYSTEM VALUE SELECT * FROM moved;\nCOMMIT;",
+    "caption": "Move rows out of the default partition"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">OVERRIDING SYSTEM VALUE</code> is needed because order_id is GENERATED ALWAYS; it keeps the original order_id instead of generating a new one. <b>Verify:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT tableoid::regclass, order_id, order_date FROM orders WHERE order_date = '2027-01-05';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "    tableoid    | order_id | order_date\n----------------+----------+------------\n orders_2027_01 |   400002 | 2027-01-05\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The row is now in its proper partition, with the same order_id. In production, create partitions well before they are needed, for example a few months ahead from a scheduled job or with the pg_partman extension, so the default partition stays empty and this scan is instant."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Attach a pre-loaded table with a CHECK constraint",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). ATTACH PARTITION turns an existing table into a partition. It needs only a SHARE UPDATE EXCLUSIVE lock on the parent, so normal reads and writes continue. This is useful when you bulk-load a month of data into a separate table first. To avoid a full scan while attaching, add a CHECK constraint that matches the future bound:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders_2027_02\n  (LIKE orders INCLUDING DEFAULTS INCLUDING CONSTRAINTS);\nALTER TABLE orders_2027_02 ADD CONSTRAINT orders_2027_02_chk\n  CHECK (order_date >= DATE '2027-02-01' AND order_date < DATE '2027-03-01');\n-- load data into orders_2027_02 here (COPY, INSERT ... SELECT)\nALTER TABLE orders ATTACH PARTITION orders_2027_02\n  FOR VALUES FROM ('2027-02-01') TO ('2027-03-01');\nALTER TABLE orders_2027_02 DROP CONSTRAINT orders_2027_02_chk;",
+    "caption": "Prepare, attach, then drop the now redundant CHECK"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Part",
+      "What it does"
+     ],
+     [
+      "LIKE orders INCLUDING DEFAULTS INCLUDING CONSTRAINTS",
+      "Copies the column definitions, defaults and CHECK constraints so the columns match the parent exactly"
+     ],
+     [
+      "CHECK (...)",
+      "Proves to PostgreSQL that every row fits the bound, so ATTACH skips the validation scan"
+     ],
+     [
+      "ATTACH PARTITION ... FOR VALUES",
+      "Makes the table a partition. Matching indexes are attached, missing ones are created."
+     ],
+     [
+      "DROP CONSTRAINT",
+      "Removes the CHECK, which is now redundant with the partition constraint"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The attach still takes an ACCESS EXCLUSIVE lock on the table being attached and on the default partition, and it scans the default partition unless a CHECK constraint on it rules out the new range. <b>Verify</b> with a size report for every partition:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT c.relname AS partition,\n       pg_get_expr(c.relpartbound, c.oid) AS bounds,\n       pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size\n  FROM pg_inherits i\n  JOIN pg_class c ON c.oid = i.inhrelid\n WHERE i.inhparent = 'orders'::regclass\n ORDER BY c.relname;",
+    "caption": "Partitions, bounds and sizes"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   partition    |                      bounds                      | total_size\n----------------+--------------------------------------------------+------------\n orders_2026_09 | FOR VALUES FROM ('2026-09-01') TO ('2026-10-01') | 9848 kB\n orders_2026_10 | FOR VALUES FROM ('2026-10-01') TO ('2026-11-01') | 10192 kB\n orders_2026_11 | FOR VALUES FROM ('2026-11-01') TO ('2026-12-01') | 9808 kB\n orders_2026_12 | FOR VALUES FROM ('2026-12-01') TO ('2027-01-01') | 10096 kB\n orders_2027_01 | FOR VALUES FROM ('2027-01-01') TO ('2027-02-01') | 48 kB\n orders_2027_02 | FOR VALUES FROM ('2027-02-01') TO ('2027-03-01') | 24 kB\n orders_default | DEFAULT                                          | 48 kB\n(7 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "orders_2027_02 is now listed with its bound. Keep this query; it is the one you run each month to see that future partitions exist and how big each month is."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Detach the oldest partition",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). Suppose the business keeps three months online. DETACH PARTITION removes September from the tree but keeps it as a normal table. The <code class=\"inline-code\">CONCURRENTLY</code> form uses only a SHARE UPDATE EXCLUSIVE lock on the parent, but it has two limits: it cannot run inside a transaction block, and it is not allowed when the table has a default partition:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE orders DETACH PARTITION orders_2026_09 CONCURRENTLY;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot detach partitions concurrently when a default partition exists",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With a default partition, use the plain form. It needs an ACCESS EXCLUSIVE lock on the parent, but only for a moment. Set <code class=\"inline-code\">lock_timeout</code> first, so that if a long query is holding the table, your command gives up after 5 seconds instead of queuing every other session behind it (the lock queue from Part 29):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET lock_timeout = '5s';\nALTER TABLE orders DETACH PARTITION orders_2026_09;\nRESET lock_timeout;",
+    "caption": "Detach with a lock timeout"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Form",
+      "Lock on the parent",
+      "Notes"
+     ],
+     [
+      "DETACH PARTITION p",
+      "ACCESS EXCLUSIVE (short)",
+      "Works with a default partition; can run in a transaction"
+     ],
+     [
+      "DETACH PARTITION p CONCURRENTLY",
+      "SHARE UPDATE EXCLUSIVE",
+      "Waits for running transactions; not in a transaction block; not with a default partition"
+     ],
+     [
+      "DETACH PARTITION p FINALIZE",
+      "as needed",
+      "Completes a CONCURRENTLY detach that was cancelled or interrupted"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify</b> that the parent no longer sees September, while the table still holds its rows:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT count(*) FROM orders WHERE order_date < '2026-10-01';\nSELECT count(*) FROM orders_2026_09;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " count\n-------\n     0\n(1 row)\n\n count\n-------\n 98369\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To undo, attach it again with ALTER TABLE orders ATTACH PARTITION orders_2026_09 FOR VALUES FROM ('2026-09-01') TO ('2026-10-01')."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Archive the detached partition and drop it",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in the shell. Dump the detached table to a custom-format file first:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres pg_dump -d shopdb -t orders_2026_09 -Fc -f /var/lib/postgresql/orders_2026_09.dump\nsudo -u postgres pg_restore -l /var/lib/postgresql/orders_2026_09.dump | grep -v '^;'",
+    "caption": "Archive one month"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-d shopdb",
+      "The database to connect to"
+     ],
+     [
+      "-t orders_2026_09",
+      "Dump only tables matching this pattern. It does not include partitions of a partitioned table; that is what --table-and-children is for."
+     ],
+     [
+      "-Fc",
+      "Custom-format archive for pg_restore, compressed by default"
+     ],
+     [
+      "-f file",
+      "Write the output to this file"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "219; 1259 16390 TABLE public orders_2026_09 postgres\n3416; 0 16390 TABLE DATA public orders_2026_09 postgres\n3272; 2606 16417 CONSTRAINT public orders_2026_09 orders_2026_09_pkey postgres\n3270; 1259 16425 INDEX public orders_2026_09_customer_id_idx postgres",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The archive contains the table, its data, its primary key and its index. Copy the file to your backup host and test a restore (Part 22) before you drop anything."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Destructive step",
+    "text": "DROP TABLE removes the data permanently. Run it only after the archive has been copied off the server and a test restore worked. Dropping a partition that is still attached also takes an ACCESS EXCLUSIVE lock on the parent table. Detaching first, as in Step 11, lets you archive and check the data before it is gone."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP TABLE orders_2026_09;",
+    "caption": "On db1, as postgres, in psql (shopdb)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">DROP TABLE</code> returns at once, whatever the size of the month, and leaves no dead rows behind. Compare this with <code class=\"inline-code\">DELETE FROM orders WHERE order_date < '2026-10-01'</code>, which writes WAL for every row and leaves 98,369 dead rows for autovacuum."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Indexes on a busy partitioned table",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Build an index without blocking writes",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). On an ordinary table you would use CREATE INDEX CONCURRENTLY (Part 27). On a partitioned table it is not allowed:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE INDEX CONCURRENTLY orders_amount_idx ON orders (amount);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot create index on partitioned table \"orders\" concurrently",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documented workaround has three parts: create the parent index with <code class=\"inline-code\">ON ONLY</code> (it starts out invalid and is not built on partitions), build each partition's index concurrently, and attach each one. When every partition has an attached index, PostgreSQL marks the parent index valid. psql's <code class=\"inline-code\">\\gexec</code> runs each row of a query result as a command, which saves you from typing one statement per partition:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE INDEX orders_status_idx ON ONLY orders (status);\n\nSELECT format('CREATE INDEX CONCURRENTLY %I ON %I (status)',\n              inhrelid::regclass || '_status_idx', inhrelid::regclass)\n  FROM pg_inherits\n WHERE inhparent = 'orders'::regclass\n\\gexec\n\nSELECT format('ALTER INDEX orders_status_idx ATTACH PARTITION %I',\n              inhrelid::regclass || '_status_idx')\n  FROM pg_inherits\n WHERE inhparent = 'orders'::regclass\n\\gexec",
+    "caption": "Index every partition concurrently, then attach"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE INDEX\nCREATE INDEX\nCREATE INDEX\nCREATE INDEX\nCREATE INDEX\nCREATE INDEX\nALTER INDEX\nALTER INDEX\nALTER INDEX\nALTER INDEX\nALTER INDEX\nALTER INDEX",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "One CREATE INDEX and one ALTER INDEX per partition (five monthly partitions plus the default). <b>Verify</b> the parent index:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT indisvalid FROM pg_index WHERE indexrelid = 'orders_status_idx'::regclass;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " indisvalid\n------------\n t\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Before the attaches this showed f, and \\d orders listed the index as INVALID. If a concurrent build fails, it leaves an invalid partition index: drop it and build it again before attaching."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "List and hash partitioning",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: List partitioning by region",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE customers (\n    customer_id int  NOT NULL,\n    region      text NOT NULL,\n    name        text NOT NULL\n) PARTITION BY LIST (region);\nCREATE TABLE customers_south PARTITION OF customers\n    FOR VALUES IN ('Chennai', 'Bengaluru', 'Hyderabad');\nCREATE TABLE customers_north PARTITION OF customers\n    FOR VALUES IN ('Delhi', 'Chandigarh', 'Lucknow');\nINSERT INTO customers VALUES (1, 'Chennai', 'Anu'), (2, 'Delhi', 'Ravi');\nINSERT INTO customers VALUES (3, 'Pune', 'Meera');",
+    "caption": "One partition per group of cities"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 2\nERROR:  no partition of relation \"customers\" found for row\nDETAIL:  Partition key of the failing row contains (region) = (Pune).",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each partition lists the exact values it accepts. Pune is in no list, so the insert fails; add a partition for it or a DEFAULT partition. A list partition can also accept NULL by including NULL in its list (only one partition may do so). Range partitions cannot accept NULL keys."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Hash partitioning to spread rows evenly",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE payments (\n    payment_id bigint        NOT NULL,\n    order_id   bigint        NOT NULL,\n    amount     numeric(10,2) NOT NULL\n) PARTITION BY HASH (payment_id);\nCREATE TABLE payments_p0 PARTITION OF payments FOR VALUES WITH (MODULUS 4, REMAINDER 0);\nCREATE TABLE payments_p1 PARTITION OF payments FOR VALUES WITH (MODULUS 4, REMAINDER 1);\nCREATE TABLE payments_p2 PARTITION OF payments FOR VALUES WITH (MODULUS 4, REMAINDER 2);\nCREATE TABLE payments_p3 PARTITION OF payments FOR VALUES WITH (MODULUS 4, REMAINDER 3);\nINSERT INTO payments SELECT g, g, 100 FROM generate_series(1, 100000) g;\nSELECT tableoid::regclass AS partition, count(*) FROM payments GROUP BY 1 ORDER BY 1;",
+    "caption": "Four hash partitions"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  partition  | count\n-------------+-------\n payments_p0 | 25126\n payments_p1 | 24978\n payments_p2 | 24971\n payments_p3 | 24925\n(4 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "MODULUS is the number of buckets and REMAINDER picks the bucket, so a row goes to the partition where hash(payment_id) modulo 4 equals its remainder. The rows spread almost evenly. Hash partitioning gives no retention benefit (you cannot drop \"old\" rows by dropping a partition), and it cannot have a default partition: PostgreSQL answers \"a hash-partitioned table may not have a default partition\"."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Partition an existing table",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: Attach the old table as the first partition",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). Imagine an existing, ordinary invoices table with data from January 2025 to November 2026. Copying it into a new partitioned table would take hours and double the disk space. Instead, make the old table the first partition, and create new monthly partitions from December 2026 onwards."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- the existing table (already there in real life)\nCREATE TABLE invoices (\n    invoice_id   bigint        NOT NULL,\n    invoice_date date          NOT NULL,\n    amount       numeric(10,2) NOT NULL,\n    PRIMARY KEY (invoice_id, invoice_date)\n);\nINSERT INTO invoices\nSELECT g, DATE '2025-01-01' + (g % 699), 500\n  FROM generate_series(1, 200000) g;\nSELECT min(invoice_date), max(invoice_date) FROM invoices;",
+    "caption": "Lab copy of an existing table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "    min     |    max\n------------+------------\n 2025-01-01 | 2026-11-30\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Always check min and max first: the bound you choose must cover every existing row. Now swap the names and add a CHECK constraint as <code class=\"inline-code\">NOT VALID</code>, which is added instantly without reading the table. Keep this transaction short, because RENAME takes an ACCESS EXCLUSIVE lock:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nALTER TABLE invoices RENAME TO invoices_legacy;\nCREATE TABLE invoices (\n    invoice_id   bigint        NOT NULL,\n    invoice_date date          NOT NULL,\n    amount       numeric(10,2) NOT NULL,\n    PRIMARY KEY (invoice_id, invoice_date)\n) PARTITION BY RANGE (invoice_date);\nALTER TABLE invoices_legacy ADD CONSTRAINT invoices_legacy_chk\n  CHECK (invoice_date >= DATE '2025-01-01' AND invoice_date < DATE '2026-12-01') NOT VALID;\nCOMMIT;\n\nALTER TABLE invoices_legacy VALIDATE CONSTRAINT invoices_legacy_chk;\nALTER TABLE invoices ATTACH PARTITION invoices_legacy\n  FOR VALUES FROM ('2025-01-01') TO ('2026-12-01');\nCREATE TABLE invoices_2026_12 PARTITION OF invoices\n  FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');\nINSERT INTO invoices VALUES (900001, '2026-12-03', 750);",
+    "caption": "Swap, validate, attach"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "VALIDATE CONSTRAINT reads the whole table but holds only a SHARE UPDATE EXCLUSIVE lock, so writes continue. Because the constraint is then valid, ATTACH PARTITION skips its own scan. The old primary key index is attached to the new parent's primary key instead of being rebuilt."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify</b> where the rows live and that the indexes form one tree:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT tableoid::regclass AS partition, count(*) FROM invoices GROUP BY 1 ORDER BY 1;\nSELECT * FROM pg_partition_tree('invoices_pkey1');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "    partition     | count\n------------------+--------\n invoices_legacy  | 200000\n invoices_2026_12 |      1\n(2 rows)\n\n         relid         |  parentrelid   | isleaf | level\n-----------------------+----------------+--------+-------\n invoices_pkey1        |                | f      |     0\n invoices_pkey         | invoices_pkey1 | t      |     1\n invoices_2026_12_pkey | invoices_pkey1 | t      |     1\n(3 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The new parent's primary key index is called invoices_pkey1, because the name invoices_pkey still belongs to the old table's index (index names are unique per schema). Rename them later if your naming rules require it. The application never changed: it still reads and writes invoices. In your own environment, also move any foreign keys, grants, triggers and views that pointed at the old table, and test the swap on a restored copy first."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 17: Keep statistics on the parent up to date",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres user, in psql connected to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>). Autovacuum vacuums and analyzes each partition like any other table, but it never processes the partitioned parent itself, because the parent stores no rows. Without parent statistics, queries that rely on statistics for the partitioned table as a whole can get poor plans, so run ANALYZE on the parent after the first load and whenever the data distribution changes a lot, for example from a weekly cron job."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ANALYZE invoices;\nSELECT relname, last_analyze IS NOT NULL AS analyzed\n  FROM pg_stat_user_tables WHERE relname LIKE 'invoices%' ORDER BY 1;",
+    "caption": "Analyze the whole tree"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     relname      | analyzed\n------------------+----------\n invoices         | t\n invoices_2026_12 | t\n invoices_legacy  | t\n(3 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "ANALYZE on the parent also analyzes its partitions. New in PostgreSQL 18: <code class=\"inline-code\">ANALYZE ONLY invoices</code> gathers statistics for the parent without re-analyzing every partition, which is much cheaper on a large tree when autovacuum already keeps the partitions current. Also new in 18, a plain VACUUM or ANALYZE of an inheritance parent processes its children too; use ONLY to get the old behaviour."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Error or symptom",
+      "Cause",
+      "Fix"
+     ],
+     [
+      "ERROR: no partition of relation \"orders\" found for row",
+      "No partition covers the key value (often the first day of a new month)",
+      "Create partitions ahead of time and monitor how many future partitions exist; optionally add a DEFAULT partition"
+     ],
+     [
+      "ERROR: unique constraint on partitioned table must include all partitioning columns",
+      "Primary key or unique key without the partition key",
+      "Add the partition key columns to the key, e.g. PRIMARY KEY (order_id, order_date)"
+     ],
+     [
+      "ERROR: partition \"orders_bad\" would overlap partition \"orders_2026_12\"",
+      "The new bound overlaps an existing partition",
+      "Remember TO is exclusive; use FROM the first day TO the first day of the next period"
+     ],
+     [
+      "ERROR: updated partition constraint for default partition \"orders_default\" would be violated by some row",
+      "The default partition holds rows that belong to the new partition",
+      "Move those rows out in one transaction (Step 9), then create the partition"
+     ],
+     [
+      "ERROR: cannot detach partitions concurrently when a default partition exists",
+      "DETACH ... CONCURRENTLY with a default partition",
+      "Use plain DETACH with lock_timeout, or design without a default partition"
+     ],
+     [
+      "ERROR: partition constraint of relation \"invoices_legacy\" is violated by some row",
+      "ATTACH bound does not cover all existing rows",
+      "Check min and max of the key first and choose a bound that covers them"
+     ],
+     [
+      "Slow queries after partitioning",
+      "Queries do not filter on the partition key, so every partition is scanned",
+      "Pick the key your queries filter on; check EXPLAIN for pruning"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "One more trap: a BEFORE ROW trigger on INSERT cannot change which partition a row goes to. If you need different routing, change the partition key value before the insert in the application."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Create a partitioned table app_log (log_time timestamptz NOT NULL, message text) with daily range partitions for the next three days, no default partition.",
+      "items": []
+     },
+     {
+      "content": "Insert one row for each day, check with tableoid that each row is in the right partition, then detach the oldest partition with CONCURRENTLY.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "PARTITION BY RANGE (log_time); for each day, CREATE TABLE app_log_YYYYMMDD PARTITION OF app_log FOR VALUES FROM ('day 00:00') TO ('next day 00:00'). Verify with SELECT tableoid::regclass, log_time FROM app_log. Because there is no default partition, ALTER TABLE app_log DETACH PARTITION app_log_YYYYMMDD CONCURRENTLY works; run it outside BEGIN ... COMMIT. If it is interrupted, finish it with ... DETACH PARTITION app_log_YYYYMMDD FINALIZE."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# create the parent (psql, shopdb)\nCREATE TABLE orders (...) PARTITION BY RANGE (order_date);\n# create a partition (ACCESS EXCLUSIVE on the parent: do it ahead of time)\nCREATE TABLE orders_2027_03 PARTITION OF orders FOR VALUES FROM ('2027-03-01') TO ('2027-04-01');\n# safety net for unmatched rows (not for HASH)\nCREATE TABLE orders_default PARTITION OF orders DEFAULT;\n# keys must include the partition key\nALTER TABLE orders ADD PRIMARY KEY (order_id, order_date);\n# list the tree with bounds\nSELECT relid, pg_get_expr(c.relpartbound, c.oid) FROM pg_partition_tree('orders') t JOIN pg_class c ON c.oid = t.relid;\n# which partition holds a row\nSELECT tableoid::regclass, count(*) FROM orders GROUP BY 1;\n# check pruning\nEXPLAIN SELECT ... FROM orders WHERE order_date >= '2026-11-01' AND order_date < '2026-12-01';\n# attach a pre-loaded table without a scan (add matching CHECK first)\nALTER TABLE orders ATTACH PARTITION orders_2027_02 FOR VALUES FROM ('2027-02-01') TO ('2027-03-01');\n# detach (plain with default partition, CONCURRENTLY without one)\nSET lock_timeout = '5s'; ALTER TABLE orders DETACH PARTITION orders_2026_09;\nALTER TABLE orders DETACH PARTITION orders_2026_09 CONCURRENTLY;\n# archive, then drop (shell, then psql)\nsudo -u postgres pg_dump -d shopdb -t orders_2026_09 -Fc -f /var/lib/postgresql/orders_2026_09.dump\nDROP TABLE orders_2026_09;\n# index a busy partitioned table\nCREATE INDEX orders_status_idx ON ONLY orders (status);\nCREATE INDEX CONCURRENTLY orders_2026_10_status_idx ON orders_2026_10 (status);\nALTER INDEX orders_status_idx ATTACH PARTITION orders_2026_10_status_idx;\n# parent statistics (autovacuum never analyzes the parent)\nANALYZE orders;",
+    "caption": "Every command from this part, in order"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "A partitioned table is a virtual parent; rows live in partitions chosen by the partition key",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use RANGE for dates, LIST for fixed groups and HASH to spread rows evenly",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Primary and unique keys must include the partition key",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Check pruning with EXPLAIN; Subplans Removed shows run-time pruning",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Create future partitions ahead of time and keep the default partition empty",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Retire old data with DETACH, pg_dump and DROP TABLE instead of DELETE",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use ON ONLY plus CREATE INDEX CONCURRENTLY per partition on busy tables",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Run ANALYZE on the parent yourself; autovacuum does not",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 32 we look at planner statistics: ANALYZE, default_statistics_target and extended statistics."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Deleting last year's orders with DELETE can take hours and leave millions of dead rows. With partitioning it is one DROP TABLE.\n\nTable partitioning splits one big table into smaller tables (partitions), while the application still uses one table name. This is Part 31 of my PostgreSQL DBA series. What it covers:\n\n1. Use RANGE for dates (one partition per month), LIST for fixed groups like regions, HASH to spread rows evenly.\n2. A primary key must include the partition key: PRIMARY KEY (order_id, order_date), not just order_id.\n3. Check pruning with EXPLAIN. If your queries do not filter on the partition key, every partition is scanned.\n4. Create next month's partition in advance. Otherwise on day one you get: no partition of relation \"orders\" found for row.\n5. Retire old data with DETACH PARTITION, archive it with pg_dump, then DROP TABLE. No VACUUM work left behind.\n6. Autovacuum never analyzes the partitioned parent. Run ANALYZE on it yourself.\n\nHow do you create future partitions today: a cron job, pg_partman, or by hand?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "PostgreSQL table partitioning, step by step",
+    "body": "PostgreSQL DBA series, Part 31: range, list and hash partitions"
+   },
+   {
+    "title": "What partitioning is",
+    "points": [
+     "One parent table with no data of its own",
+     "Rows live in partitions chosen by a key",
+     "Queries skip partitions they do not need",
+     "Old data goes with DROP TABLE, not DELETE"
+    ]
+   },
+   {
+    "title": "Create a monthly range partition",
+    "code": "CREATE TABLE orders (\n  order_id bigint,\n  order_date date NOT NULL,\n  amount numeric(10,2)\n) PARTITION BY RANGE (order_date);\n\nCREATE TABLE orders_2026_12\n  PARTITION OF orders FOR VALUES\n  FROM ('2026-12-01') TO ('2027-01-01');",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Keys must include the partition key",
+    "code": "ALTER TABLE orders\n  ADD PRIMARY KEY (order_id, order_date);",
+    "lang": "postgresql",
+    "body": "Each partition has its own index, so uniqueness is only guaranteed if the key contains the partition key."
+   },
+   {
+    "title": "Check pruning with EXPLAIN",
+    "points": [
+     "Filter on the partition key to scan one partition",
+     "Subplans Removed shows pruning at run time",
+     "No key in WHERE means every partition is scanned"
+    ]
+   },
+   {
+    "title": "The monthly routine",
+    "code": "SET lock_timeout = '5s';\nALTER TABLE orders\n  DETACH PARTITION orders_2026_09;\n-- pg_dump -t orders_2026_09, then:\nDROP TABLE orders_2026_09;\nANALYZE orders;",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}
