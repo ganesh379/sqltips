@@ -65,3 +65,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-02 | 13:00 | Instagram | Series Ep 029 | ACID Properties in PostgreSQL | reels/2026-12-02-1300 | 6b0e5d7748bc0a8b6ee32f08
 - 2026-12-03 | 13:00 | Instagram | Series Ep 030 | MVCC: Multi-Version Concurrency Control | reels/2026-12-03-1300 | 6b0faf75c64318af526fe272
 - 2026-12-04 | 13:00 | Instagram | Series Ep 031 | Transaction Isolation Levels | reels/2026-12-04-1300 | 6b10fe636393f7b525e2323a
+- 2026-12-05 | 13:00 | Instagram | Series Ep 032 | Locks: Table Locks and Row Locks | reels/2026-12-05-1300 | 6b125223a18c5738a01a6378

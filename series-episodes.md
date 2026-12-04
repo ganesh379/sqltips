@@ -138,7 +138,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Compare Read Committed, Repeatable Read, Serializable and PostgreSQL behavior; demonstrate anomalies where appropriate.
   - Format: Timeline animation · Level: Intermediate
   - Hook: Why can the same query return different results?
-- [ ] Ep 032 | 2026-12-05 | Locks: Table Locks and Row Locks
+- [x] Ep 032 | 2026-12-05 | Locks: Table Locks and Row Locks (posted 2026-12-05 13:00, Buffer 6b125223a18c5738a01a6378)
   - Objective: Explain lock modes, conflicts, implicit locks and explicit locking clauses.
   - Format: Lock matrix animation · Level: Intermediate
   - Hook: What happens when two sessions update one row?
