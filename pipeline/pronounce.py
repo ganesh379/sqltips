@@ -49,7 +49,7 @@ WORDS = {
     "SIGHUP": "sig-hup", "SIGKILL": "sig-kill", "SIGTERM": "sig-term",
     # acronyms
     "SQL": "S-Q-L", "DBA": "D-B-A", "DBAs": "D-B-As", "DBMS": "D-B-M-S", "RDBMS": "R-D-B-M-S",
-    "WAL": "wall", "wal": "wall", "MVCC": "M-V-C-C", "XID": "X-I-D", "XIDs": "X-I-Ds",
+    "WAL": "wall", "wal": "wall", "MVCC": "M-V-C-C", "NOWAIT": "no wait", "transactionid": "transaction I-D", "XID": "X-I-D", "XIDs": "X-I-Ds",
     "LSN": "L-S-N", "OID": "O-I-D", "OIDs": "O-I-Ds", "CTE": "C-T-E", "CTEs": "C-T-Es",
     "OLTP": "O-L-T-P", "OLAP": "O-lap", "ACID": "acid", "DDL": "D-D-L", "DML": "D-M-L",
     "DCL": "D-C-L", "TCL": "T-C-L", "PITR": "P-I-T-R", "RPO": "R-P-O", "RTO": "R-T-O",
@@ -115,6 +115,7 @@ SPOKEN_CAPS = {"VACUUM", "ANALYZE", "EXPLAIN", "SELECT", "INSERT", "UPDATE", "DE
                "VACUUMDB", "REASSIGN", "OWNED", "SECURITY", "POLICY", "ENABLE", "DISABLE", "RULE",
                "DECLARE", "CURSOR", "SYSTEM", "VERSION", "FETCH", "CALL", "DO", "ON", "OR", "IN", "AS", "BY", "IS", "TO",
                "OF", "IF", "AT", "NO", "UP",
+               "MERGE", "FOR", "SHARE", "UNLOCK", "ACCESS", "EXCLUSIVE", "ROW", "LOCK",
                "ALLOW", "CONNECTIONS", "FORCE", "LOCAL", "POOLS"}
 
 _KEYS = sorted(WORDS, key=len, reverse=True)
