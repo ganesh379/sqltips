@@ -142,7 +142,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain lock modes, conflicts, implicit locks and explicit locking clauses.
   - Format: Lock matrix animation · Level: Intermediate
   - Hook: What happens when two sessions update one row?
-- [ ] Ep 033 | 2026-12-06 | Deadlocks: Detect, Diagnose and Prevent
+- [x] Ep 033 | 2026-12-06 | Deadlocks: Detect, Diagnose and Prevent (posted 2026-12-06 13:00, Buffer 6b13a2d6553e4aa09cefadbd)
   - Objective: Show cycle in wait graph, log clues, pg_stat_activity and prevention patterns; PostgreSQL aborts one transaction.
   - Format: Animated wait graph · Level: Intermediate
   - Hook: Two transactions waiting forever? Meet the deadlock.
