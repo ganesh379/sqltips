@@ -80,3 +80,4 @@
 - 2026-12-02 [PostgreSQL] pgbouncer setup ubuntu -> _drafts/2026-12-02-postgresql-postgresql-dba-part-30-pgbouncer-connection-pooling.json
 - 2026-12-03 [PostgreSQL] postgresql table partitioning -> _drafts/2026-12-03-postgresql-postgresql-dba-part-31-table-partitioning.json
 - 2026-12-04 [PostgreSQL] postgres analyze table -> _drafts/2026-12-04-postgresql-postgresql-dba-part-32-planner-statistics.json
+- 2026-12-05 [PostgreSQL] postgresql trigger function example -> _drafts/2026-12-05-postgresql-postgresql-trigger-function-example.json

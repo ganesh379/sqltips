@@ -1,0 +1,1084 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL Trigger Function Example: BEFORE, AFTER and Audit",
+ "slug": "postgresql-trigger-function-example",
+ "category": "postgresql",
+ "description": "PostgreSQL trigger function examples with real output: updated_at stamp, validation, audit log with TG_OP, WHEN, transition tables and common errors.",
+ "focusKeyword": "postgresql trigger function example",
+ "tags": [
+  "postgresql",
+  "plpgsql",
+  "triggers",
+  "audit"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-function-vs-procedure/",
+  "/posts/postgresql/postgresql-jsonb-query/",
+  "/posts/postgresql/postgresql-upsert-on-conflict/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Triggers on Data Changes (PL/pgSQL trigger functions)",
+   "url": "https://www.postgresql.org/docs/18/plpgsql-trigger.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE TRIGGER",
+   "url": "https://www.postgresql.org/docs/18/sql-createtrigger.html"
+  },
+  {
+   "title": "PostgreSQL docs: Overview of Trigger Behavior",
+   "url": "https://www.postgresql.org/docs/current/trigger-definition.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER TABLE (DISABLE/ENABLE TRIGGER)",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_trigger catalog",
+   "url": "https://www.postgresql.org/docs/18/catalog-pg-trigger.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: DROP TRIGGER",
+   "url": "https://www.postgresql.org/docs/18/sql-droptrigger.html"
+  },
+  {
+   "title": "PostgreSQL 14 release notes (CREATE OR REPLACE TRIGGER)",
+   "url": "https://www.postgresql.org/docs/release/14.0/"
+  }
+ ],
+ "reviewNotes": "Regular (Saturday) article, not a series part. IMPORTANT: PostgreSQL 18 could NOT be installed in the sandbox this run: the PGDG repository was reachable (postgresql-18 18.7-1.pgdg24.04+5 was the candidate) but its dependency liburing2 comes from the Ubuntu archive, which the sandbox network policy blocks (403). Following the fallback rule, every example was run on the distribution package PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS, and all outputs shown are real output from 16.15. None of the trigger features used changed between 16 and 18, so the outputs should match on 18, but please re-run the examples on PostgreSQL 18 before publishing; the timestamps in outputs are from the test run. The stack depth error output is shortened (marked). Documentation followed: PostgreSQL 18 pages (/docs/18/); note that /docs/current/ now serves PostgreSQL 19, so the trigger-definition page was read from current and its content matches 18 for the points used. Version notes verified in release notes: FUNCTION preferred over PROCEDURE in CREATE TRIGGER since 11.0, CREATE OR REPLACE TRIGGER added in 14.0.",
+ "generatedAt": "2026-12-05T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A PostgreSQL trigger has two parts: a <b>trigger function</b> that holds the logic, and a <code class=\"inline-code\">CREATE TRIGGER</code> statement that says when to run it. The function is written in PL/pgSQL, takes no arguments, is declared <code class=\"inline-code\">RETURNS trigger</code>, and reads the changed row through the special variables <code class=\"inline-code\">NEW</code> and <code class=\"inline-code\">OLD</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This tutorial builds four working trigger function examples on one small employees table: an automatic updated_at timestamp, a validation trigger that cleans and rejects data, an audit log that records every INSERT, UPDATE and DELETE, and a statement-level trigger that sees all changed rows at once. Every example was run and the real output is shown, along with the errors people hit most often."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How a trigger function works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A trigger is a rule that tells PostgreSQL: whenever this kind of change happens on this table, call this function. You do not call a trigger function yourself. PostgreSQL calls it for you during the <code class=\"inline-code\">INSERT</code>, <code class=\"inline-code\">UPDATE</code>, <code class=\"inline-code\">DELETE</code> or <code class=\"inline-code\">TRUNCATE</code> that fired it, inside the same transaction."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You always create two objects, in this order:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "A function with <code class=\"inline-code\">RETURNS trigger</code> and an empty argument list. One function can be shared by many triggers and many tables.",
+      "items": []
+     },
+     {
+      "content": "A trigger, created with <code class=\"inline-code\">CREATE TRIGGER</code>, that ties the function to a table, an event and a timing.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two choices decide how the trigger behaves:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Choice",
+      "Options",
+      "What it means"
+     ],
+     [
+      "Timing",
+      "BEFORE, AFTER, INSTEAD OF",
+      "BEFORE runs before the row is written and can change or skip it. AFTER runs once the change is done. INSTEAD OF is only for views."
+     ],
+     [
+      "Level",
+      "FOR EACH ROW, FOR EACH STATEMENT",
+      "A row trigger runs once per changed row. A statement trigger runs once per statement, even when zero rows are affected. FOR EACH STATEMENT is the default."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Inside the function, PL/pgSQL gives you these special variables automatically:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Variable",
+      "What it holds"
+     ],
+     [
+      "NEW",
+      "The new row for INSERT and UPDATE in row-level triggers. NULL for DELETE and in statement-level triggers."
+     ],
+     [
+      "OLD",
+      "The old row for UPDATE and DELETE in row-level triggers. NULL for INSERT and in statement-level triggers."
+     ],
+     [
+      "TG_OP",
+      "The operation: INSERT, UPDATE, DELETE or TRUNCATE."
+     ],
+     [
+      "TG_WHEN",
+      "BEFORE, AFTER or INSTEAD OF."
+     ],
+     [
+      "TG_LEVEL",
+      "ROW or STATEMENT."
+     ],
+     [
+      "TG_NAME",
+      "The name of the trigger that fired."
+     ],
+     [
+      "TG_TABLE_NAME, TG_TABLE_SCHEMA",
+      "The table and schema that caused the call."
+     ],
+     [
+      "TG_NARGS, TG_ARGV",
+      "The number of arguments given in CREATE TRIGGER, and the arguments themselves as a text array starting at index 0."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The return value matters, and the rules depend on the trigger type:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>BEFORE row trigger</b>: return <code class=\"inline-code\">NEW</code> to save the row (changed or not). Return <code class=\"inline-code\">NULL</code> to silently skip the operation for that row. For a BEFORE DELETE trigger the usual idiom is to return <code class=\"inline-code\">OLD</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>AFTER row trigger and every statement-level trigger</b>: the return value is ignored, so <code class=\"inline-code\">RETURN NULL</code> is normal. These triggers can still stop the change by raising an error.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Create a scratch database (for example <code class=\"inline-code\">createdb shop</code>) and run this. The <code class=\"inline-code\">emp_audit</code> table will hold the audit log later."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE employees (\n    emp_id      int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    full_name   text NOT NULL,\n    email       text NOT NULL,\n    salary      numeric(10,2) NOT NULL,\n    updated_at  timestamptz NOT NULL DEFAULT now(),\n    updated_by  text NOT NULL DEFAULT current_user\n);\n\nINSERT INTO employees (full_name, email, salary) VALUES\n    ('Asha Rao',     'asha.rao@example.com',     65000),\n    ('Vikram Singh', 'vikram.singh@example.com', 72000),\n    ('Meera Nair',   'meera.nair@example.com',   58000);\n\nCREATE TABLE emp_audit (\n    audit_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    operation   text NOT NULL,\n    emp_id      int  NOT NULL,\n    old_row     jsonb,\n    new_row     jsonb,\n    changed_by  text NOT NULL DEFAULT current_user,\n    changed_at  timestamptz NOT NULL DEFAULT now()\n);",
+    "caption": "Sample tables: employees and emp_audit"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 3\nCREATE TABLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 1: BEFORE UPDATE trigger to set updated_at",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The column default fills <code class=\"inline-code\">updated_at</code> on INSERT, but a default does nothing on UPDATE. Application code often forgets to set it. A BEFORE UPDATE trigger fixes this in one place for every client."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: create the trigger function",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE OR REPLACE FUNCTION set_updated_at()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    NEW.updated_at := now();\n    NEW.updated_by := current_user;\n    RETURN NEW;\nEND;\n$$;",
+    "caption": "A trigger function changes NEW and returns it"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The function changes two fields of <code class=\"inline-code\">NEW</code>, the row that is about to be written, and returns it. Because this is a BEFORE trigger, the returned row is what PostgreSQL actually stores."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: attach it with CREATE TRIGGER",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TRIGGER employees_set_updated_at\n    BEFORE UPDATE ON employees\n    FOR EACH ROW\n    EXECUTE FUNCTION set_updated_at();",
+    "caption": "Run the function before every row update"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: test it",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_id, full_name, salary, updated_at FROM employees WHERE emp_id = 1;\nUPDATE employees SET salary = 68000 WHERE emp_id = 1;\nSELECT emp_id, full_name, salary, updated_at FROM employees WHERE emp_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " emp_id | full_name |  salary  |          updated_at\n--------+-----------+----------+-------------------------------\n      1 | Asha Rao  | 65000.00 | 2026-12-05 12:46:18.511413+00\n(1 row)\n\nUPDATE 1\n emp_id | full_name |  salary  |          updated_at\n--------+-----------+----------+-------------------------------\n      1 | Asha Rao  | 68000.00 | 2026-12-05 12:46:21.778982+00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The UPDATE only set <code class=\"inline-code\">salary</code>, yet <code class=\"inline-code\">updated_at</code> moved forward. The trigger did that work."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: skip updates that change nothing with WHEN",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Right now even a no-op statement like <code class=\"inline-code\">UPDATE employees SET email = email</code> bumps the timestamp, because the trigger fires for every updated row. A <code class=\"inline-code\">WHEN</code> condition is checked before the function is called, so the function only runs when the row really changed. <code class=\"inline-code\">CREATE OR REPLACE TRIGGER</code> (available since PostgreSQL 14) swaps the definition in place:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE OR REPLACE TRIGGER employees_set_updated_at\n    BEFORE UPDATE ON employees\n    FOR EACH ROW\n    WHEN (OLD.* IS DISTINCT FROM NEW.*)\n    EXECUTE FUNCTION set_updated_at();",
+    "caption": "Fire only when some column value differs"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "UPDATE employees SET email = email WHERE emp_id = 1;\nSELECT emp_id, updated_at FROM employees WHERE emp_id = 1;\nUPDATE employees SET salary = 70000 WHERE emp_id = 1;\nSELECT emp_id, salary, updated_at FROM employees WHERE emp_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "UPDATE 1\n emp_id |          updated_at\n--------+-------------------------------\n      1 | 2026-12-05 12:46:44.297277+00\n(1 row)\n\nUPDATE 1\n emp_id |  salary  |          updated_at\n--------+----------+-------------------------------\n      1 | 70000.00 | 2026-12-05 12:46:44.380124+00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The no-op update left <code class=\"inline-code\">updated_at</code> alone, and the real salary change moved it. <code class=\"inline-code\">IS DISTINCT FROM</code> is used instead of <code class=\"inline-code\">&lt;&gt;</code> because it treats two NULLs as equal and a NULL and a value as different."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "If you only care about one column, <code class=\"inline-code\">BEFORE UPDATE OF salary</code> limits the trigger to statements that name that column in SET. It still fires when the value is set to the same thing, so combine it with <code class=\"inline-code\">WHEN (OLD.salary IS DISTINCT FROM NEW.salary)</code> when that matters."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 2: BEFORE INSERT OR UPDATE trigger to validate and clean data",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A BEFORE trigger can also tidy up input and reject rows that break a business rule. One function can handle both INSERT and UPDATE by checking TG_OP."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE OR REPLACE FUNCTION check_employee()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    -- clean up the data before it is saved\n    NEW.email := lower(trim(NEW.email));\n    NEW.full_name := trim(NEW.full_name);\n\n    -- reject bad data with a clear message\n    IF NEW.salary <= 0 THEN\n        RAISE EXCEPTION 'salary must be positive for %, got %',\n            NEW.full_name, NEW.salary;\n    END IF;\n\n    -- block salary cuts of more than 20 percent\n    IF TG_OP = 'UPDATE' AND NEW.salary < OLD.salary * 0.8 THEN\n        RAISE EXCEPTION 'salary cut for % is too large (% to %)',\n            NEW.full_name, OLD.salary, NEW.salary;\n    END IF;\n\n    RETURN NEW;\nEND;\n$$;\n\nCREATE TRIGGER employees_check\n    BEFORE INSERT OR UPDATE ON employees\n    FOR EACH ROW\n    EXECUTE FUNCTION check_employee();",
+    "caption": "Normalize email and name, reject bad salaries"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">OLD</code> is only read inside the <code class=\"inline-code\">TG_OP = 'UPDATE'</code> branch. On INSERT there is no old row, so <code class=\"inline-code\">OLD</code> is NULL there. Now test a messy insert, a zero salary and a large pay cut:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO employees (full_name, email, salary)\nVALUES ('  Rahul Verma ', '  Rahul.Verma@Example.COM ', 61000)\nRETURNING emp_id, full_name, email;\n\nINSERT INTO employees (full_name, email, salary)\nVALUES ('Test User', 'test@example.com', 0);\n\nUPDATE employees SET salary = 40000 WHERE emp_id = 2;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " emp_id |  full_name  |          email\n--------+-------------+-------------------------\n      4 | Rahul Verma | rahul.verma@example.com\n(1 row)\n\nINSERT 0 1\nERROR:  salary must be positive for Test User, got 0.00\nCONTEXT:  PL/pgSQL function check_employee() line 9 at RAISE\nERROR:  salary cut for Vikram Singh is too large (72000.00 to 40000.00)\nCONTEXT:  PL/pgSQL function check_employee() line 15 at RAISE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first row was saved with the spaces trimmed and the email in lower case, and <code class=\"inline-code\">RETURNING</code> shows the cleaned values. The other two statements failed with our own messages, and nothing was written."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Note that <code class=\"inline-code\">employees_check</code> and <code class=\"inline-code\">employees_set_updated_at</code> are both BEFORE UPDATE row triggers. When several triggers of the same kind fire for the same event, PostgreSQL runs them in <b>alphabetical order by trigger name</b>, and each BEFORE trigger receives the row returned by the one before it. Name your triggers with that in mind."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "For simple rules such as salary &gt; 0, a <code class=\"inline-code\">CHECK</code> constraint is faster and clearer than a trigger. Use a trigger when the rule compares OLD and NEW, changes the data, or needs logic a constraint cannot express."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 3: AFTER trigger for an audit log (INSERT, UPDATE, DELETE)",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An audit trail is the most common use of AFTER triggers. The change has already happened, so the trigger just records it. <code class=\"inline-code\">to_jsonb(NEW)</code> turns the whole row into JSON, so the same function keeps working when you add columns later."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE OR REPLACE FUNCTION log_employee_change()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    IF TG_OP = 'INSERT' THEN\n        INSERT INTO emp_audit (operation, emp_id, new_row)\n        VALUES (TG_OP, NEW.emp_id, to_jsonb(NEW));\n    ELSIF TG_OP = 'UPDATE' THEN\n        INSERT INTO emp_audit (operation, emp_id, old_row, new_row)\n        VALUES (TG_OP, NEW.emp_id, to_jsonb(OLD), to_jsonb(NEW));\n    ELSIF TG_OP = 'DELETE' THEN\n        INSERT INTO emp_audit (operation, emp_id, old_row)\n        VALUES (TG_OP, OLD.emp_id, to_jsonb(OLD));\n    END IF;\n    RETURN NULL;  -- the result is ignored for AFTER triggers\nEND;\n$$;\n\nCREATE TRIGGER employees_audit\n    AFTER INSERT OR UPDATE OR DELETE ON employees\n    FOR EACH ROW\n    EXECUTE FUNCTION log_employee_change();",
+    "caption": "Write every change to emp_audit"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "UPDATE employees SET salary = 75000 WHERE emp_id = 2;\nDELETE FROM employees WHERE emp_id = 3;\n\nSELECT audit_id, operation, emp_id,\n       old_row ->> 'salary' AS old_salary,\n       new_row ->> 'salary' AS new_salary,\n       changed_by\n  FROM emp_audit\n ORDER BY audit_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " audit_id | operation | emp_id | old_salary | new_salary | changed_by\n----------+-----------+--------+------------+------------+------------\n        1 | UPDATE    |      2 | 72000.00   | 75000.00   | postgres\n        2 | DELETE    |      3 | 58000.00   |            | postgres\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each change produced one audit row with the before and after values. Because the trigger runs in the same transaction as the change, a ROLLBACK removes the audit row too, so the log never records a change that did not happen. If you want to read the JSON columns in more ways, see <a href=\"/posts/postgresql/postgresql-jsonb-query/\">PostgreSQL JSONB query operators</a>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "We used AFTER here, not BEFORE, on purpose. A later BEFORE trigger could still change or skip the row, so only an AFTER trigger sees the final version that was really stored."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 4: statement-level trigger with transition tables",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A row trigger on a 100,000-row UPDATE runs 100,000 times. A statement-level AFTER trigger runs once, and with <code class=\"inline-code\">REFERENCING</code> it can read every changed row as two read-only tables, called <b>transition tables</b>: the old versions and the new versions."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE OR REPLACE FUNCTION report_salary_change()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nDECLARE\n    v_rows   bigint;\n    v_change numeric;\nBEGIN\n    SELECT count(*), sum(n.salary - o.salary)\n      INTO v_rows, v_change\n      FROM old_rows o\n      JOIN new_rows n USING (emp_id);\n\n    RAISE NOTICE '% rows updated, payroll changed by %', v_rows, v_change;\n    RETURN NULL;\nEND;\n$$;\n\nCREATE TRIGGER employees_payroll_report\n    AFTER UPDATE ON employees\n    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows\n    FOR EACH STATEMENT\n    EXECUTE FUNCTION report_salary_change();",
+    "caption": "One call per UPDATE statement, seeing all rows"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "UPDATE employees SET salary = salary * 1.05;\nUPDATE employees SET salary = salary WHERE emp_id = 999;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  3 rows updated, payroll changed by 10300.00\nUPDATE 3\nNOTICE:  0 rows updated, payroll changed by <NULL>\nUPDATE 0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first UPDATE raised one notice for all three rows. The second matched no rows, but the statement-level trigger still fired, exactly as the documentation describes: a statement that affects zero rows still runs its statement-level triggers. Code that assumes at least one row must handle this case."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Transition tables have a few rules worth knowing:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "They are allowed only on AFTER triggers on plain tables.",
+      "items": []
+     },
+     {
+      "content": "A trigger with transition tables cannot list several events joined by OR, so you need one trigger each for INSERT, UPDATE and DELETE.",
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">UPDATE OF column</code> cannot be combined with <code class=\"inline-code\">REFERENCING</code>.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Passing arguments to a trigger function",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A trigger function cannot declare parameters. Instead, you put literal strings in <code class=\"inline-code\">CREATE TRIGGER</code> and read them inside through <code class=\"inline-code\">TG_ARGV</code>. This lets one function behave differently per table. The function below prints the trigger variables so you can see them:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE OR REPLACE FUNCTION show_trigger_info()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    RAISE NOTICE 'trigger=% table=%.% when=% level=% op=% args=% first=%',\n        TG_NAME, TG_TABLE_SCHEMA, TG_TABLE_NAME,\n        TG_WHEN, TG_LEVEL, TG_OP, TG_NARGS, TG_ARGV[0];\n    RETURN NEW;\nEND;\n$$;\n\nCREATE TRIGGER employees_info\n    BEFORE INSERT ON employees\n    FOR EACH ROW\n    EXECUTE FUNCTION show_trigger_info('hr_module', 'v2');\n\nINSERT INTO employees (full_name, email, salary)\nVALUES ('Priya Menon', 'priya.menon@example.com', 59000);\n\nDROP TRIGGER employees_info ON employees;",
+    "caption": "Read trigger arguments with TG_ARGV"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  trigger=employees_info table=public.employees when=BEFORE level=ROW op=INSERT args=2 first=hr_module\nINSERT 0 1\nDROP TRIGGER",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">TG_ARGV</code> starts at index 0, and an index past the end simply returns NULL instead of raising an error."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How to list, disable and drop triggers",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "List the triggers on a table",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In psql, <code class=\"inline-code\">\\d employees</code> prints a Triggers section with each full definition. To query it, use the <code class=\"inline-code\">pg_trigger</code> catalog and skip internal triggers (the ones PostgreSQL creates for foreign keys):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT tgname, tgenabled\n  FROM pg_trigger\n WHERE tgrelid = 'employees'::regclass\n   AND NOT tgisinternal\n ORDER BY tgname;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "          tgname          | tgenabled\n--------------------------+-----------\n employees_audit          | O\n employees_check          | O\n employees_payroll_report | O\n employees_set_updated_at | O\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In <code class=\"inline-code\">tgenabled</code>, O means enabled (fires in the normal origin and local replication modes) and D means disabled. The standard view <code class=\"inline-code\">information_schema.triggers</code> shows one row per event, which is handy for a quick overview:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT trigger_name, action_timing, event_manipulation, action_orientation\n  FROM information_schema.triggers\n WHERE event_object_table = 'employees'\n ORDER BY trigger_name, event_manipulation;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       trigger_name       | action_timing | event_manipulation | action_orientation\n--------------------------+---------------+--------------------+--------------------\n employees_audit          | AFTER         | DELETE             | ROW\n employees_audit          | AFTER         | INSERT             | ROW\n employees_audit          | AFTER         | UPDATE             | ROW\n employees_check          | BEFORE        | INSERT             | ROW\n employees_check          | BEFORE        | UPDATE             | ROW\n employees_payroll_report | AFTER         | UPDATE             | STATEMENT\n employees_set_updated_at | BEFORE        | UPDATE             | ROW\n(7 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Disable and enable a trigger",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE employees DISABLE TRIGGER employees_audit;\n-- bulk load or data fix here\nALTER TABLE employees ENABLE TRIGGER employees_audit;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A disabled trigger stays defined but does not fire, and <code class=\"inline-code\">tgenabled</code> shows D until you enable it again. <code class=\"inline-code\">ALTER TABLE ... DISABLE TRIGGER</code> takes a SHARE ROW EXCLUSIVE lock on the table, which blocks other writers while it runs, so avoid it during busy hours. <code class=\"inline-code\">DISABLE TRIGGER USER</code> disables all your own triggers but leaves foreign key triggers alone. <code class=\"inline-code\">DISABLE TRIGGER ALL</code> also covers those internal triggers, needs superuser rights in that case, and stops foreign keys from being checked, so use it with great care."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Disabling a trigger affects every session, not just yours. Any change made while the audit trigger is off is never logged. Do it inside a maintenance window and enable it again in the same script."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Drop a trigger",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP TRIGGER IF EXISTS employees_payroll_report ON employees;\nDROP FUNCTION IF EXISTS report_salary_change();",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Dropping the trigger does not drop its function, so drop the function separately when nothing else uses it. You must own the table to drop a trigger on it, and to create one you need the TRIGGER privilege on the table plus EXECUTE on the function."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: function ... must return type trigger",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE FUNCTION bad_return() RETURNS void LANGUAGE plpgsql AS $$ BEGIN NULL; END; $$;\nCREATE TRIGGER t_bad BEFORE UPDATE ON employees\n    FOR EACH ROW EXECUTE FUNCTION bad_return();",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  function bad_return must return type trigger",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: declare the function <code class=\"inline-code\">RETURNS trigger</code> with no parameters. Use TG_ARGV for any values you want to pass in."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: control reached end of trigger procedure without RETURN",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE FUNCTION no_return() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n    NEW.full_name := upper(NEW.full_name);\nEND;\n$$;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  control reached end of trigger procedure without RETURN\nCONTEXT:  PL/pgSQL function no_return()",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This error appears at run time, the first time the trigger fires. Fix: end every path with <code class=\"inline-code\">RETURN NEW</code> (BEFORE INSERT or UPDATE), <code class=\"inline-code\">RETURN OLD</code> (BEFORE DELETE) or <code class=\"inline-code\">RETURN NULL</code> (AFTER and statement triggers)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Rows silently not saved: RETURN NULL in a BEFORE trigger",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE FUNCTION skip_row() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n    IF NEW.salary > 100000 THEN\n        RETURN NULL;\n    END IF;\n    RETURN NEW;\nEND;\n$$;\nCREATE TRIGGER t_skip BEFORE UPDATE ON employees\n    FOR EACH ROW EXECUTE FUNCTION skip_row();\n\nUPDATE employees SET salary = 150000 WHERE emp_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "UPDATE 0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No error, but nothing changed. Returning NULL from a BEFORE row trigger skips the row without telling the caller, which is very hard to debug from the application side. If you mean to reject the change, use <code class=\"inline-code\">RAISE EXCEPTION</code> instead so the client gets a clear error."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: INSERT trigger's WHEN condition cannot reference OLD values",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TRIGGER t_when AFTER INSERT OR UPDATE ON employees\n    FOR EACH ROW\n    WHEN (OLD.salary IS DISTINCT FROM NEW.salary)\n    EXECUTE FUNCTION log_employee_change();",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  INSERT trigger's WHEN condition cannot reference OLD values\nLINE 1: ... INSERT OR UPDATE ON employees FOR EACH ROW WHEN (OLD.salary...\n                                                             ^",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: create a separate UPDATE-only trigger for the WHEN condition, or move the check inside the function using TG_OP."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: stack depth limit exceeded (a trigger that fires itself)",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A row trigger that runs an UPDATE on its own table fires itself again, forever, until PostgreSQL runs out of stack:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE FUNCTION bump_again() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n    UPDATE employees SET updated_at = now() WHERE emp_id = NEW.emp_id;\n    RETURN NULL;\nEND;\n$$;\nCREATE TRIGGER t_loop AFTER UPDATE ON employees\n    FOR EACH ROW EXECUTE FUNCTION bump_again();\n\nUPDATE employees SET salary = salary + 1 WHERE emp_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  stack depth limit exceeded\nHINT:  Increase the configuration parameter \"max_stack_depth\" (currently 2048kB), after ensuring the platform's stack depth limit is adequate.\nCONTEXT:  SQL statement \"UPDATE employees SET updated_at = now() WHERE emp_id = NEW.emp_id\"\nPL/pgSQL function bump_again() line 3 at SQL statement\n...",
+    "caption": "Output (shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Do not raise max_stack_depth: the loop has no end. The documentation is clear that avoiding infinite recursion is the trigger author's job. Fix: to change the row being written, use a BEFORE trigger and assign to <code class=\"inline-code\">NEW</code>, as Example 1 does. No second UPDATE is needed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Changing NEW in an AFTER trigger",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Assigning <code class=\"inline-code\">NEW.column := ...</code> in an AFTER trigger does nothing, because the row is already stored and the return value is ignored. Any change to the row being written belongs in a BEFORE trigger."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Performance tips and best practices",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Keep row triggers short. They run once per row inside the user's transaction, so a slow trigger makes every INSERT, UPDATE and DELETE slow and holds row locks longer.",
+      "items": []
+     },
+     {
+      "content": "Add a <code class=\"inline-code\">WHEN</code> condition to AFTER row triggers that only matter for some rows. When it is false, PostgreSQL does not even queue the trigger event, which can speed up statements that change many rows. On a BEFORE trigger, WHEN is about the same as an IF at the top of the function.",
+      "items": []
+     },
+     {
+      "content": "For bulk changes, prefer a statement-level AFTER trigger with transition tables over a row trigger. The documentation notes it can be much faster when a statement changes many rows.",
+      "items": []
+     },
+     {
+      "content": "Never call slow outside systems (email, HTTP) from a trigger. Write a row to a queue table instead and process it later.",
+      "items": []
+     },
+     {
+      "content": "Remember that COPY and bulk loads fire row triggers too, which slows big imports.",
+      "items": []
+     },
+     {
+      "content": "Use constraints (NOT NULL, CHECK, FOREIGN KEY, UNIQUE) for rules they can express, and triggers only for the rest.",
+      "items": []
+     },
+     {
+      "content": "Give triggers names that sort in the order you want them to run, since same-kind triggers fire alphabetically.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On a partitioned table, a row-level trigger created on the parent is cloned automatically to every existing and future partition. For more on how PL/pgSQL functions differ from procedures, see <a href=\"/posts/postgresql/postgresql-function-vs-procedure/\">PostgreSQL function vs procedure</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Can a PostgreSQL trigger call a procedure instead of a function?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. <code class=\"inline-code\">EXECUTE PROCEDURE</code> is accepted in CREATE TRIGGER, but only for historical reasons. The keywords FUNCTION and PROCEDURE are equivalent there, and the target must still be a function returning <code class=\"inline-code\">trigger</code>. PostgreSQL 11 and later accept <code class=\"inline-code\">EXECUTE FUNCTION</code>, which is the form to use. A trigger function can, however, call a procedure with CALL inside its body."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Can a trigger function take parameters?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Not as declared parameters. The function must have an empty argument list. Pass literal strings in CREATE TRIGGER, for example <code class=\"inline-code\">EXECUTE FUNCTION show_trigger_info('hr_module')</code>, and read them through <code class=\"inline-code\">TG_ARGV[0]</code> and <code class=\"inline-code\">TG_NARGS</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between BEFORE and AFTER triggers in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A BEFORE row trigger runs before the row is written. It can change <code class=\"inline-code\">NEW</code> or return NULL to skip the row, so it suits defaults, cleanup and validation. An AFTER trigger runs once the change is done, its return value is ignored, and it sees the final row, so it suits audit logs and updating other tables."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does a trigger fire on TRUNCATE?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only if you create one for it. TRUNCATE does not fire DELETE triggers. You can define <code class=\"inline-code\">AFTER TRUNCATE ... FOR EACH STATEMENT</code>; TRUNCATE triggers are always statement-level, so there is no OLD row to log."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Do triggers fire on INSERT ... ON CONFLICT DO UPDATE?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Yes. A row can fire the BEFORE INSERT trigger and then the BEFORE UPDATE trigger, and statement-level UPDATE triggers fire even if no row was updated. Keep this in mind when you combine triggers with <a href=\"/posts/postgresql/postgresql-upsert-on-conflict/\">upsert with ON CONFLICT</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "A trigger is two objects: a function declared <code class=\"inline-code\">RETURNS trigger</code> with no arguments, and a <code class=\"inline-code\">CREATE TRIGGER</code> that binds it to a table.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "BEFORE row triggers change <code class=\"inline-code\">NEW</code> and must return it; returning NULL silently skips the row.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "AFTER triggers suit audit logs; their return value is ignored, so <code class=\"inline-code\">RETURN NULL</code> is fine.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use <code class=\"inline-code\">TG_OP</code>, <code class=\"inline-code\">OLD</code> and <code class=\"inline-code\">NEW</code> to handle INSERT, UPDATE and DELETE in one function.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Add <code class=\"inline-code\">WHEN (OLD.* IS DISTINCT FROM NEW.*)</code> to skip no-op updates.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use statement-level triggers with transition tables for bulk changes.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "List triggers with <code class=\"inline-code\">\\d table</code> or <code class=\"inline-code\">pg_trigger</code>, and never let a trigger UPDATE its own table.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your UPDATE ran, said UPDATE 0, and threw no error. A BEFORE trigger that returns NULL can do exactly that.\n\nPostgreSQL triggers are simple once you see the two parts: a function declared RETURNS trigger, and a CREATE TRIGGER that ties it to a table.\n\nTested on a small employees table:\n\n→ BEFORE row triggers change the row. Set NEW.updated_at := now() and RETURN NEW.\n→ Returning NULL from a BEFORE trigger silently skips the row. To reject data, use RAISE EXCEPTION.\n→ AFTER triggers suit audit logs. Check TG_OP and save to_jsonb(OLD) and to_jsonb(NEW).\n→ WHEN (OLD.* IS DISTINCT FROM NEW.*) stops no-op updates from firing the trigger.\n→ A trigger that updates its own table calls itself until \"stack depth limit exceeded\". Assign to NEW in a BEFORE trigger instead.\n\nBonus: triggers of the same kind fire in alphabetical order by name, not creation order.\n\nWhich do you use for audit logs in production: triggers, or application code?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #PLpgSQL #Database",
+  "slides": [
+   {
+    "title": "PostgreSQL Trigger Functions by Example",
+    "body": "updated_at, validation, audit logs and the errors that trip people up"
+   },
+   {
+    "title": "A trigger is two objects",
+    "points": [
+     "A function declared RETURNS trigger, no arguments",
+     "CREATE TRIGGER binds it to a table, event and timing",
+     "One function can serve many tables"
+    ]
+   },
+   {
+    "title": "BEFORE: change the row",
+    "code": "CREATE FUNCTION set_updated_at()\nRETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  NEW.updated_at := now();\n  RETURN NEW;\nEND;\n$$;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Skip no-op updates with WHEN",
+    "code": "CREATE TRIGGER emp_set_updated_at\n  BEFORE UPDATE ON employees\n  FOR EACH ROW\n  WHEN (OLD.* IS DISTINCT FROM NEW.*)\n  EXECUTE FUNCTION set_updated_at();",
+    "lang": "postgresql"
+   },
+   {
+    "title": "AFTER: write an audit log",
+    "points": [
+     "Check TG_OP for INSERT, UPDATE or DELETE",
+     "Store to_jsonb(OLD) and to_jsonb(NEW)",
+     "Return value is ignored, so RETURN NULL is fine",
+     "Rolls back together with the change"
+    ]
+   },
+   {
+    "title": "Mistakes to avoid",
+    "points": [
+     "No RETURN: control reached end of trigger procedure",
+     "RETURN NULL in BEFORE silently skips the row",
+     "UPDATE on its own table: stack depth limit exceeded",
+     "Changing NEW in an AFTER trigger has no effect"
+    ]
+   }
+  ]
+ }
+}
