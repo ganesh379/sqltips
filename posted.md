@@ -67,3 +67,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-04 | 13:00 | Instagram | Series Ep 031 | Transaction Isolation Levels | reels/2026-12-04-1300 | 6b10fe636393f7b525e2323a
 - 2026-12-05 | 13:00 | Instagram | Series Ep 032 | Locks: Table Locks and Row Locks | reels/2026-12-05-1300 | 6b125223a18c5738a01a6378
 - 2026-12-06 | 13:00 | Instagram | Series Ep 033 | Deadlocks: Detect, Diagnose and Prevent | reels/2026-12-06-1300 | 6b13a2d6553e4aa09cefadbd
+- 2026-12-07 | 13:00 | Instagram | Series Ep 034 | Long-Running Transactions and Their Impact | reels/2026-12-07-1300 | 6b14f92d1c202fc1dc5a282d

@@ -146,7 +146,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Show cycle in wait graph, log clues, pg_stat_activity and prevention patterns; PostgreSQL aborts one transaction.
   - Format: Animated wait graph · Level: Intermediate
   - Hook: Two transactions waiting forever? Meet the deadlock.
-- [ ] Ep 034 | 2026-12-07 | Long-Running Transactions and Their Impact
+- [x] Ep 034 | 2026-12-07 | Long-Running Transactions and Their Impact (posted 2026-12-07 13:00, Buffer 6b14f92d1c202fc1dc5a282d)
   - Objective: Explain old snapshots, vacuum cleanup delay, xmin horizons and monitoring.
   - Format: Timeline + SQL · Level: Intermediate
   - Hook: The hidden cost of a transaction left open all day.
