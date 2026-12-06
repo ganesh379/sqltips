@@ -1,0 +1,1162 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL Duplicate Key Value Violates Unique Constraint: Fix",
+ "slug": "postgresql-duplicate-key-value-violates-unique-constraint",
+ "category": "postgresql",
+ "description": "Fix PostgreSQL duplicate key value violates unique constraint (23505): read the DETAIL line, reset out-of-sync sequences and handle real duplicates.",
+ "focusKeyword": "postgresql duplicate key value violates unique constraint",
+ "tags": [
+  "postgresql",
+  "errors",
+  "sequences",
+  "constraints",
+  "identity-columns"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-upsert-on-conflict/",
+  "/posts/postgresql/postgresql-delete-duplicate-rows-but-keep-one/",
+  "/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Sequence Manipulation Functions (nextval, setval)",
+   "url": "https://www.postgresql.org/docs/18/functions-sequence.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: System Information Functions (pg_get_serial_sequence)",
+   "url": "https://www.postgresql.org/docs/18/functions-info.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Numeric Types, Serial Types",
+   "url": "https://www.postgresql.org/docs/18/datatype-numeric.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Identity Columns",
+   "url": "https://www.postgresql.org/docs/18/ddl-identity-columns.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER TABLE (identity RESTART)",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: INSERT (ON CONFLICT, OVERRIDING SYSTEM VALUE)",
+   "url": "https://www.postgresql.org/docs/18/sql-insert.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Constraints (unique, NULLS NOT DISTINCT)",
+   "url": "https://www.postgresql.org/docs/18/ddl-constraints.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Error Codes appendix (23505 unique_violation)",
+   "url": "https://www.postgresql.org/docs/18/errcodes-appendix.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Logical Replication Restrictions (sequences not replicated)",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-restrictions.html"
+  }
+ ],
+ "reviewNotes": "Regular (Sunday) article, not a series part. TEST ENVIRONMENT: PostgreSQL 18 could NOT be installed this run: the PGDG repository was reachable, but postgresql-18 depends on liburing2 from the Ubuntu archive, which the sandbox network blocks (403). Following the fallback rule, every statement was run exactly as written, in article order, on the distribution PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS; all outputs are real 16.15 output. Error texts, setval/identity behaviour and pg_get_serial_sequence are unchanged in 18, so outputs should match; the only line that may differ on 18 is the LOCATION line (nbtinsert.c:666) in the VERBOSITY verbose output, which the article tells readers to ignore. The race-condition test used two real psql sessions (session B waited ~2 s, then failed; with ROLLBACK in A, B succeeded). The log excerpt came from the 16 log file and is shown under the 18 path; please spot-check it on an 18 server. Docs followed: PostgreSQL 18 pages under /docs/18/ (note /docs/current/ now serves PostgreSQL 19). 'NULLS NOT DISTINCT is PostgreSQL 15+' is from the 15 release notes, not re-checked this run.",
+ "generatedAt": "2026-12-06T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The PostgreSQL error <code class=\"inline-code\">duplicate key value violates unique constraint</code> (SQLSTATE <code class=\"inline-code\">23505</code>) means an INSERT or UPDATE tried to store a value that already exists in a column protected by a PRIMARY KEY, a UNIQUE constraint or a unique index. PostgreSQL refuses the row and rolls back the statement, so nothing is written."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "There are only a handful of reasons this happens. Either the data really is a duplicate, or an auto-increment sequence has fallen behind the rows already in the table, or two sessions inserted the same value at the same moment. The DETAIL line of the error tells you which one you are dealing with, and each has a different fix."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This tutorial walks through every cause on a small shop database, with the real error text, the query that confirms the cause and the exact fix. The examples are written for PostgreSQL 18 on Ubuntu; the error and the fixes work the same way on all supported versions."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What the error means",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A unique constraint promises that no two rows have the same value in the constrained column or columns. PostgreSQL enforces that promise with a unique B-tree index, which is created automatically when you declare a PRIMARY KEY or UNIQUE constraint. Every insert checks that index first. If the value is already there, you get error 23505, which the documentation calls <code class=\"inline-code\">unique_violation</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A full error message has three useful parts:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Part",
+      "Example",
+      "What it tells you"
+     ],
+     [
+      "Constraint name",
+      "customers_email_key",
+      "Which constraint or unique index rejected the row"
+     ],
+     [
+      "DETAIL key",
+      "Key (email)=(ravi@example.com)",
+      "The column(s) and the exact value that collided"
+     ],
+     [
+      "SQLSTATE",
+      "23505",
+      "The error code your application can catch (unique_violation)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Read the DETAIL line before anything else. If the key is an ID column such as <code class=\"inline-code\">order_id</code> and the value is a small number like 1, the problem is almost always a sequence. If the key is a business value such as an email or SKU, the data itself is the duplicate."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Connect to a scratch database as the postgres user (<code class=\"inline-code\">sudo -u postgres createdb shop</code>, then <code class=\"inline-code\">sudo -u postgres psql -d shop</code>) and create two tables. <code class=\"inline-code\">customers</code> uses an identity column and a unique email. <code class=\"inline-code\">orders</code> uses the older <code class=\"inline-code\">serial</code> type."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE customers (\n    customer_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,\n    email       text NOT NULL UNIQUE,\n    full_name   text NOT NULL\n);\n\nINSERT INTO customers (email, full_name) VALUES\n    ('asha@example.com',  'Asha Rao'),\n    ('ravi@example.com',  'Ravi Kumar'),\n    ('meena@example.com', 'Meena Iyer');\n\nCREATE TABLE orders (\n    order_id    serial PRIMARY KEY,\n    customer_id bigint NOT NULL,\n    amount      numeric(10,2) NOT NULL\n);",
+    "caption": "Create the sample tables"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Cause 1: the value really is a duplicate",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The simplest case. The application inserts a customer whose email is already registered."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO customers (email, full_name)\nVALUES ('ravi@example.com', 'Ravi K');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  duplicate key value violates unique constraint \"customers_email_key\"\nDETAIL:  Key (email)=(ravi@example.com) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The constraint is <code class=\"inline-code\">customers_email_key</code> and the key is the email. PostgreSQL names a UNIQUE constraint as table_column_key and a primary key as table_pkey, so the name alone usually tells you the table and column."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: get the full error details",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In psql, <code class=\"inline-code\">\\set VERBOSITY verbose</code> prints the SQLSTATE and the schema, table and constraint names as separate fields. Applications receive the same fields through their driver, so they never need to parse the message text."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\set VERBOSITY verbose\nINSERT INTO customers (email, full_name)\nVALUES ('ravi@example.com', 'Ravi K');\n\\set VERBOSITY default",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  23505: duplicate key value violates unique constraint \"customers_email_key\"\nDETAIL:  Key (email)=(ravi@example.com) already exists.\nSCHEMA NAME:  public\nTABLE NAME:  customers\nCONSTRAINT NAME:  customers_email_key\nLOCATION:  _bt_check_unique, nbtinsert.c:666",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The LOCATION line points to the PostgreSQL source file that raised the error. It is for developers and its line number changes between releases, so ignore it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: see the constraint and the existing row",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT conname, contype, pg_get_constraintdef(oid) AS definition\n  FROM pg_constraint\n WHERE conrelid = 'customers'::regclass;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       conname       | contype |        definition\n---------------------+---------+---------------------------\n customers_pkey      | p       | PRIMARY KEY (customer_id)\n customers_email_key | u       | UNIQUE (email)\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT customer_id, email, full_name\n  FROM customers\n WHERE email = 'ravi@example.com';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " customer_id |      email       | full_name\n-------------+------------------+------------\n           2 | ravi@example.com | Ravi Kumar\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">contype</code> p is a primary key and u is a unique constraint. The second query shows the row that already owns the value."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: decide what should happen",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The fix here is a business decision, not a database one. Pick one of these:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Reject it</b>: the error is correct. Catch SQLSTATE 23505 in the application and show a message such as \"this email is already registered\".",
+      "items": []
+     },
+     {
+      "content": "<b>Skip it silently</b>: add <code class=\"inline-code\">ON CONFLICT (email) DO NOTHING</code>. The statement reports <code class=\"inline-code\">INSERT 0 0</code> instead of failing.",
+      "items": []
+     },
+     {
+      "content": "<b>Update the existing row</b>: use <code class=\"inline-code\">ON CONFLICT (email) DO UPDATE SET ...</code>. This is an upsert, covered step by step in <a href=\"/posts/postgresql/postgresql-upsert-on-conflict/\">PostgreSQL Upsert with ON CONFLICT</a>.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO customers (email, full_name)\nVALUES ('ravi@example.com', 'Ravi K')\nON CONFLICT (email) DO NOTHING;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Inside PL/pgSQL you can catch the error by its condition name. The function or block keeps running instead of aborting:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DO $$\nBEGIN\n    INSERT INTO customers (email, full_name)\n    VALUES ('meena@example.com', 'Meena I');\nEXCEPTION\n    WHEN unique_violation THEN\n        RAISE NOTICE 'Customer already exists: %', SQLERRM;\nEND\n$$;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  Customer already exists: duplicate key value violates unique constraint \"customers_email_key\"\nDO",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Do not \"fix\" a real duplicate by dropping the constraint. The constraint is doing its job. If the table already contains duplicates that should never have got in, clean them first (see <a href=\"/posts/postgresql/postgresql-delete-duplicate-rows-but-keep-one/\">Delete Duplicate Rows but Keep One</a>) and keep the constraint."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Cause 2: the sequence is behind the data (serial columns)",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the cause behind most searches for this error, and it is confusing because the value in DETAIL is a small ID you never typed. It happens when rows are inserted with <b>explicit</b> ID values. A <code class=\"inline-code\">serial</code> column is just an integer column whose default is <code class=\"inline-code\">nextval()</code> on a sequence. If you supply the ID yourself, the default is never called, so the sequence does not move."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Typical situations: loading rows from CSV or another database with their original IDs, copying rows between environments, a script that inserts fixed IDs, or switching over to a logical replication subscriber (sequence data is not replicated, so the subscriber's sequences still show their start values)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: reproduce it",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (order_id, customer_id, amount) VALUES\n    (1, 1, 2500.00),\n    (2, 2,  899.50),\n    (3, 1, 1200.00);\n\nINSERT INTO orders (customer_id, amount) VALUES (3, 450.00);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 3\nERROR:  duplicate key value violates unique constraint \"orders_pkey\"\nDETAIL:  Key (order_id)=(1) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first insert supplied IDs 1 to 3, so the sequence stayed at its start. The second insert asked the sequence for the next value, got 1, and collided with the existing row."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: find the sequence and compare it with the table",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_get_serial_sequence(table, column)</code> returns the sequence that feeds a serial or identity column, already formatted for the sequence functions. Use it instead of guessing the name."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_get_serial_sequence('orders', 'order_id');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   pg_get_serial_sequence\n----------------------------\n public.orders_order_id_seq\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT last_value, is_called FROM orders_order_id_seq;\n\nSELECT max(order_id) FROM orders;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " last_value | is_called\n------------+-----------\n          1 | t\n(1 row)\n\n max\n-----\n   3\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The sequence has handed out 1 (<code class=\"inline-code\">is_called</code> is true), but the table already holds IDs up to 3. Any time <code class=\"inline-code\">max(id)</code> is greater than the sequence's <code class=\"inline-code\">last_value</code>, inserts will keep failing."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "The failed insert still used up the value 1. A sequence value is never given back, even when the transaction fails or rolls back. That is why simply retrying the insert sometimes \"works\": each failure moves the sequence one step until it passes the highest ID. Retrying is not a fix; on a table with a million rows it would fail a million times."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: move the sequence past the highest ID",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT setval(pg_get_serial_sequence('orders', 'order_id'),\n              COALESCE((SELECT max(order_id) FROM orders), 0) + 1,\n              false);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " setval\n--------\n      4\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "What each argument does:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Argument",
+      "What it does"
+     ],
+     [
+      "pg_get_serial_sequence('orders', 'order_id')",
+      "The sequence to change"
+     ],
+     [
+      "COALESCE((SELECT max(order_id) FROM orders), 0) + 1",
+      "The value to set: one more than the highest ID, or 1 if the table is empty"
+     ],
+     [
+      "false",
+      "is_called = false: the next nextval returns exactly this value instead of the value after it"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With the two-argument form, <code class=\"inline-code\">setval(seq, n)</code>, is_called is true and the next nextval returns n + 1. Both forms are correct; the three-argument form above simply handles the empty table cleanly."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: verify",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, amount) VALUES (3, 450.00)\nRETURNING order_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id\n----------\n        4\n(1 row)\n\nINSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The new row got ID 4, right after the highest existing ID."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Watch out for the empty table. <code class=\"inline-code\">setval(seq, (SELECT max(id) FROM t))</code> on an empty table passes NULL, and setval with a NULL argument returns NULL and does nothing at all, with no error. That is why the fix above wraps max() in COALESCE. Also note that setval is not undone if your transaction rolls back."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Cause 2b: the same problem with identity columns",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Identity columns (<code class=\"inline-code\">GENERATED ... AS IDENTITY</code>) are the SQL-standard replacement for serial, but a <code class=\"inline-code\">GENERATED BY DEFAULT</code> identity column accepts explicit values, so it can fall behind in exactly the same way. The documentation says so directly: an identity column does not guarantee uniqueness by itself, which is why you still need the PRIMARY KEY."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE products (\n    product_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,\n    sku        text NOT NULL UNIQUE,\n    price      numeric(10,2) NOT NULL\n);\n\nINSERT INTO products (product_id, sku, price) VALUES\n    (1, 'KB-101', 1499.00),\n    (2, 'MS-202',  599.00),\n    (3, 'HD-303', 2999.00);\n\nINSERT INTO products (sku, price) VALUES ('CB-404', 299.00);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  duplicate key value violates unique constraint \"products_pkey\"\nDETAIL:  Key (product_id)=(1) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The setval fix from Cause 2 works here too, because pg_get_serial_sequence also returns the internal sequence of an identity column. For identity columns there is also a dedicated ALTER TABLE form. It takes a literal value, so check max() first:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT max(product_id) FROM products;\n\nALTER TABLE products ALTER COLUMN product_id RESTART WITH 4;\n\nINSERT INTO products (sku, price) VALUES ('CB-404', 299.00)\nRETURNING product_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " max\n-----\n   3\n(1 row)\n\nALTER TABLE\n product_id\n------------\n          4\n(1 row)\n\nINSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">RESTART WITH 4</code> makes the next generated value 4. Plain <code class=\"inline-code\">RESTART</code> without a value goes back to the sequence's start value, which would bring the error straight back, so always give a number."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prevent it: GENERATED ALWAYS",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If nothing should ever insert its own IDs, declare the column <code class=\"inline-code\">GENERATED ALWAYS AS IDENTITY</code>. PostgreSQL then rejects explicit values, so the sequence cannot fall behind by accident."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE payments (\n    payment_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    order_id   integer NOT NULL,\n    amount     numeric(10,2) NOT NULL\n);\n\nINSERT INTO payments (payment_id, order_id, amount) VALUES (1, 1, 2500.00);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot insert a non-DEFAULT value into column \"payment_id\"\nDETAIL:  Column \"payment_id\" is an identity column defined as GENERATED ALWAYS.\nHINT:  Use OVERRIDING SYSTEM VALUE to override.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A one-off data migration can still supply IDs with <code class=\"inline-code\">INSERT ... OVERRIDING SYSTEM VALUE</code>, but then it is a deliberate choice, and the migration script must reset the sequence afterwards."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Find and fix every out-of-sync sequence in a database",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After a bulk load or a failover to a logical replica you rarely have just one bad table. The block below checks every serial and identity column in the current database, compares max(column) with the sequence's last_value and reports the ones that are behind. Set v_fix to true to repair them."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To test it, push two tables out of sync first:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (order_id, customer_id, amount) VALUES (10, 2, 999.00);\nINSERT INTO products (product_id, sku, price) VALUES (20, 'PD-505', 799.00);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DO $$\nDECLARE\n    v_fix    boolean := false;   -- false = report only, true = fix\n    r        record;\n    v_max    bigint;\n    v_last   bigint;\nBEGIN\n    FOR r IN\n        SELECT format('%I.%I', n.nspname, c.relname) AS table_name,\n               a.attname AS column_name,\n               pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname),\n                                      a.attname) AS sequence_name\n          FROM pg_attribute a\n          JOIN pg_class c     ON c.oid = a.attrelid\n          JOIN pg_namespace n ON n.oid = c.relnamespace\n         WHERE c.relkind IN ('r', 'p')\n           AND NOT c.relispartition\n           AND a.attnum > 0\n           AND NOT a.attisdropped\n           AND n.nspname NOT IN ('pg_catalog', 'information_schema')\n           AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname),\n                                      a.attname) IS NOT NULL\n         ORDER BY 1\n    LOOP\n        EXECUTE format('SELECT max(%I) FROM %s', r.column_name, r.table_name)\n           INTO v_max;\n        EXECUTE format('SELECT last_value FROM %s', r.sequence_name)\n           INTO v_last;\n        IF v_max > v_last THEN\n            IF v_fix THEN\n                PERFORM setval(r.sequence_name::regclass, v_max);\n                RAISE NOTICE '% fixed: % moved from % to %',\n                             r.table_name, r.sequence_name, v_last, v_max;\n            ELSE\n                RAISE NOTICE '% OUT OF SYNC: max(%) = %, % last_value = %',\n                             r.table_name, r.column_name, v_max,\n                             r.sequence_name, v_last;\n            END IF;\n        END IF;\n    END LOOP;\nEND\n$$;",
+    "caption": "Report (or fix) sequences that are behind their table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  public.orders OUT OF SYNC: max(order_id) = 10, public.orders_order_id_seq last_value = 4\nNOTICE:  public.products OUT OF SYNC: max(product_id) = 20, public.products_product_id_seq last_value = 4\nDO",
+    "caption": "Output (v_fix = false)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Change the first line to <code class=\"inline-code\">v_fix boolean := true;</code> and run it again:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  public.orders fixed: public.orders_order_id_seq moved from 4 to 10\nNOTICE:  public.products fixed: public.products_product_id_seq moved from 4 to 20\nDO",
+    "caption": "Output (v_fix = true)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A third run prints no notices, and new rows get the next free IDs:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, amount) VALUES (1, 150.00) RETURNING order_id;\nINSERT INTO products (sku, price) VALUES ('MN-606', 8999.00) RETURNING product_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id\n----------\n       11\n(1 row)\n\n product_id\n------------\n         21\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "How it works: the loop skips partitions (<code class=\"inline-code\">relispartition</code>) so each partitioned table is checked once through its parent, uses <code class=\"inline-code\">%I</code> in format() so mixed-case names are quoted safely, and only ever moves a sequence forward. Run it in a quiet period, because a session inserting while setval runs could still take an old value, and run it in each database of the cluster, since it only sees the database you are connected to."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Cause 3: two sessions insert the same value at once",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Sometimes the application checks first (\"SELECT ... WHERE email = ?\" returns nothing) and then inserts, yet still gets the error. Another session inserted the same value between the check and the insert. This is a race condition, and the unique index is the only thing that catches it."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You can see it with two psql sessions. Session A inserts and keeps its transaction open:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- Session A\nBEGIN;\nINSERT INTO customers (email, full_name) VALUES ('neha@example.com', 'Neha Gupta');\nSELECT pg_sleep(3);\nCOMMIT;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Session B inserts the same email while A is still open:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- Session B\nINSERT INTO customers (email, full_name) VALUES ('neha@example.com', 'Neha G');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  duplicate key value violates unique constraint \"customers_email_key\"\nDETAIL:  Key (email)=(neha@example.com) already exists.",
+    "caption": "Output (session B, after waiting for A)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Session B did not fail immediately. It waited (about two seconds in this test) because it could not know yet whether A would commit. When A committed, B raised the error. In a repeat of the test where session A ran ROLLBACK instead, session B's insert succeeded as soon as A finished."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The fix is to stop doing check-then-insert in two statements. Use <code class=\"inline-code\">INSERT ... ON CONFLICT</code>, which handles the race inside the database, or catch SQLSTATE 23505 and treat it as \"already exists\". Do not add retries or locks around the SELECT; the unique index is already the correct guard."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Cause 4: expression and multi-column unique indexes",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The DETAIL line can show an expression or several columns instead of one plain column. A common example is a case-insensitive email rule built with a unique index on <code class=\"inline-code\">lower(email)</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE UNIQUE INDEX customers_email_lower_idx ON customers (lower(email));\n\nINSERT INTO customers (email, full_name)\nVALUES ('Ravi@Example.com', 'Ravi K');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  duplicate key value violates unique constraint \"customers_email_lower_idx\"\nDETAIL:  Key (lower(email))=(ravi@example.com) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The value you inserted was Ravi@Example.com, but the key shown is the lower-cased value, because that is what the index stores. When the name in the error is an index rather than a constraint, look it up with <code class=\"inline-code\">\\d customers</code> in psql or in the <code class=\"inline-code\">pg_indexes</code> view. For a multi-column constraint, DETAIL lists every column, for example <code class=\"inline-code\">Key (order_id, line_no)=(7, 2)</code>, and only the combination has to be unique."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Adding a unique constraint to a table that already has duplicates",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The error looks different here, because the index cannot even be built. Try it on a small employees table that already holds the same email twice:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE employees (emp_id int, email text);\nINSERT INTO employees VALUES (1, 'a@x.in'), (2, 'b@x.in'), (3, 'a@x.in');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE employees ADD CONSTRAINT employees_email_key UNIQUE (email);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  could not create unique index \"employees_email_key\"\nDETAIL:  Key (email)=(a@x.in) is duplicated.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Find all the duplicates, clean them, then add the constraint again:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT email, count(*)\n  FROM employees\n GROUP BY email\nHAVING count(*) > 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " email  | count\n--------+-------\n a@x.in |     2\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Expecting NULLs to count as duplicates",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "By default two NULL values are not considered equal, so a UNIQUE column can hold many NULLs without any error. If you want at most one NULL, declare the constraint with <code class=\"inline-code\">UNIQUE NULLS NOT DISTINCT</code> (PostgreSQL 15 and later). The error for a second NULL then reads <code class=\"inline-code\">Key (code)=(null) already exists.</code>"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Other mistakes",
+    "level": 3
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Setting the sequence to max(id) with <code class=\"inline-code\">setval(seq, max, false)</code>. With is_called false the next value is max itself, which collides again. Use max + 1 with false, or max with the two-argument form.",
+      "items": []
+     },
+     {
+      "content": "Hard-coding the sequence name. Renamed tables keep their old sequence names; pg_get_serial_sequence always finds the right one.",
+      "items": []
+     },
+     {
+      "content": "Restoring a table with plain INSERTs from another tool and forgetting the sequences. A pg_dump dump already contains a SELECT pg_catalog.setval(...) line for each sequence, so a full pg_dump and pg_restore keeps them in step.",
+      "items": []
+     },
+     {
+      "content": "Only reading the application log. PostgreSQL logs the error, the DETAIL and the failing statement in /var/log/postgresql/postgresql-18-main.log on Ubuntu, which shows the exact SQL that hit the constraint.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A server log entry looks like this (the default log_line_prefix on Ubuntu shows time, process ID, user and database):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-06 12:46:55.456 UTC [790] postgres@shop ERROR:  duplicate key value violates unique constraint \"customers_email_key\"\n2026-12-06 12:46:55.456 UTC [790] postgres@shop DETAIL:  Key (email)=(ravi@example.com) already exists.\n2026-12-06 12:46:55.456 UTC [790] postgres@shop STATEMENT:  INSERT INTO customers (email, full_name)",
+    "caption": "Output of sudo grep -A2 \"duplicate key\" /var/log/postgresql/postgresql-18-main.log"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Best practices",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Use bigint identity columns for new tables, and GENERATED ALWAYS where no one should supply IDs.",
+      "items": []
+     },
+     {
+      "content": "After any bulk load with explicit IDs, reset the sequences in the same script, using COALESCE(max(id), 0) + 1.",
+      "items": []
+     },
+     {
+      "content": "Handle expected duplicates in SQL with ON CONFLICT, or catch SQLSTATE 23505 (unique_violation) in the application, rather than check-then-insert.",
+      "items": []
+     },
+     {
+      "content": "Before promoting a logical replication subscriber, run the sequence check above and move every sequence past its table's data.",
+      "items": []
+     },
+     {
+      "content": "Never drop or disable a unique constraint to make an import pass. Fix the data instead.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I fix duplicate key value violates unique constraint pkey in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If the key in DETAIL is an ID that already exists, the sequence is behind. Run <code class=\"inline-code\">SELECT setval(pg_get_serial_sequence('t', 'id'), COALESCE((SELECT max(id) FROM t), 0) + 1, false);</code> with your table and column names, then insert again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I reset a sequence to the max ID in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use setval with pg_get_serial_sequence as shown in Cause 2. For an identity column you can also run <code class=\"inline-code\">ALTER TABLE t ALTER COLUMN id RESTART WITH n</code> where n is max(id) + 1."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is error code 23505 in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "23505 is the SQLSTATE for unique_violation, in class 23 (integrity constraint violation). Drivers expose it as the error code, for example in a Java PSQLException, so applications can catch it without parsing the message."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Why does the sequence not update when I insert an ID manually?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The sequence only moves when nextval() is called, which happens when the column's default is used. Supplying your own value skips the default, so the sequence does not know that ID is taken."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How can I ignore duplicate rows on insert in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Add <code class=\"inline-code\">ON CONFLICT DO NOTHING</code> (optionally with a conflict target such as <code class=\"inline-code\">ON CONFLICT (email)</code>). Conflicting rows are skipped and the rest are inserted."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Read the DETAIL line: an ID column means a sequence problem, a business column means real duplicate data.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use \\set VERBOSITY verbose or the driver's error fields to get SQLSTATE 23505 and the constraint name.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Fix a lagging sequence with setval(pg_get_serial_sequence(...), COALESCE(max(id), 0) + 1, false).",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "For identity columns, ALTER TABLE ... ALTER COLUMN ... RESTART WITH max + 1 also works; never plain RESTART.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use GENERATED ALWAYS AS IDENTITY to stop explicit IDs getting in by accident.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Replace check-then-insert with ON CONFLICT or catch unique_violation.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Clean existing duplicates before adding a unique constraint, and never drop the constraint to make an error go away.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your INSERT fails with \"duplicate key value violates unique constraint\", but the ID it complains about is 1. You never typed 1.\n\nThat is not bad data. Your sequence has fallen behind the table.\n\nWhat to check, in order:\n→ Read the DETAIL line. Key (order_id)=(1) points to a sequence problem. Key (email)=(...) means a real duplicate.\n→ Rows inserted with explicit IDs (CSV loads, copies between environments, migration scripts) never move the sequence.\n→ Fix it with: SELECT setval(pg_get_serial_sequence('orders', 'order_id'), COALESCE((SELECT max(order_id) FROM orders), 0) + 1, false);\n→ Without COALESCE, setval gets NULL on an empty table and silently does nothing.\n→ Use GENERATED ALWAYS AS IDENTITY so explicit IDs are rejected unless someone writes OVERRIDING SYSTEM VALUE on purpose.\n\nAnd if two sessions insert the same email at once, the second one waits, then fails with SQLSTATE 23505. Use INSERT ... ON CONFLICT instead of check-then-insert.\n\nWhich one bit you last: a lagging sequence or a real duplicate?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #DBA",
+  "slides": [
+   {
+    "title": "Fix duplicate key value violates unique",
+    "body": "Why PostgreSQL rejects your INSERT, and the right fix for each cause"
+   },
+   {
+    "title": "Read the DETAIL line first",
+    "points": [
+     "ID column with a small value: the sequence is behind",
+     "Email, SKU or name: the data really is a duplicate",
+     "SQLSTATE 23505 = unique_violation"
+    ]
+   },
+   {
+    "title": "How a sequence falls behind",
+    "body": "A serial or identity column only calls nextval() when you omit the ID. Insert rows with explicit IDs and the sequence never moves, so the next default insert collides.",
+    "code": "INSERT INTO orders (order_id, customer_id)\nVALUES (1, 1), (2, 2), (3, 1);\n\nINSERT INTO orders (customer_id)\nVALUES (3);\n-- Key (order_id)=(1) already exists",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Move the sequence past max(id)",
+    "code": "SELECT setval(\n  pg_get_serial_sequence('orders',\n                         'order_id'),\n  COALESCE((SELECT max(order_id)\n            FROM orders), 0) + 1,\n  false);",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Identity columns",
+    "points": [
+     "GENERATED BY DEFAULT accepts explicit IDs, so it can lag too",
+     "Fix: ALTER COLUMN ... RESTART WITH max + 1",
+     "Plain RESTART goes back to the start value",
+     "GENERATED ALWAYS rejects explicit IDs by default"
+    ]
+   },
+   {
+    "title": "Real duplicates and races",
+    "code": "INSERT INTO customers (email, full_name)\nVALUES ('ravi@example.com', 'Ravi K')\nON CONFLICT (email) DO NOTHING;",
+    "lang": "postgresql",
+    "body": "Replace check-then-insert with ON CONFLICT, or catch unique_violation. Never drop the constraint."
+   }
+  ]
+ }
+}
