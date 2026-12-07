@@ -150,7 +150,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain old snapshots, vacuum cleanup delay, xmin horizons and monitoring.
   - Format: Timeline + SQL · Level: Intermediate
   - Hook: The hidden cost of a transaction left open all day.
-- [ ] Ep 035 | 2026-12-08 | Savepoints and Error Recovery
+- [x] Ep 035 | 2026-12-08 | Savepoints and Error Recovery (posted 2026-12-08 13:00, Buffer 6b164485d51de05ba65549ba)
   - Objective: Demonstrate SAVEPOINT, ROLLBACK TO and transaction state after errors.
   - Format: Terminal demo · Level: Intermediate
   - Hook: Recover part of a transaction without losing everything.
