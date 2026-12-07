@@ -116,7 +116,8 @@ SPOKEN_CAPS = {"VACUUM", "ANALYZE", "EXPLAIN", "SELECT", "INSERT", "UPDATE", "DE
                "DECLARE", "CURSOR", "SYSTEM", "VERSION", "FETCH", "CALL", "DO", "ON", "OR", "IN", "AS", "BY", "IS", "TO",
                "OF", "IF", "AT", "NO", "UP",
                "MERGE", "FOR", "SHARE", "UNLOCK", "ACCESS", "EXCLUSIVE", "ROW", "LOCK",
-               "ALLOW", "CONNECTIONS", "FORCE", "LOCAL", "POOLS"}
+               "ALLOW", "CONNECTIONS", "FORCE", "LOCAL", "POOLS",
+               "RELEASE", "EXCEPTION", "ERROR"}
 
 _KEYS = sorted(WORDS, key=len, reverse=True)
 _WORD_RE = re.compile(r"(?<![\w-])(" + "|".join(re.escape(k) for k in _KEYS) + r")(?![\w-])")
