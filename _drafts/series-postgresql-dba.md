@@ -31,3 +31,4 @@
 - Part 30 | postgresql-dba-part-30-pgbouncer-connection-pooling | 2026-12-02
 - Part 31 | postgresql-dba-part-31-table-partitioning | 2026-12-03
 - Part 32 | postgresql-dba-part-32-planner-statistics | 2026-12-04
+- Part 33 | postgresql-dba-part-33-streaming-replication | 2026-12-07

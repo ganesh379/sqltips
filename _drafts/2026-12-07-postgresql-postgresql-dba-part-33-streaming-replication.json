@@ -1,0 +1,1422 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 33: Streaming Replication Primary and Standby",
+ "slug": "postgresql-dba-part-33-streaming-replication",
+ "category": "postgresql",
+ "description": "Set up PostgreSQL 18 streaming replication on Ubuntu: replication role, pg_hba.conf, pg_basebackup -R, and checks with pg_stat_replication.",
+ "focusKeyword": "postgresql streaming replication setup",
+ "tags": [
+  "postgresql-dba-series",
+  "replication",
+  "high-availability",
+  "pg-basebackup"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-18-pg-basebackup/",
+  "/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/",
+  "/posts/postgresql/postgresql-dba-part-19-wal-archiving/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 26.2 Log-Shipping Standby Servers (streaming replication, authentication, monitoring, replication slots)",
+   "url": "https://www.postgresql.org/docs/18/warm-standby.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 26.1 Comparison of Different Solutions / High Availability chapter",
+   "url": "https://www.postgresql.org/docs/18/high-availability.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 26.4 Hot Standby",
+   "url": "https://www.postgresql.org/docs/18/hot-standby.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_basebackup",
+   "url": "https://www.postgresql.org/docs/18/app-pgbasebackup.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 19.6 Replication (runtime-config-replication)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 20.1 The pg_hba.conf File",
+   "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 19.3 Connections and Authentication (listen_addresses)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 27.2 The Cumulative Statistics System (pg_stat_replication, pg_stat_wal_receiver)",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  }
+ ],
+ "reviewNotes": "Series part 33. Publish Part 32 first (Part 32 'Planner statistics' is not live yet; it is named without a link and is not in related; Parts 23-32 are all still drafts). TEST ENVIRONMENT: PostgreSQL 18 could NOT be installed in this sandbox (same as the last several runs): the PGDG repository was reachable (postgresql-18 18.7-1.pgdg24.04+5 was the candidate) but its dependency liburing2 comes from the Ubuntu archive, which the sandbox network policy blocks (403 from the proxy). Following the fallback rule, every command was run on the distribution PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS, using two clusters on one machine (16 main on 5432 as db1, 16 standby on 5433 as db2) over 127.0.0.1. Output blocks are real 16.15 output and are captioned '(expected output)'. EDITORIAL SUBSTITUTIONS in outputs (please be aware): 127.0.0.1 replaced by 10.0.0.11 (primary) / 10.0.0.12 (standby); application_name '16/standby' replaced by '18/main' (Ubuntu sets cluster_name, which the walreceiver uses as application_name); paths /var/lib/postgresql/16/standby and the standby log path replaced by the 18/main equivalents; pg_hba_file_rules address 127.0.0.1 on line 130 replaced by 10.0.0.12. NOT RUN (outputs written from docs/known behaviour, captioned expected): SHOW listen_addresses with 'localhost,10.0.0.11' (sandbox had no 10.0.0.x interface, and no 'ip' tool to add one); pg_lsclusters output in Step 6; systemctl commands (sandbox has no systemd; pg_ctlcluster was used instead). The 'requested WAL segment ... has already been removed' error was not reproduced and is described in prose only. PLEASE CHECK ON A REAL PG18 HOST: (1) the primary_conninfo line written by pg_basebackup -R in 18 will likely include extra libpq options (e.g. sslnegotiation, added in 17) and may differ slightly; the article says the list varies by version. (2) The insufficient-parameter error was taken from 16 (FATAL at startup); the PG18 hot-standby docs describe a WARNING + 'recovery has paused' path when the change arrives during recovery, so the 18 text on startup may differ. (3) pg_basebackup -P progress lines and sizes. Documentation followed: PostgreSQL 18 (/docs/18/ URLs; /docs/current/ now points to 19 per earlier runs): warm-standby (26.2.3-26.2.6 procedure order: prepare primary, base backup, standby.signal + primary_conninfo, streaming, monitoring, slots), hot-standby, app-pgbasebackup, runtime-config-replication. Defaults verified: max_wal_senders 10, max_replication_slots 10 (server start), wal_keep_size 0 (reload), hot_standby on (server start); wal_level replica and listen_addresses localhost confirmed in pg_settings (16, same defaults in 18). Part 33 uses a physical replication slot via pg_basebackup -C -S as a production safeguard; slots and lag monitoring are introduced only briefly and left for Part 34.",
+ "generatedAt": "2026-12-07T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 33 of the PostgreSQL DBA series, and it starts the replication and high availability section. Streaming replication keeps a second PostgreSQL server, the <b>standby</b>, as a live, read-only copy of your main server, the <b>primary</b>. By the end of this part you will have built one: a primary on db1, a standby on db2, WAL flowing between them, and the views that prove it works."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In <a href=\"/posts/postgresql/postgresql-dba-part-18-pg-basebackup/\">Part 18 we used pg_basebackup</a> to take a physical backup. A standby is built from exactly that kind of backup, so this part reuses what you already know. In Part 32 (Planner statistics) we finished the performance section; nothing from it is needed here."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "How streaming replication works: walsender, walreceiver and the standby.signal file",
+      "items": []
+     },
+     {
+      "content": "How to prepare a primary: a replication role, listen_addresses and a pg_hba.conf entry",
+      "items": []
+     },
+     {
+      "content": "How to build a standby on Ubuntu with one <code class=\"inline-code\">pg_basebackup -R</code> command",
+      "items": []
+     },
+     {
+      "content": "How to check replication with <code class=\"inline-code\">pg_stat_replication</code> and <code class=\"inline-code\">pg_stat_wal_receiver</code>",
+      "items": []
+     },
+     {
+      "content": "How to remove a standby cleanly so it does not leave WAL piling up on the primary",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Earlier parts of the series, especially <a href=\"/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/\">Part 15 (WAL)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/\">Part 6 (pg_hba.conf)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7 (roles)</a>.",
+      "items": []
+     },
+     {
+      "content": "Two Ubuntu servers with PostgreSQL 18 installed from the PGDG repository, as in Part 2: db1 (10.0.0.11) will be the primary and db2 (10.0.0.12) the standby. Both must run the same major version (18) on the same CPU architecture.",
+      "items": []
+     },
+     {
+      "content": "The two servers can reach each other on TCP port 5432. If ufw or a cloud firewall is on, allow 10.0.0.12 to reach port 5432 on db1.",
+      "items": []
+     },
+     {
+      "content": "sudo access on both servers. Commands run either as your sudo user or as the <code class=\"inline-code\">postgres</code> OS user, and every step says which.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Only one machine?",
+    "text": "You can practise everything on one machine with a second cluster: <code class=\"inline-code\">sudo pg_createcluster 18 standby --port 5433</code>. Use <code class=\"inline-code\">127.0.0.1</code> instead of 10.0.0.11, port 5433 for the standby, and the paths /var/lib/postgresql/18/standby and /etc/postgresql/18/standby. The Ubuntu default pg_hba.conf already allows replication connections from 127.0.0.1."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every change in PostgreSQL is first written to the WAL, the notebook PostgreSQL writes in before it changes the real data files (Part 15). A standby is a server that keeps reading that notebook and repeating every change on its own copy of the data. If the standby has the same starting copy and replays the same WAL, it ends up with the same data."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Streaming replication sends the WAL over a normal network connection as soon as it is written, instead of waiting for a full 16 MB WAL file. Two processes do the work. On the primary, a <b>walsender</b> process reads WAL and sends it. On the standby, a <b>walreceiver</b> process receives it and writes it to the standby's <code class=\"inline-code\">pg_wal</code> folder, and the startup process replays it."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "primary db1 (10.0.0.11:5432)                     standby db2 (10.0.0.12:5432)\n+---------------------------+                    +----------------------------+\n| clients read and write    |                    | clients read only          |\n| walsender  ---------------+---- WAL stream --->+ walreceiver -> replay      |\n| slot db2_slot keeps WAL   |                    | standby.signal present     |\n+---------------------------+                    +----------------------------+",
+    "caption": "The setup built in this part"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A server becomes a standby when it finds an empty file called <code class=\"inline-code\">standby.signal</code> in its data directory at startup. It learns where the primary is from the <code class=\"inline-code\">primary_conninfo</code> setting, a connection string like the ones psql uses. With <code class=\"inline-code\">hot_standby</code> on (the default), the standby also accepts read-only queries while it replays WAL."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Three more terms you will meet:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Replication role</b>: a login role with the REPLICATION attribute. It can stream WAL and take base backups but cannot change data, so it is safer than using a superuser.",
+      "items": []
+     },
+     {
+      "content": "<b>Replication slot</b>: a marker on the primary that remembers how far the standby has received WAL. The primary will not delete WAL the standby still needs. Without a slot (or <code class=\"inline-code\">wal_keep_size</code>, or a WAL archive), a standby that falls behind can find its WAL already removed and must be rebuilt. Part 34 covers slots in depth.",
+      "items": []
+     },
+     {
+      "content": "<b>Asynchronous</b>: by default the primary does not wait for the standby before telling the client its COMMIT succeeded. The standby is usually less than a second behind, but a crash of the primary can lose the last few transactions. Part 35 compares this with synchronous replication.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part A: Prepare the primary (db1)",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Create a replication role",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), as the postgres OS user, open psql with <code class=\"inline-code\">sudo -u postgres psql</code> and create a role that can only log in and replicate."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'Repl_Pass_2026';",
+    "caption": "Run in psql on db1"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "REPLICATION",
+      "Allows the role to start streaming replication and take base backups"
+     ],
+     [
+      "LOGIN",
+      "Allows the role to connect"
+     ],
+     [
+      "PASSWORD",
+      "Sets the password, stored as a scram-sha-256 hash (the default password_encryption)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify that the role has replication rights and is not a superuser:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT rolname, rolreplication, rolcanlogin, rolsuper\n  FROM pg_roles\n WHERE rolname = 'replicator';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  rolname   | rolreplication | rolcanlogin | rolsuper\n------------+----------------+-------------+----------\n replicator | t              | t           | f\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "Choose your own strong password. To keep it out of psql history and server logs, create the role without PASSWORD and then type <code class=\"inline-code\">\\password replicator</code> in psql, which asks for it twice and sends only the hash. Undo: <code class=\"inline-code\">DROP ROLE replicator;</code>"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Check the replication settings",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), in psql as postgres, check the settings streaming replication needs. The PostgreSQL 18 defaults already allow it, so this step is a check, not a change."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT name, setting, context\n  FROM pg_settings\n WHERE name IN ('wal_level','max_wal_senders','max_replication_slots',\n                'listen_addresses','hot_standby','wal_keep_size')\n ORDER BY name;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         name          |  setting  |  context\n-----------------------+-----------+------------\n hot_standby           | on        | postmaster\n listen_addresses      | localhost | postmaster\n max_replication_slots | 10        | postmaster\n max_wal_senders       | 10        | postmaster\n wal_keep_size         | 0         | sighup\n wal_level             | replica   | postmaster\n(6 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Setting",
+      "Default",
+      "Why it matters"
+     ],
+     [
+      "wal_level",
+      "replica",
+      "Must be replica or logical so WAL holds enough detail for a standby. minimal will not work."
+     ],
+     [
+      "max_wal_senders",
+      "10",
+      "Maximum walsender processes. Each standby uses one; pg_basebackup -X stream uses two while it runs."
+     ],
+     [
+      "max_replication_slots",
+      "10",
+      "Maximum replication slots."
+     ],
+     [
+      "listen_addresses",
+      "localhost",
+      "Only local connections are accepted. This is the one setting to change."
+     ],
+     [
+      "wal_keep_size",
+      "0",
+      "Extra WAL to keep for standbys. We use a slot instead."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A context of <code class=\"inline-code\">postmaster</code> means the setting can only be changed with a restart; <code class=\"inline-code\">sighup</code> means a reload is enough."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Let the primary listen on the network",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), as your sudo user, edit the main configuration file so PostgreSQL also listens on the private address that db2 will connect to."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo nano /etc/postgresql/18/main/postgresql.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\n#listen_addresses = 'localhost'\t\t# what IP address(es) to listen on;\n\n# after\nlisten_addresses = 'localhost,10.0.0.11'",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The default is <code class=\"inline-code\">localhost</code>. You can use <code class=\"inline-code\">'*'</code> for all addresses, but naming the private address keeps the server off any public interface. listen_addresses can only be set at server start, so a reload is not enough. Restart:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart postgresql@18-main\nsudo -u postgres psql -c \"SHOW listen_addresses;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  listen_addresses\n---------------------\n localhost,10.0.0.11\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Undo: put the line back to <code class=\"inline-code\">#listen_addresses = 'localhost'</code> and restart again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Allow the standby in pg_hba.conf",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), as your sudo user, add a line that lets the replicator role connect from db2. Replication connections are matched only by the special word <code class=\"inline-code\">replication</code> in the DATABASE column; <code class=\"inline-code\">all</code> does not cover them."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo nano /etc/postgresql/18/main/pg_hba.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# TYPE  DATABASE        USER            ADDRESS                 METHOD\nhost    replication     replicator      10.0.0.12/32            scram-sha-256",
+    "caption": "Add above the other replication lines in /etc/postgresql/18/main/pg_hba.conf"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Field",
+      "Value and meaning"
+     ],
+     [
+      "TYPE",
+      "host: a TCP/IP connection, with or without SSL"
+     ],
+     [
+      "DATABASE",
+      "replication: physical replication connections only"
+     ],
+     [
+      "USER",
+      "replicator: only this role"
+     ],
+     [
+      "ADDRESS",
+      "10.0.0.12/32: only db2"
+     ],
+     [
+      "METHOD",
+      "scram-sha-256: password check, as in Part 6"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pg_hba.conf changes need only a reload. Reload, then check that PostgreSQL read the file without errors:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules WHERE 'replication' = ANY(database);\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_reload_conf\n----------------\n t\n(1 row)\n\n line_number | type  |   database    |  user_name   |  address  |  auth_method  | error\n-------------+-------+---------------+--------------+-----------+---------------+-------\n         130 | host  | {replication} | {replicator} | 10.0.0.12 | scram-sha-256 |\n         131 | local | {replication} | {all}        |           | peer          |\n         132 | host  | {replication} | {all}        | 127.0.0.1 | scram-sha-256 |\n         133 | host  | {replication} | {all}        | ::1       | scram-sha-256 |\n(4 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An empty <code class=\"inline-code\">error</code> column means the line is valid. Lines 131 to 133 are Ubuntu's defaults for local replication. Undo: delete the line and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part B: Build the standby (db2)",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Store the password and test the connection",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as the postgres OS user, save the replicator password in a <code class=\"inline-code\">.pgpass</code> file so pg_basebackup and, later, the walreceiver can log in without a prompt. For physical replication the database field must be the word <code class=\"inline-code\">replication</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres bash -c 'echo \"10.0.0.11:5432:replication:replicator:Repl_Pass_2026\" > ~/.pgpass; chmod 600 ~/.pgpass; ls -l ~/.pgpass'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw------- 1 postgres postgres 53 Dec  7 12:46 /var/lib/postgresql/.pgpass",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The file must be readable only by postgres (mode 600), or libpq ignores it. Now test a replication connection. IDENTIFY_SYSTEM is a replication command that returns the primary's system identifier and current WAL position:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql \"host=10.0.0.11 port=5432 user=replicator dbname=replication replication=true\" -c \"IDENTIFY_SYSTEM;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      systemid       | timeline |  xlogpos  | dbname\n---------------------+----------+-----------+--------\n 7710960827700648775 |        1 | 0/14F00F8 |\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If this works, the network, pg_hba.conf, the role and the password are all correct. Fix any error here before going on; Common mistakes below lists the usual ones."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Stop db2's own cluster and move its data aside",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as your sudo user. The PGDG package created and started a cluster called 18 main. A standby must start from the primary's data, and pg_basebackup refuses to write into a directory that is not empty, so stop the cluster and move its data directory out of the way."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Only on the new standby",
+    "text": "Run this on db2, never on the primary. It takes db2's cluster offline. Check the host name first with <code class=\"inline-code\">hostname</code>. Moving the directory (instead of <code class=\"inline-code\">rm -rf</code>) keeps a way back until replication works."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl stop postgresql@18-main\nsudo -u postgres mv /var/lib/postgresql/18/main /var/lib/postgresql/18/main.orig\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The configuration files in /etc/postgresql/18/main stay where they are. On Ubuntu they live outside the data directory, so the base backup will not overwrite db2's postgresql.conf or pg_hba.conf."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Clone the primary with pg_basebackup",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as the postgres OS user, copy the primary's data directory over the network and write the standby settings in one command:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres pg_basebackup -h 10.0.0.11 -p 5432 -U replicator \\\n  -D /var/lib/postgresql/18/main -R -X stream -C -S db2_slot -P -c fast",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-h 10.0.0.11",
+      "Host name of the server to back up (the primary)"
+     ],
+     [
+      "-p 5432",
+      "Port the primary listens on"
+     ],
+     [
+      "-U replicator",
+      "User name to connect as"
+     ],
+     [
+      "-D /var/lib/postgresql/18/main",
+      "Target directory. Created if it does not exist; if it exists it must be empty"
+     ],
+     [
+      "-R (--write-recovery-conf)",
+      "Creates standby.signal and appends the connection settings to postgresql.auto.conf in the target directory"
+     ],
+     [
+      "-X stream (--wal-method)",
+      "Streams WAL while the backup is taken, over a second connection (the default method)"
+     ],
+     [
+      "-C (--create-slot)",
+      "Creates the slot named by -S before the backup starts; an error if it already exists"
+     ],
+     [
+      "-S db2_slot (--slot)",
+      "Uses this replication slot, so the primary keeps the WAL the new standby needs between the backup and the start of streaming"
+     ],
+     [
+      "-P (--progress)",
+      "Shows an approximate progress report"
+     ],
+     [
+      "-c fast (--checkpoint)",
+      "Requests an immediate checkpoint instead of the default spread one, so the backup starts at once"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "waiting for checkpoint\n30623/30623 kB (100%), 0/1 tablespace\n30623/30623 kB (100%), 1/1 tablespace",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The backup finished with no error and the command returned to the prompt. The size depends on your data. On a busy production primary, <code class=\"inline-code\">-c fast</code> causes a burst of disk writes; leave it out to use the gentler spread checkpoint (Part 16)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check that the directory was created with the right owner and permissions:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo ls -ld /var/lib/postgresql/18/main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "drwx------ 19 postgres postgres 4096 Dec  7 12:48 /var/lib/postgresql/18/main",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Look at what -R wrote",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as the postgres OS user, read the two things that turn this copy into a standby:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres ls -l /var/lib/postgresql/18/main/standby.signal\nsudo -u postgres cat /var/lib/postgresql/18/main/postgresql.auto.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw------- 1 postgres postgres 0 Dec  7 12:47 /var/lib/postgresql/18/main/standby.signal\n# Do not edit this file manually!\n# It will be overwritten by the ALTER SYSTEM command.\nprimary_conninfo = 'user=replicator passfile=''/var/lib/postgresql/.pgpass'' channel_binding=prefer host=10.0.0.11 port=5432 sslmode=prefer sslcompression=0 sslcertmode=allow sslsni=1 ssl_min_protocol_version=TLSv1.2 gssencmode=prefer krbsrvname=postgres gssdelegation=0 target_session_attrs=any load_balance_hosts=disable'\nprimary_slot_name = 'db2_slot'",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">standby.signal</code> is empty: its presence alone puts the server in standby mode. <code class=\"inline-code\">primary_conninfo</code> tells the walreceiver how to reach db1. Note that the password is not copied into the file; it points to the <code class=\"inline-code\">passfile</code> from Step 5 instead. The long tail of ssl and gss options are libpq defaults and the exact list varies a little between versions. <code class=\"inline-code\">primary_slot_name</code> makes the standby use the slot created in Step 7."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "postgresql.auto.conf is copied from the primary, so any ALTER SYSTEM settings made on db1 come along too. db2's own /etc/postgresql/18/main/postgresql.conf is not touched, so keep its settings in line with db1 (see Common mistakes)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Start the standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as your sudo user, start the cluster and read the end of its log:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl start postgresql@18-main\npg_lsclusters\nsudo tail -8 /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status          Owner    Data directory              Log file\n18  main    5432 online,recovery postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n... LOG:  database system was interrupted; last known up at 2026-12-07 12:47:04 UTC\n... LOG:  entering standby mode\n... LOG:  starting backup recovery with redo LSN 0/2000028, checkpoint LSN 0/2000060, on timeline ID 1\n... LOG:  redo starts at 0/2000028\n... LOG:  completed backup recovery with redo LSN 0/2000028 and end LSN 0/2000100\n... LOG:  consistent recovery state reached at 0/2000100\n... LOG:  database system is ready to accept read-only connections\n... LOG:  started streaming WAL from primary at 0/3000000 on timeline 1",
+    "caption": "Output (expected output), timestamps shortened to ..."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">online,recovery</code> in pg_lsclusters means the cluster is running as a standby. The log tells the story in order: it found standby.signal, replayed the WAL from the base backup, reached a consistent state, opened for read-only queries, and connected to the primary. \"database system was interrupted\" is normal here; it only means the copy was taken from a running server."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Undo for Part B",
+    "text": "To give db2 back its original cluster: <code class=\"inline-code\">sudo systemctl stop postgresql@18-main</code>, move /var/lib/postgresql/18/main aside, move main.orig back to main, start the service, and drop the slot on db1 as shown in Step 13. When replication works and you no longer need it, delete main.orig to free the space."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part C: Verify replication",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Check the walsender on the primary",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), as the postgres OS user, query <code class=\"inline-code\">pg_stat_replication</code>. It has one row per walsender, which means one row per connected standby. <code class=\"inline-code\">\\x</code> output (-x) shows one column per line, which is easier to read on a phone."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -x -c \"SELECT pid, usename, application_name, client_addr, state, sent_lsn, write_lsn, flush_lsn, replay_lsn, write_lag, flush_lag, replay_lag, sync_state FROM pg_stat_replication;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]----+----------------\npid              | 887\nusename          | replicator\napplication_name | 18/main\nclient_addr      | 10.0.0.12\nstate            | streaming\nsent_lsn         | 0/3000060\nwrite_lsn        | 0/3000060\nflush_lsn        | 0/3000060\nreplay_lsn       | 0/3000060\nwrite_lag        | 00:00:00.026187\nflush_lag        | 00:00:00.026442\nreplay_lag       | 00:00:00.026525\nsync_state       | async",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Column",
+      "Meaning"
+     ],
+     [
+      "application_name",
+      "Name the standby sent. On Ubuntu the walreceiver uses the standby's cluster_name, 18/main"
+     ],
+     [
+      "state",
+      "streaming means the standby has caught up and is receiving live WAL"
+     ],
+     [
+      "sent_lsn",
+      "Last WAL position sent to the standby"
+     ],
+     [
+      "write_lsn / flush_lsn",
+      "Last position the standby wrote / flushed to its disk"
+     ],
+     [
+      "replay_lsn",
+      "Last position the standby replayed into its data files"
+     ],
+     [
+      "write_lag, flush_lag, replay_lag",
+      "Time between a commit on the primary and each of those events on the standby"
+     ],
+     [
+      "sync_state",
+      "async: the primary does not wait for this standby"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All four LSNs (log sequence numbers, positions in the WAL) are equal, so the standby is fully up to date. Also check the slot is now in use:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT slot_name, slot_type, active, active_pid FROM pg_replication_slots;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " slot_name | slot_type | active | active_pid\n-----------+-----------+--------+------------\n db2_slot  | physical  | t      |        887\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">active = t</code> and <code class=\"inline-code\">active_pid</code> matching the walsender pid prove that db2 streams through db2_slot."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Check the walreceiver on the standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as the postgres OS user, confirm the server is in recovery and look at its receiver:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_is_in_recovery();\"\nsudo -u postgres psql -x -c \"SELECT pid, status, sender_host, sender_port, slot_name, flushed_lsn, latest_end_lsn FROM pg_stat_wal_receiver;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_is_in_recovery\n-------------------\n t\n(1 row)\n\n-[ RECORD 1 ]--+----------\npid            | 886\nstatus         | streaming\nsender_host    | 10.0.0.11\nsender_port    | 5432\nslot_name      | db2_slot\nflushed_lsn    | 0/3000060\nlatest_end_lsn | 0/3000060",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_is_in_recovery()</code> returns true only on a standby. <code class=\"inline-code\">pg_stat_wal_receiver</code> shows one row while the walreceiver runs; if it returns no rows on a standby, the standby is not connected to the primary. You can also see both processes from the shell with <code class=\"inline-code\">ps -u postgres -o pid,cmd | grep wal</code>: the primary shows <i>walsender replicator 10.0.0.12(...) streaming</i> and the standby shows <i>walreceiver streaming</i>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part D: Test it and remove it cleanly",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Write on the primary, read on the standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use a small table to prove that data flows. On the primary (db1), as the postgres OS user:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE DATABASE shop;\n\\c shop\nCREATE TABLE orders (order_id int PRIMARY KEY, customer text, amount numeric(10,2));\nINSERT INTO orders VALUES (1, 'Asha', 2500.00), (2, 'Ravi', 1200.50);\nINSERT INTO orders VALUES (3, 'Meena', 899.00);",
+    "caption": "In psql on db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE DATABASE\nYou are now connected to database \"shop\" as user \"postgres\".\nCREATE TABLE\nINSERT 0 2\nINSERT 0 1",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as the postgres OS user, read the table:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"SELECT * FROM orders ORDER BY order_id;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | customer | amount\n----------+----------+---------\n        1 | Asha     | 2500.00\n        2 | Ravi     | 1200.50\n        3 | Meena    |  899.00\n(3 rows)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The database, the table and all three rows arrived without any action on db2. Now try to write on the standby:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"INSERT INTO orders VALUES (4, 'Kiran', 450.00);\"\nsudo -u postgres psql -d shop -c \"CREATE TABLE test_t (id int);\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot execute INSERT in a read-only transaction\nERROR:  cannot execute CREATE TABLE in a read-only transaction",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A hot standby allows SELECT, COPY TO, SET, SHOW and similar read-only commands. INSERT, UPDATE, DELETE, all DDL, <code class=\"inline-code\">nextval()</code>, VACUUM, ANALYZE and GRANT are refused, even on temporary tables. Applications must send writes to the primary."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To measure lag in bytes, compare positions. On the primary:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT application_name, client_addr, state,\n       pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_lag_bytes\n  FROM pg_stat_replication;",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name | client_addr |   state   | replay_lag_bytes\n------------------+-------------+-----------+------------------\n 18/main          | 10.0.0.12   | streaming |                0\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby, <code class=\"inline-code\">SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn(), pg_last_xact_replay_timestamp();</code> shows the received and replayed positions and the commit time of the last replayed transaction. Part 34 turns these into proper lag monitoring."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Remove a standby without leaving a slot behind",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When you retire a standby, or after this practice run, remove its slot on the primary. An unused slot keeps every WAL file from its position onward, and pg_wal grows until the disk is full."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Dropping the slot of a standby that is still in use means the primary may delete WAL that standby needs, and it will have to be rebuilt. Stop the standby first. A slot that is still in use cannot be dropped anyway: <code class=\"inline-code\">ERROR:  replication slot \"db2_slot\" is active for PID 1044</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), as your sudo user, stop the cluster:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl stop postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), as the postgres OS user, check that the slot is now inactive, then drop it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal FROM pg_replication_slots;\"\nsudo -u postgres psql -c \"SELECT pg_drop_replication_slot('db2_slot');\"\nsudo -u postgres psql -c \"SELECT count(*) FROM pg_replication_slots;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " slot_name | active | retained_wal\n-----------+--------+--------------\n db2_slot  | f      | 0 bytes\n(1 row)\n\n pg_drop_replication_slot\n--------------------------\n\n(1 row)\n\n count\n-------\n     0\n(1 row)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">retained_wal</code> is how much WAL the slot is holding back; on a real system with an abandoned slot this number keeps growing. A count of 0 confirms the slot is gone. To remove the rest of the setup, delete the pg_hba.conf line from Step 4 and reload, and drop the role with <code class=\"inline-code\">DROP ROLE replicator;</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "no pg_hba.conf entry for replication connection",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pg_basebackup: error: connection to server at \"10.0.0.11\", port 5432 failed: FATAL:  no pg_hba.conf entry for replication connection from host \"10.0.0.12\", user \"replicator\", no encryption",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The primary has no line with <code class=\"inline-code\">replication</code> in the DATABASE column for this user and address. A line with <code class=\"inline-code\">all</code> does not match replication connections. Add the Step 4 line on db1 and reload. If you see a connection refused or timeout error instead, check listen_addresses (Step 3, needs a restart) and the firewall."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "permission denied to start WAL sender",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "FATAL:  permission denied to start WAL sender\nDETAIL:  Only roles with the REPLICATION attribute may start a WAL sender process.",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The role can log in but lacks REPLICATION. Fix on db1: <code class=\"inline-code\">ALTER ROLE replicator REPLICATION;</code>"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "directory exists but is not empty",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pg_basebackup: error: directory \"/var/lib/postgresql/18/main\" exists but is not empty",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db2's original cluster is still in the target directory. Stop the service and move the directory aside as in Step 6."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "replication slot already exists",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pg_basebackup: error: could not send replication command \"CREATE_REPLICATION_SLOT \"db2_slot\" PHYSICAL ( RESERVE_WAL)\": ERROR:  replication slot \"db2_slot\" already exists",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A slot with that name is left over from an earlier attempt. If no standby uses it, drop it on db1 with <code class=\"inline-code\">SELECT pg_drop_replication_slot('db2_slot');</code> and run pg_basebackup again, or rerun without <code class=\"inline-code\">-C</code> to reuse the existing slot."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Standby will not start: insufficient parameter settings",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "FATAL:  recovery aborted because of insufficient parameter settings\nDETAIL:  max_connections = 50 is a lower setting than on the primary server, where its value was 100.\nHINT:  You can restart the server after making the necessary configuration changes.",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On a hot standby, <code class=\"inline-code\">max_connections</code>, <code class=\"inline-code\">max_prepared_transactions</code>, <code class=\"inline-code\">max_locks_per_transaction</code>, <code class=\"inline-code\">max_wal_senders</code> and <code class=\"inline-code\">max_worker_processes</code> must be equal to or higher than on the primary. Because Ubuntu keeps postgresql.conf outside the data directory, db2 keeps its own values. Raise the setting in /etc/postgresql/18/main/postgresql.conf on db2 and start it again. When you later raise one of these on the primary, change the standbys first; when lowering, change the primary first."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "requested WAL segment has already been removed",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If you build a standby without a slot and with <code class=\"inline-code\">wal_keep_size</code> at 0, a standby that is stopped or slow can ask for WAL the primary has already recycled. The walreceiver then logs <i>requested WAL segment ... has already been removed</i> and cannot catch up. The standby must be rebuilt from a new base backup. Prevent it with a slot as in this part, a WAL archive the standby can read (Part 19), or wal_keep_size."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Add a second standby on one machine: create a cluster with sudo pg_createcluster 18 standby2 --port 5434, and build it from the primary with its own slot, db3_slot.",
+      "items": []
+     },
+     {
+      "content": "Prove that both standbys are streaming, using one query on the primary.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "Stop the new cluster (<code class=\"inline-code\">sudo systemctl stop postgresql@18-standby2</code>), move /var/lib/postgresql/18/standby2 aside, then as postgres run <code class=\"inline-code\">pg_basebackup -h 127.0.0.1 -p 5432 -U replicator -D /var/lib/postgresql/18/standby2 -R -X stream -C -S db3_slot -P</code> (with 127.0.0.1 in .pgpass) and start it. On the primary, <code class=\"inline-code\">SELECT application_name, state, replay_lsn FROM pg_stat_replication;</code> returns two rows, 18/main (or 18/standby) and 18/standby2, both streaming. Clean up by stopping the cluster, <code class=\"inline-code\">sudo pg_dropcluster 18 standby2</code> and <code class=\"inline-code\">SELECT pg_drop_replication_slot('db3_slot');</code>"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# db1 (primary), psql as postgres: replication role\nCREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'Repl_Pass_2026';\n\n# db1: listen on the private address (needs restart)\nsudo nano /etc/postgresql/18/main/postgresql.conf   # listen_addresses = 'localhost,10.0.0.11'\nsudo systemctl restart postgresql@18-main\n\n# db1: allow db2 to replicate (reload)\nsudo nano /etc/postgresql/18/main/pg_hba.conf       # host replication replicator 10.0.0.12/32 scram-sha-256\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\n\n# db2 (standby): password file and connection test\nsudo -u postgres bash -c 'echo \"10.0.0.11:5432:replication:replicator:Repl_Pass_2026\" > ~/.pgpass; chmod 600 ~/.pgpass'\nsudo -u postgres psql \"host=10.0.0.11 user=replicator dbname=replication replication=true\" -c \"IDENTIFY_SYSTEM;\"\n\n# db2: stop the local cluster and move its data aside\nsudo systemctl stop postgresql@18-main\nsudo -u postgres mv /var/lib/postgresql/18/main /var/lib/postgresql/18/main.orig\n\n# db2: clone the primary and write standby settings\nsudo -u postgres pg_basebackup -h 10.0.0.11 -p 5432 -U replicator -D /var/lib/postgresql/18/main -R -X stream -C -S db2_slot -P -c fast\n\n# db2: start the standby and read the log\nsudo systemctl start postgresql@18-main\nsudo tail /var/log/postgresql/postgresql-18-main.log\n\n# db1: check the walsender and the slot\nsudo -u postgres psql -x -c \"SELECT * FROM pg_stat_replication;\"\nsudo -u postgres psql -c \"SELECT slot_name, active FROM pg_replication_slots;\"\n\n# db2: check recovery mode and the walreceiver\nsudo -u postgres psql -c \"SELECT pg_is_in_recovery();\"\nsudo -u postgres psql -x -c \"SELECT * FROM pg_stat_wal_receiver;\"\n\n# removing a standby: stop it on db2, then drop its slot on db1\nsudo systemctl stop postgresql@18-main\nsudo -u postgres psql -c \"SELECT pg_drop_replication_slot('db2_slot');\"",
+    "caption": "Every command from this part, in order"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "A standby replays the primary's WAL; walsender sends it, walreceiver receives it",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "standby.signal plus primary_conninfo turn a base backup into a standby",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The primary needs a REPLICATION role, listen_addresses (restart) and a replication line in pg_hba.conf (reload)",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "pg_basebackup -R -X stream -C -S builds the standby and its slot in one command",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "pg_stat_replication on the primary and pg_stat_wal_receiver on the standby prove it works",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Standby settings such as max_connections must be at least the primary's values",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Drop the slot when you retire a standby, or pg_wal grows without limit",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 34 we look closely at replication slots and how to monitor replication lag."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "A PostgreSQL standby needs three changes on the primary and one pg_basebackup command. Most failures come from the details.\n\nPart 33 of my PostgreSQL DBA series builds streaming replication on Ubuntu with PostgreSQL 18, step by step. What it teaches:\n\n→ The primary needs three things: a role with REPLICATION, listen_addresses on the private IP (restart), and a pg_hba.conf line with \"replication\" in the DATABASE column. \"all\" does not match replication connections.\n→ One command builds the standby: pg_basebackup -R -X stream -C -S db2_slot. -R writes standby.signal and primary_conninfo for you.\n→ The slot stops the primary from deleting WAL the standby still needs. Forget to drop it when you retire the standby and pg_wal keeps growing.\n→ On Ubuntu, postgresql.conf lives outside the data directory, so the standby keeps its own max_connections. If it is lower than the primary's, the standby refuses to start.\n→ Check it from both sides: pg_stat_replication on the primary, pg_stat_wal_receiver on the standby.\n\nHow do you alert on replication lag today: bytes, seconds, or not at all?\n\nFollow the series for Part 34 on slots and lag monitoring.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "PostgreSQL Streaming Replication",
+    "body": "Build a primary and standby on Ubuntu with PostgreSQL 18 (DBA series Part 33)"
+   },
+   {
+    "title": "How it works",
+    "points": [
+     "Every change is written to WAL first",
+     "walsender on the primary streams WAL",
+     "walreceiver on the standby replays it",
+     "standby.signal makes a server a standby"
+    ]
+   },
+   {
+    "title": "Step 1: prepare the primary",
+    "points": [
+     "Create a REPLICATION role",
+     "listen_addresses on the private IP (restart)",
+     "pg_hba.conf line for replication (reload)"
+    ],
+    "code": "CREATE ROLE replicator\n  WITH REPLICATION LOGIN\n  PASSWORD 'change_me';",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Step 2: clone with pg_basebackup",
+    "body": "On the standby, as postgres, with its own cluster stopped and its data directory moved aside, run: pg_basebackup -h 10.0.0.11 -U replicator -D /var/lib/postgresql/18/main -R -X stream -C -S db2_slot -P. Then start the service."
+   },
+   {
+    "title": "Step 3: verify on the primary",
+    "code": "SELECT application_name,\n       state, sent_lsn,\n       replay_lsn, sync_state\n  FROM pg_stat_replication;",
+    "lang": "postgresql",
+    "body": "state should be streaming."
+   },
+   {
+    "title": "Step 4: verify on the standby",
+    "code": "SELECT pg_is_in_recovery();\n\nSELECT status, sender_host,\n       slot_name\n  FROM pg_stat_wal_receiver;",
+    "lang": "postgresql",
+    "body": "Writes fail: cannot execute INSERT in a read-only transaction."
+   },
+   {
+    "title": "Avoid these mistakes",
+    "points": [
+     "Standby max_connections lower than the primary's",
+     "pg_hba line with all instead of replication",
+     "Leaving an unused slot behind: pg_wal fills the disk"
+    ]
+   }
+  ]
+ }
+}
