@@ -23,6 +23,8 @@ WORDS = {
     "json": "jay-son", "uuid": "U-U-I-D", "uuidv7": "U-U-I-D version seven", "varchar": "var-char",
     "timestamptz": "timestamp T-Z", "UTC": "U-T-C", "bigint": "big int", "smallint": "small int",
     "gen_random_uuid": "gen random U-U-I-D",
+    "nextval": "next val", "setval": "set val", "currval": "current val", "bigserial": "big serial", "smallserial": "small serial",
+    "OVERRIDING": "overriding", "VALUE": "value", "CACHE": "cache",
     "PUBLIC": "public",
     "psql": "P-S-Q-L", "PSQL": "P-S-Q-L", "appdb": "app D-B", "reportdb": "report D-B",
     "fdw": "F-D-W", "datname": "dat-name",
