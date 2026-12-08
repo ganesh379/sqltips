@@ -154,7 +154,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Demonstrate SAVEPOINT, ROLLBACK TO and transaction state after errors.
   - Format: Terminal demo · Level: Intermediate
   - Hook: Recover part of a transaction without losing everything.
-- [ ] Ep 036 | 2026-12-09 | Sequences and Identity Columns
+- [x] Ep 036 | 2026-12-09 | Sequences and Identity Columns (posted 2026-12-09 13:00, Buffer 6b17989494f7f1d40f72a314)
   - Objective: Compare sequences, serial and identity columns; explain non-transactional sequence gaps.
   - Format: SQL demo · Level: Beginner
   - Hook: Why did my ID skip numbers?

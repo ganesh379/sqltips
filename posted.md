@@ -69,3 +69,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-06 | 13:00 | Instagram | Series Ep 033 | Deadlocks: Detect, Diagnose and Prevent | reels/2026-12-06-1300 | 6b13a2d6553e4aa09cefadbd
 - 2026-12-07 | 13:00 | Instagram | Series Ep 034 | Long-Running Transactions and Their Impact | reels/2026-12-07-1300 | 6b14f92d1c202fc1dc5a282d
 - 2026-12-08 | 13:00 | Instagram | Series Ep 035 | Savepoints and Error Recovery | reels/2026-12-08-1300 | 6b164485d51de05ba65549ba
+- 2026-12-09 | 13:00 | Instagram | Series Ep 036 | Sequences and Identity Columns | reels/2026-12-09-1300 | 6b17989494f7f1d40f72a314
