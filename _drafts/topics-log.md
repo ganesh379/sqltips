@@ -83,3 +83,4 @@
 - 2026-12-05 [PostgreSQL] postgresql trigger function example -> _drafts/2026-12-05-postgresql-postgresql-trigger-function-example.json
 - 2026-12-06 [PostgreSQL] postgresql duplicate key value violates unique constraint -> _drafts/2026-12-06-postgresql-postgresql-duplicate-key-value-violates-unique-constraint.json
 - 2026-12-07 [PostgreSQL] postgresql streaming replication setup -> _drafts/2026-12-07-postgresql-postgresql-dba-part-33-streaming-replication.json
+- 2026-12-08 [PostgreSQL] postgres replication lag -> _drafts/2026-12-08-postgresql-postgresql-dba-part-34-replication-slots-lag.json
