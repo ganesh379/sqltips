@@ -158,7 +158,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Compare sequences, serial and identity columns; explain non-transactional sequence gaps.
   - Format: SQL demo · Level: Beginner
   - Hook: Why did my ID skip numbers?
-- [ ] Ep 037 | 2026-12-10 | Constraints: Primary, Foreign, Unique and Check
+- [x] Ep 037 | 2026-12-10 | Constraints: Primary, Foreign, Unique and Check (posted 2026-12-10 13:00, Buffer 6b18e99003621d50717044f4)
   - Objective: Explain integrity enforcement, deferrable constraints and indexing implications.
   - Format: Constraint diagram · Level: Beginner
   - Hook: Let the database protect data quality.
