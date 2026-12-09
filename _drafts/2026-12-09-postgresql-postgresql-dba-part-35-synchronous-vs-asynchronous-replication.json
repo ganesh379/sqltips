@@ -1,0 +1,1392 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 35: Synchronous vs Asynchronous Replication",
+ "slug": "postgresql-dba-part-35-synchronous-vs-asynchronous-replication",
+ "category": "postgresql",
+ "description": "Turn on PostgreSQL synchronous replication with synchronous_standby_names, compare it with async, use FIRST vs ANY and fix hanging commits. PostgreSQL 18.",
+ "focusKeyword": "postgresql synchronous replication",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "replication",
+  "synchronous-replication",
+  "high-availability"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/",
+  "/posts/postgresql/postgresql-dba-part-18-pg-basebackup/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Log-Shipping Standby Servers, 26.2.8 Synchronous Replication",
+   "url": "https://www.postgresql.org/docs/18/warm-standby.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Replication settings (synchronous_standby_names, primary_conninfo, wal_receiver_status_interval)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Write Ahead Log settings (synchronous_commit, Table 19.1, wal_writer_delay)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-wal.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: The Cumulative Statistics System (pg_stat_replication sync_state/sync_priority, SyncRep wait event)",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  }
+ ],
+ "reviewNotes": "Series part 35. Publish Part 34 first (Part 34 is named without a link and is not in related; Parts 25-34 are still drafts). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5, from apt.postgresql.org) on Ubuntu 24.04.5 LTS. Sandbox note: the Ubuntu archive is blocked, so liburing2 could not be installed; postgresql-18 was installed from the PGDG debs with dpkg and a local stub liburing.so.2 (io_method = worker, so io_uring is never used). An old, stopped 16 main cluster existed in the sandbox and was left alone. Setup: three clusters on one machine: 18 main (5432) as db1, 18 db2 (5433) and 18 db3 (5434) built with pg_basebackup -R -X stream -C -S dbN_slot, connected over 127.0.0.1. EDITORIAL SUBSTITUTIONS in outputs: client_addr 127.0.0.1 -> 10.0.0.12/10.0.0.13; host=127.0.0.1 -> host=10.0.0.11 in primary_conninfo; Step 1's first output shows application_name 18/main for both standbys (on the test machine it was 18/db2 and 18/db3; 18/main is what separate Ubuntu hosts report, since cluster_name defaults to version/cluster, which I verified: cluster_name on the primary is 18/main); standby commands written as 'sudo pg_ctlcluster 18 main stop/start' on db2 (run as pg_ctlcluster 18 db2 stop/start); psql -p 5433/5434 omitted; log lines have timestamps and PIDs removed. The Step 4 LSN output was captured after Part D (caption says so). NOT RUN: systemctl commands (no systemd in sandbox; pg_reload_conf() and pg_ctlcluster used). Documentation followed: PostgreSQL 18 (/docs/18/). Note /docs/current/ now shows PostgreSQL 19; I used the 18 pages. The 19 docs mention a new wal_sender_shutdown_timeout in the fast-shutdown paragraph that is not in 18, so it is not mentioned. Please check: (1) the comparison table's 'Survives ...' wording is my plain-language reading of Table 19.1 (synchronous_commit modes); (2) the observation in Step 5 that the async standby db3 already showed the waiting row while other sessions on db1 did not is real test output; (3) the 'Where it fits' row is guidance, not documentation text. Length is near the upper end because of the 10 steps.",
+ "generatedAt": "2026-12-09T12:51:45Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 35 of the PostgreSQL DBA series. Streaming replication in PostgreSQL is <b>asynchronous</b> by default: the primary tells the application \"committed\" as soon as the change is safe on its own disk, and sends it to the standby a moment later. <b>Synchronous</b> replication makes the commit wait until a standby confirms it has the change too. By the end of this part you will be able to switch a standby between the two modes, choose how many standbys must confirm, decide durability per transaction, and get out of trouble when a synchronous standby goes down and commits start to hang."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 34 (Replication slots and replication lag) we measured how far a standby falls behind the primary. That gap is exactly the data an asynchronous setup can lose in a failover. This part shows how to close it, and what it costs. Every output below is real, taken from PostgreSQL 18 while the steps were run."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "The difference between asynchronous and synchronous replication, and what each one risks",
+      "items": []
+     },
+     {
+      "content": "What each value of <code class=\"inline-code\">synchronous_commit</code> (off, local, remote_write, on, remote_apply) waits for",
+      "items": []
+     },
+     {
+      "content": "How to name standbys with <code class=\"inline-code\">application_name</code> and turn on synchronous replication with <code class=\"inline-code\">synchronous_standby_names</code>",
+      "items": []
+     },
+     {
+      "content": "Priority (FIRST) versus quorum (ANY) synchronous standbys, and how to read sync_state",
+      "items": []
+     },
+     {
+      "content": "Why commits hang when the synchronous standby disappears, and how to recover safely",
+      "items": []
+     },
+     {
+      "content": "How to make only the important transactions synchronous",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 15 (WAL), 33 (streaming replication) and 34 (replication slots and lag) of this series. Part 5 (postgresql.conf, reload versus restart) is used throughout.",
+      "items": []
+     },
+     {
+      "content": "A primary db1 (10.0.0.11) and two streaming standbys, db2 (10.0.0.12) and db3 (10.0.0.13), all Ubuntu with PostgreSQL 18 from the PGDG repository, cluster 18 main. Build db3 exactly the way Part 33 built db2, with its own slot db3_slot.",
+      "items": []
+     },
+     {
+      "content": "The replication user replicator and its password in /var/lib/postgresql/.pgpass on each standby, as in Part 33.",
+      "items": []
+     },
+     {
+      "content": "A user with sudo on all three servers. psql commands run as the postgres OS user.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "You can follow this part on one Ubuntu machine with three clusters, which is how it was tested: the primary on port 5432 and the two standbys as extra clusters on ports 5433 and 5434 (created with <code class=\"inline-code\">pg_createcluster</code> and filled with pg_basebackup, as in Part 33). On one machine, add <code class=\"inline-code\">-p 5433</code> or <code class=\"inline-code\">-p 5434</code> to psql when a step says \"on db2\" or \"on db3\". IP addresses in the outputs were changed to the 10.0.0.x example addresses."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When you run COMMIT on the primary, PostgreSQL writes a commit record into the WAL (the notebook it writes in before changing the real data files, Part 15) and flushes it to disk. What happens next decides the replication mode."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Asynchronous</b> (the default): the primary answers \"COMMIT\" to the application straight away. The walsender process ships the WAL to the standby in the background, usually within milliseconds. If the primary dies in that small window and you promote the standby, the last few committed transactions are gone. The documentation says the amount lost is proportional to the replication delay at the time of failover."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Synchronous</b>: the primary flushes the commit locally, then waits. Only when the standby replies \"I have it\" does the application get its \"COMMIT\". Think of the difference between dropping a letter in a post box (asynchronous) and sending it by registered post, where you wait for the signed receipt (synchronous)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ASYNCHRONOUS (default)\napp --COMMIT--> db1: flush WAL locally --> \"COMMIT\" to app\n                 db1 --WAL stream (later)--> db2\n\nSYNCHRONOUS\napp --COMMIT--> db1: flush WAL locally\n                 db1 --WAL stream--> db2: write + flush WAL\n                 db1 <--\"flushed up to here\"-- db2\n                 db1 --> \"COMMIT\" to app",
+    "caption": "Where the commit waits"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "How far the standby must get before it replies is set by <code class=\"inline-code\">synchronous_commit</code> on the primary. Its default is <code class=\"inline-code\">on</code>. The table follows the documentation's table of synchronous_commit modes:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "synchronous_commit",
+      "Commit waits until",
+      "Survives primary crash",
+      "Survives standby PostgreSQL crash",
+      "Survives standby OS crash",
+      "Visible to queries on standby"
+     ],
+     [
+      "remote_apply",
+      "Standby has flushed and replayed the commit",
+      "Yes",
+      "Yes",
+      "Yes",
+      "Yes"
+     ],
+     [
+      "on (default)",
+      "Standby has flushed the commit to disk",
+      "Yes",
+      "Yes",
+      "Yes",
+      "Not guaranteed"
+     ],
+     [
+      "remote_write",
+      "Standby has written the commit to its operating system",
+      "Yes",
+      "Yes",
+      "No",
+      "Not guaranteed"
+     ],
+     [
+      "local",
+      "Only the local flush on the primary",
+      "Yes",
+      "No",
+      "No",
+      "No"
+     ],
+     [
+      "off",
+      "Nothing (the flush happens shortly after)",
+      "No (last commits may be lost)",
+      "No",
+      "No",
+      "No"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If <code class=\"inline-code\">synchronous_standby_names</code> is empty, there are no synchronous standbys, and remote_apply, remote_write and local all behave like <code class=\"inline-code\">on</code>: they wait only for the local flush. That is why every primary you built so far was asynchronous even though synchronous_commit was already <code class=\"inline-code\">on</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Which standbys count?</b> The setting <code class=\"inline-code\">synchronous_standby_names</code> on the primary lists them by name. The name is the <code class=\"inline-code\">application_name</code> the standby sends in its connection string, <code class=\"inline-code\">primary_conninfo</code>. A standby whose name is not in the list stays asynchronous. Only standbys connected directly to the primary can be synchronous; the primary knows nothing about cascaded standbys further down. A standby also has to finish catching up (state <code class=\"inline-code\">streaming</code>, not <code class=\"inline-code\">catchup</code>) before it can become synchronous."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>What it costs.</b> Every commit now waits at least one network round trip between primary and standby. Read-only transactions and rollbacks do not wait. While a transaction waits, it keeps its row locks, so other sessions can queue behind it. And the big one: if no synchronous standby is available, commits do not fail with an error. They wait, for as long as it takes. Part C shows this happening and how to recover."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "Asynchronous",
+      "Synchronous"
+     ],
+     [
+      "Data loss on failover",
+      "Possible: whatever the standby had not received",
+      "None for acknowledged commits, unless primary and synchronous standby fail together"
+     ],
+     [
+      "Commit latency",
+      "Local disk flush only",
+      "Local flush plus a round trip to the standby (more for remote_apply)"
+     ],
+     [
+      "If the standby goes down",
+      "Primary carries on, WAL piles up in the slot",
+      "Commits hang until a synchronous standby is back or the setting is changed"
+     ],
+     [
+      "Where it fits",
+      "Standbys far away, reporting replicas, most workloads",
+      "Payments, orders, anything where losing an acknowledged commit is unacceptable, with standbys on a fast network"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part A: Give each standby a name",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Check the current mode on the primary",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), as the postgres OS user. The view <code class=\"inline-code\">pg_stat_replication</code> has one row per connected standby. <code class=\"inline-code\">sync_priority</code> and <code class=\"inline-code\">sync_state</code> show the replication mode."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT application_name, client_addr, state, sync_priority, sync_state FROM pg_stat_replication;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name | client_addr |   state   | sync_priority | sync_state \n------------------+-------------+-----------+---------------+------------\n 18/main          | 10.0.0.12   | streaming |             0 | async\n 18/main          | 10.0.0.13   | streaming |             0 | async\n(2 rows)",
+    "caption": "Output (application_name and client_addr adapted to separate hosts; see note below)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both standbys are <code class=\"inline-code\">async</code>, as expected. Notice the problem in the first column: both standbys report the same name. When <code class=\"inline-code\">primary_conninfo</code> has no application_name, a standby uses its <code class=\"inline-code\">cluster_name</code>, and Ubuntu sets cluster_name to the version and cluster, <code class=\"inline-code\">18/main</code>, on every server. You cannot pick one standby out of two that share a name, so the next step gives each one its own."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check the two settings that matter on the primary:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT name, setting, context FROM pg_settings WHERE name IN ('synchronous_standby_names','synchronous_commit','cluster_name') ORDER BY name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "           name            | setting |  context   \n---------------------------+---------+------------\n cluster_name              | 18/main | postmaster\n synchronous_commit        | on      | user\n synchronous_standby_names |         | sighup\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">synchronous_standby_names</code> is empty (the default), so replication is asynchronous. Its context <code class=\"inline-code\">sighup</code> means a reload is enough to change it. <code class=\"inline-code\">synchronous_commit</code> has context <code class=\"inline-code\">user</code>: any session can change it, which Part E uses."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "On the single test machine the standbys were clusters named db2 and db3, so they reported 18/db2 and 18/db3. On separate Ubuntu servers each standby is cluster 18 main and reports 18/main, as shown above."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Set application_name on each standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby db2, as the postgres OS user. In Part 33, pg_basebackup -R wrote a long <code class=\"inline-code\">primary_conninfo</code> into postgresql.auto.conf. Replace it with a short one that adds <code class=\"inline-code\">application_name=db2</code>. ALTER SYSTEM writes to postgresql.auto.conf for you, and a reload applies it: when primary_conninfo changes, the WAL receiver restarts with the new value."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"ALTER SYSTEM SET primary_conninfo = 'host=10.0.0.11 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db2';\"\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER SYSTEM\n pg_reload_conf \n----------------\n t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Connection keyword",
+      "What it does"
+     ],
+     [
+      "host=10.0.0.11 port=5432",
+      "Where the primary listens"
+     ],
+     [
+      "user=replicator",
+      "The role with the REPLICATION attribute from Part 33"
+     ],
+     [
+      "passfile=/var/lib/postgresql/.pgpass",
+      "File that holds the replicator password, so it is not written in the config"
+     ],
+     [
+      "application_name=db2",
+      "The name this standby reports to the primary; synchronous_standby_names matches against it"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Do the same on db3 with application_name=db3. Keep primary_slot_name as it is; it is a separate setting and does not change."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check the standby's log to see the receiver reconnect:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -4 /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  parameter \"primary_conninfo\" changed to \"host=10.0.0.11 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db2\"\nLOG:  WAL receiver process shutdown requested\nFATAL:  terminating walreceiver process due to administrator command\nLOG:  started streaming WAL from primary at 0/4000000 on timeline 1",
+    "caption": "Output (timestamps and process IDs removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The FATAL line is normal here: it is the old WAL receiver being stopped on purpose. The last line shows the new one streaming again."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify on the primary (db1):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT application_name, state, sync_priority, sync_state FROM pg_stat_replication ORDER BY application_name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sync_priority | sync_state \n------------------+-----------+---------------+------------\n db2              | streaming |             0 | async\n db3              | streaming |             0 | async\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each standby now has its own name. Nothing else changed: both are still asynchronous."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part B: Turn on synchronous replication",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Set synchronous_standby_names on the primary",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1). Edit /etc/postgresql/18/main/postgresql.conf and find the line in the replication section:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before (default: empty, synchronous replication off)\n#synchronous_standby_names = ''\t# standby servers that provide sync rep\n\n# after\nsynchronous_standby_names = 'FIRST 1 (db2)'\t# standby servers that provide sync rep",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Part of the value",
+      "What it means"
+     ],
+     [
+      "FIRST",
+      "Priority-based: the standbys earliest in the list are synchronous. FIRST is optional."
+     ],
+     [
+      "1",
+      "num_sync: how many synchronous standbys each commit waits for. Must be greater than zero."
+     ],
+     [
+      "(db2)",
+      "The application_name values that may be synchronous, in priority order"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The setting can only be set in postgresql.conf (or on the server command line), and a reload applies it. No restart is needed."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT application_name, state, sync_priority, sync_state FROM pg_stat_replication ORDER BY application_name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_reload_conf \n----------------\n t\n(1 row)\n\n application_name |   state   | sync_priority | sync_state \n------------------+-----------+---------------+------------\n db2              | streaming |             1 | sync\n db3              | streaming |             0 | async\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db2 is now <code class=\"inline-code\">sync</code> with priority 1. db3 is not in the list, so it stays asynchronous. The primary's log confirms it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  parameter \"synchronous_standby_names\" changed to \"FIRST 1 (db2)\"\nLOG:  standby \"db2\" is now a synchronous standby with priority 1",
+    "caption": "Output from /var/log/postgresql/postgresql-18-main.log (timestamps removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On a server managed by systemd, <code class=\"inline-code\">sudo systemctl reload postgresql@18-main</code> does the same as pg_reload_conf()."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Undo:</b> put the # back in front of the line (or set it to <code class=\"inline-code\">''</code>) and reload. Both standbys go back to async straight away."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Commit a change and confirm the standby has it",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), create a small payments table in a test database and insert a row. With db2 synchronous, this COMMIT returns only after db2 has flushed the commit record to its disk."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"CREATE DATABASE shop;\"\nsudo -u postgres psql -d shop",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE payments (\n    payment_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    order_id   int           NOT NULL,\n    amount     numeric(10,2) NOT NULL,\n    paid_at    timestamptz   NOT NULL DEFAULT now()\n);\n\nINSERT INTO payments (order_id, amount)\nVALUES (1001, 2499.00)\nRETURNING payment_id, order_id, amount;",
+    "caption": "Run in psql on db1, database shop"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount  \n------------+----------+---------\n          1 |     1001 | 2499.00\n(1 row)\n\nINSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify on the standby (db2), as the postgres OS user:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"SELECT payment_id, order_id, amount FROM payments;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount  \n------------+----------+---------\n          1 |     1001 | 2499.00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You can also compare positions on the primary. On a quiet system all four LSNs for the synchronous standby match the primary's current WAL position:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -x -c \"SELECT application_name, sent_lsn, write_lsn, flush_lsn, replay_lsn, sync_state FROM pg_stat_replication WHERE application_name = 'db2';\" -c \"SELECT pg_current_wal_lsn();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]----+----------\napplication_name | db2\nsent_lsn         | 0/44573E8\nwrite_lsn        | 0/44573E8\nflush_lsn        | 0/44573E8\nreplay_lsn       | 0/44573E8\nsync_state       | quorum\n\n-[ RECORD 1 ]------+----------\npg_current_wal_lsn | 0/44573E8",
+    "caption": "Output (captured later in the session, after Part D, so sync_state shows quorum)"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "With the default <code class=\"inline-code\">on</code>, PostgreSQL waits for flush_lsn, not replay_lsn. On a busy standby a query run right after the commit can, for a short moment, still not see the new row. If your application reads from the standby straight after writing, use <code class=\"inline-code\">remote_apply</code> for those transactions (Part E)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part C: When the synchronous standby goes down",
+    "level": 2
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Steps 5 and 6 stop a synchronous standby on purpose so you can see the effect. Do this only on a test setup. On a production primary with a single synchronous standby, every write transaction would stop until you act."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Stop db2 and watch a commit wait",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the standby (db2), stop PostgreSQL:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_ctlcluster 18 main stop",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now, on the primary (db1), insert another payment in one terminal:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (1002, 799.00);\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The command does not return. In a second terminal on db1, look for sessions waiting for the standby. The wait event <code class=\"inline-code\">SyncRep</code> means \"waiting for confirmation from a remote server during synchronous replication\"."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pid, state, wait_event_type, wait_event, left(query, 60) AS query FROM pg_stat_activity WHERE wait_event = 'SyncRep';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pid  | state  | wait_event_type | wait_event |                            query                             \n------+--------+-----------------+------------+--------------------------------------------------------------\n 2765 | active | IPC             | SyncRep    | INSERT INTO payments (order_id, amount) VALUES (1002, 799.00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The row is already written and flushed on db1, but PostgreSQL holds the commit back from everyone until a synchronous standby confirms it. You can see this by querying the primary from another session, and the asynchronous standby db3:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# on db1\nsudo -u postgres psql -d shop -c \"SELECT payment_id, order_id, amount FROM payments ORDER BY payment_id;\"\n# on db3\nsudo -u postgres psql -d shop -c \"SELECT payment_id, order_id, amount FROM payments ORDER BY payment_id;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-- db1\n payment_id | order_id | amount  \n------------+----------+---------\n          1 |     1001 | 2499.00\n(1 row)\n\n-- db3\n payment_id | order_id | amount  \n------------+----------+---------\n          1 |     1001 | 2499.00\n          2 |     1002 |  799.00\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This surprises many people. db3 is asynchronous, so it received and replayed the WAL as usual and already shows payment 2. On db1 the transaction is not yet visible to other sessions because its commit is still waiting for db2."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Release the waiting session safely",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You have three choices: bring db2 back, change synchronous_standby_names and reload, or cancel the wait. Cancelling is what happens when an application times out or a user presses Ctrl+C. On db1:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_cancel_backend(2765);\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_cancel_backend \n-------------------\n t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The waiting session in the first terminal then prints:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "WARNING:  canceling wait for synchronous replication due to user request\nDETAIL:  The transaction has already committed locally, but might not have been replicated to the standby.\nINSERT 0 1",
+    "caption": "Output in the first terminal"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Read the DETAIL line carefully. Cancelling does not roll anything back: the payment is committed on db1, it just was not confirmed by a synchronous standby. An application that treats this as a failure and retries would insert the payment twice. The documentation adds a related point: if the primary restarts while commits are waiting, those transactions are marked fully committed once it recovers."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The real fix is to stop having a single point of failure. The documentation's advice is to keep as many synchronous standbys as requested by naming extra candidates, and if you really cannot, to lower the number or disable synchronous replication and reload on the primary."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Add a second candidate with FIRST",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), with db2 still stopped, list db3 as a backup candidate in /etc/postgresql/18/main/postgresql.conf and reload:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\nsynchronous_standby_names = 'FIRST 1 (db2)'\n\n# after\nsynchronous_standby_names = 'FIRST 1 (db2, db3)'",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT application_name, state, sync_priority, sync_state FROM pg_stat_replication ORDER BY application_name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sync_priority | sync_state \n------------------+-----------+---------------+------------\n db3              | streaming |             2 | sync\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With db2 gone, db3 (priority 2) has become the synchronous standby, and inserts on db1 return normally again. Now start db2 again (on db2: sudo pg_ctlcluster 18 main start) and check on db1:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sync_priority | sync_state \n------------------+-----------+---------------+------------\n db2              | streaming |             1 | sync\n db3              | streaming |             2 | potential\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "As soon as db2 is streaming again it takes back the synchronous role, because it is first in the list. db3 becomes <code class=\"inline-code\">potential</code>: asynchronous now, but ready to take over immediately if db2 fails."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part D: Quorum commit with ANY",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Wait for any one of two standbys",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "FIRST always prefers the standbys at the front of the list. <code class=\"inline-code\">ANY</code> treats the listed standbys as equals and waits for replies from at least the given number of them, whichever answer first. On the primary (db1):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\nsynchronous_standby_names = 'FIRST 1 (db2, db3)'\n\n# after\nsynchronous_standby_names = 'ANY 1 (db2, db3)'",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT application_name, state, sync_priority, sync_state FROM pg_stat_replication ORDER BY application_name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sync_priority | sync_state \n------------------+-----------+---------------+------------\n db2              | streaming |             1 | quorum\n db3              | streaming |             1 | quorum\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both standbys are <code class=\"inline-code\">quorum</code> candidates. sync_priority has no effect in quorum mode. To check it, stop db2 again and insert on db1:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (1004, 350.00);\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The insert returns at once because db3 alone satisfies ANY 1. Start db2 again afterwards."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "FIRST n (list)",
+      "ANY n (list)"
+     ],
+     [
+      "How standbys are chosen",
+      "The first n connected standbys in list order",
+      "Any n of the listed standbys"
+     ],
+     [
+      "sync_state values",
+      "sync, potential",
+      "quorum"
+     ],
+     [
+      "Commit waits for",
+      "The n current synchronous standbys",
+      "The fastest n replies from the list"
+     ],
+     [
+      "Good for",
+      "A preferred standby (same data centre) with a backup",
+      "Several equal standbys; a slow one does not slow commits"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Standbys that are connected but not named in the list stay <code class=\"inline-code\">async</code> in both methods. The special name <code class=\"inline-code\">*</code> matches any standby. Names are compared with application_name without regard to case."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part E: Choose durability per transaction",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Synchronous replication is set up on the primary, but each transaction decides how much it waits, because synchronous_commit can be changed by any user at any time. The documentation's example: 10% of changes are important customer details, 90% are chat messages the business can survive losing. Make only the important 10% wait."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Skip the wait for one transaction",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the primary (db1), in psql connected to shop. For this test both standbys were stopped, so a normal commit would hang:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\timing on\nBEGIN;\nSET LOCAL synchronous_commit = local;\nINSERT INTO payments (order_id, amount) VALUES (1005, 120.00);\nCOMMIT;\nSHOW synchronous_commit;",
+    "caption": "Run in psql on db1, database shop"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Timing is on.\nBEGIN\nTime: 0.276 ms\nSET\nTime: 0.116 ms\nINSERT 0 1\nTime: 0.818 ms\nCOMMIT\nTime: 0.527 ms\n synchronous_commit \n--------------------\n on\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The COMMIT returned immediately even with no standby running, because <code class=\"inline-code\">local</code> waits only for the flush on db1. <code class=\"inline-code\">SET LOCAL</code> lasts until the end of the transaction, so SHOW afterwards is back to <code class=\"inline-code\">on</code>. The timings come from a test machine and only show that nothing waited; they are not a benchmark."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A wrong value is rejected with the list of valid ones:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  invalid value for parameter \"synchronous_commit\": \"maybe\"\nHINT:  Available values: local, remote_write, remote_apply, on, off.",
+    "caption": "Output of SET synchronous_commit = maybe;"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Set a default for a role or database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For a whole application, set the default on its login role (or with ALTER DATABASE on a database). On db1, as postgres:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE app_logger LOGIN;\nALTER ROLE app_logger SET synchronous_commit = local;\n\\drds app_logger",
+    "caption": "Run in psql on db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                 List of settings\n    Role    | Database |         Settings         \n------------+----------+--------------------------\n app_logger |          | synchronous_commit=local\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "New sessions of app_logger now commit without waiting for standbys, while every other role keeps the safe default. Undo with <code class=\"inline-code\">ALTER ROLE app_logger RESET synchronous_commit;</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Which level to use: <code class=\"inline-code\">on</code> for money and orders; <code class=\"inline-code\">remote_apply</code> when the application reads its own writes from a standby; <code class=\"inline-code\">remote_write</code> when you accept losing data only if the standby's operating system crashes too, for a shorter wait; <code class=\"inline-code\">local</code> or <code class=\"inline-code\">off</code> for data you can lose. <code class=\"inline-code\">off</code> can lose the last few commits if the primary crashes (at most about three times wal_writer_delay, 200 ms by default), but unlike fsync = off it never corrupts the database."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "All standbys show async and every commit hangs",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The name in synchronous_standby_names does not match any application_name. Here the list said dbtwo instead of db2:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sync_priority | sync_state \n------------------+-----------+---------------+------------\n db2              | streaming |             0 | async\n db3              | streaming |             0 | async\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No standby is synchronous, so commits wait with wait_event SyncRep forever. Compare the list with the application_name column of pg_stat_replication (remember the Ubuntu default 18/main), fix the spelling and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "invalid value for parameter \"synchronous_standby_names\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  invalid value for parameter \"synchronous_standby_names\": \"FIRST 1 (db-2)\"\nDETAIL:  syntax error at or near \"-\"",
+    "caption": "Output of ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 (db-2)';"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each name must be a valid SQL identifier. Use letters, digits and underscores, or double-quote the name inside the value. A name that is literally FIRST or ANY must be double-quoted as well."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Editing postgresql.conf has no effect",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "ALTER SYSTEM writes to postgresql.auto.conf in the data directory, which is read after postgresql.conf and wins. Find where the active value comes from:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT name, setting, sourcefile, sourceline FROM pg_settings WHERE name = 'synchronous_standby_names';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "           name            |     setting     |                    sourcefile                    | sourceline \n---------------------------+-----------------+--------------------------------------------------+------------\n synchronous_standby_names | FIRST 1 (dbtwo) | /var/lib/postgresql/18/main/postgresql.auto.conf |          3\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Remove the override with <code class=\"inline-code\">ALTER SYSTEM RESET synchronous_standby_names;</code> and reload; the value from /etc/postgresql/18/main/postgresql.conf then applies. Pick one place for this setting and stick to it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Other mistakes",
+    "level": 3
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Setting synchronous_standby_names on the standby.</b> It is read on the primary only. (After a failover, the new primary needs it, which Part 36 deals with.)",
+      "items": []
+     },
+     {
+      "content": "<b>One synchronous standby and no plan.</b> Maintenance on that standby stops all writes. Name at least one more candidate, or use ANY with two or more standbys.",
+      "items": []
+     },
+     {
+      "content": "<b>Expecting reads on the standby to see the commit at once.</b> With on, the standby has the WAL on disk but may not have replayed it yet. Use remote_apply for read-your-writes.",
+      "items": []
+     },
+     {
+      "content": "<b>wal_receiver_status_interval = 0 on a synchronous standby.</b> The documentation says a standby sends a reply each time it writes a batch of WAL to disk, unless this setting is zero. A synchronous standby needs those replies to release commits, so keep the default (10s).",
+      "items": []
+     },
+     {
+      "content": "<b>Treating the cancel WARNING as a rollback.</b> The transaction is committed locally. Make retries idempotent, for example with an ON CONFLICT on a business key.",
+      "items": []
+     },
+     {
+      "content": "<b>Rebuilding a standby while commits wait.</b> The documentation warns that pg_backup_start() and pg_backup_stop() must then run with synchronous_commit = off, or they wait forever for the standby.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "With db2 and db3 streaming, configure the primary so that commits wait for both standbys, and check the result in pg_stat_replication.",
+      "items": []
+     },
+     {
+      "content": "Then make a single INSERT on db1 succeed while db3 is stopped, without changing postgresql.conf.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "Answer: 1. Set <code class=\"inline-code\">synchronous_standby_names = 'FIRST 2 (db2, db3)'</code> (or <code class=\"inline-code\">'ANY 2 (db2, db3)'</code>) and run SELECT pg_reload_conf(); pg_stat_replication shows both as sync (or both as quorum). 2. Run the insert in a transaction with <code class=\"inline-code\">SET LOCAL synchronous_commit = local;</code> before it. Without that, the insert waits because only one of the two required standbys is available."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# db1: check replication mode of each standby\nsudo -u postgres psql -c \"SELECT application_name, client_addr, state, sync_priority, sync_state FROM pg_stat_replication;\"\n\n# db2 (and db3 with its own name): give the standby a unique application_name\nsudo -u postgres psql -c \"ALTER SYSTEM SET primary_conninfo = 'host=10.0.0.11 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db2';\"\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\n\n# db1: in /etc/postgresql/18/main/postgresql.conf choose one of:\n#   synchronous_standby_names = 'FIRST 1 (db2)'\n#   synchronous_standby_names = 'FIRST 1 (db2, db3)'\n#   synchronous_standby_names = 'ANY 1 (db2, db3)'\n# then reload (no restart needed)\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\n\n# db1: find sessions waiting for a synchronous standby\nsudo -u postgres psql -c \"SELECT pid, wait_event, left(query, 60) FROM pg_stat_activity WHERE wait_event = 'SyncRep';\"\n\n# db1: release one waiting session (it stays committed locally)\nsudo -u postgres psql -c \"SELECT pg_cancel_backend(<pid>);\"\n\n# db1: see where the active value comes from (postgresql.conf or postgresql.auto.conf)\nsudo -u postgres psql -c \"SELECT name, setting, sourcefile FROM pg_settings WHERE name = 'synchronous_standby_names';\"\n\n# db1: per transaction (in psql): BEGIN; SET LOCAL synchronous_commit = local; ... COMMIT;\n# db1: per role\nsudo -u postgres psql -c \"ALTER ROLE app_logger SET synchronous_commit = local;\"\n\n# db1: undo, back to asynchronous: comment out synchronous_standby_names, then\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Streaming replication is asynchronous by default; acknowledged commits can be lost on failover",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "synchronous_standby_names on the primary turns synchronous replication on, and a reload applies it",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Standbys are matched by application_name; set a unique one in primary_conninfo, because Ubuntu standbys all default to 18/main",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "synchronous_commit decides what a commit waits for: remote_apply, on, remote_write, local or off",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "FIRST n gives sync and potential standbys in priority order; ANY n waits for any n replies (quorum)",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "If no synchronous standby is available, commits wait with wait_event SyncRep; name extra candidates so that never happens",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "A cancelled wait leaves the transaction committed locally",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use SET LOCAL or ALTER ROLE ... SET synchronous_commit to make only important writes wait",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 36 we use these standbys for failover and switchover, promoting a standby with pg_promote and bringing the old primary back with pg_rewind."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your PostgreSQL standby is streaming fine. A failover can still lose committed payments. Here is why.\n\nStreaming replication is asynchronous by default. The primary says COMMIT before the standby has the data. Part 35 of my PostgreSQL DBA series shows how to change that, and what it costs.\n\n→ synchronous_standby_names on the primary turns it on. A reload is enough, no restart.\n→ Standbys are matched by application_name. On Ubuntu every standby defaults to 18/main, so give each one its own name in primary_conninfo.\n→ FIRST 1 (db2, db3) keeps db3 as a backup; ANY 1 (db2, db3) waits for whichever answers first.\n→ If no synchronous standby is left, commits do not fail. They wait, with wait_event SyncRep.\n→ synchronous_commit can be set per transaction: SET LOCAL synchronous_commit = local for data you can afford to lose.\n\nEvery output in the tutorial comes from a real PostgreSQL 18 primary with two standbys.\n\nDo you run synchronous replication in production, or accept a small loss window for faster commits?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "Synchronous vs Asynchronous Replication",
+    "body": "PostgreSQL DBA series, Part 35: data safety versus commit speed"
+   },
+   {
+    "title": "Async is the default",
+    "points": [
+     "Primary says COMMIT after its own disk flush",
+     "Standby gets the WAL a moment later",
+     "Failover can lose the newest commits"
+    ]
+   },
+   {
+    "title": "Name each standby",
+    "body": "Set application_name in primary_conninfo on each standby. Ubuntu standbys all default to 18/main.",
+    "code": "ALTER SYSTEM SET primary_conninfo =\n  'host=10.0.0.11 user=replicator\n   application_name=db2';\nSELECT pg_reload_conf();",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Turn it on at the primary",
+    "body": "In postgresql.conf, then reload. db2 becomes sync, db3 potential.",
+    "code": "-- postgresql.conf on db1\n-- synchronous_standby_names =\n--   'FIRST 1 (db2, db3)'\nSELECT application_name, sync_state\n  FROM pg_stat_replication;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "FIRST or ANY",
+    "points": [
+     "FIRST 1 (db2, db3): db2 preferred, db3 takes over",
+     "ANY 1 (db2, db3): any one reply is enough",
+     "Unlisted standbys stay async"
+    ]
+   },
+   {
+    "title": "No standby left? Commits wait",
+    "points": [
+     "Sessions show wait_event SyncRep",
+     "Cancelling leaves the row committed locally",
+     "Fix: name another candidate and reload"
+    ]
+   },
+   {
+    "title": "Wait only when it matters",
+    "code": "BEGIN;\nSET LOCAL synchronous_commit = local;\nINSERT INTO chat_messages (body)\n  VALUES ('hello');\nCOMMIT;",
+    "lang": "postgresql",
+    "body": "Payments keep the default on; low-value writes skip the wait."
+   }
+  ]
+ }
+}
