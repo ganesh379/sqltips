@@ -162,7 +162,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain integrity enforcement, deferrable constraints and indexing implications.
   - Format: Constraint diagram · Level: Beginner
   - Hook: Let the database protect data quality.
-- [ ] Ep 038 | 2026-12-11 | Views and Materialized Views
+- [x] Ep 038 | 2026-12-11 | Views and Materialized Views (posted 2026-12-11 13:00, Buffer 6b1a3b6b563a660e279e0dfe)
   - Objective: Compare stored query definitions with persisted results; refresh behavior and use cases.
   - Format: Before/after animation · Level: Intermediate
   - Hook: A view is not a saved copy of the data.
