@@ -1,0 +1,1403 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 36: Failover and Switchover with pg_rewind",
+ "slug": "postgresql-dba-part-36-failover-switchover-pg-rewind",
+ "category": "postgresql",
+ "description": "Switch over and fail over PostgreSQL 18 on Ubuntu: promote a standby with pg_promote, avoid split brain, and rejoin the old primary with pg_rewind.",
+ "focusKeyword": "postgresql failover",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "failover",
+  "pg-rewind",
+  "high-availability"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-18-pg-basebackup/",
+  "/posts/postgresql/postgresql-dba-part-20-point-in-time-recovery/",
+  "/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 26.3 Failover",
+   "url": "https://www.postgresql.org/docs/18/warm-standby-failover.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_rewind",
+   "url": "https://www.postgresql.org/docs/18/app-pgrewind.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 26.2 Log-Shipping Standby Servers",
+   "url": "https://www.postgresql.org/docs/18/warm-standby.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: System Administration Functions (pg_promote, replication slot functions)",
+   "url": "https://www.postgresql.org/docs/18/functions-admin.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_ctl (promote, shutdown modes)",
+   "url": "https://www.postgresql.org/docs/18/app-pg-ctl.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Write Ahead Log settings (wal_log_hints, full_page_writes, recovery_target_timeline)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-wal.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Replication settings (primary_conninfo, primary_slot_name)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: initdb (data checksums enabled by default)",
+   "url": "https://www.postgresql.org/docs/18/app-initdb.html"
+  },
+  {
+   "title": "PostgreSQL 16 release notes (promote_trigger_file removed)",
+   "url": "https://www.postgresql.org/docs/16/release-16.html"
+  }
+ ],
+ "reviewNotes": "Series part 36. Publish Part 35 first (Part 35 is named without a link and is not in related; Parts 28-35 are still drafts, latest live part is 27). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5, from apt.postgresql.org) on Ubuntu 24.04.5 LTS. Sandbox note: the Ubuntu archive is blocked, so liburing2 could not be installed; postgresql-18 was installed from the PGDG debs with dpkg and a local stub liburing.so.2 (io_method = worker, io_uring never used). Setup: two clusters on one machine, 18 main (port 5432) as db1 and 18 db2 (port 5433, built with pg_basebackup -R -X stream -C -S db2_slot) as db2, connected over 127.0.0.1. EDITORIAL SUBSTITUTIONS in outputs: 127.0.0.1 -> 10.0.0.11/10.0.0.12 and port 5433 -> 5432 in conninfo strings; db2's cluster name/paths (18 db2, /var/lib/postgresql/18/db2) shown as 18 main and /var/lib/postgresql/18/main; db2 commands written as 'pg_ctlcluster 18 main ...' (run as 'pg_ctlcluster 18 db2 ...'); log lines have timestamps and PIDs removed; pg_lsclusters output shows only the relevant 18 line (the sandbox also had an unrelated stopped 16 cluster). The full sequence was run twice: Steps 4-6 outputs (LSNs 0/345D6xx and the 00000002.history content) come from the first run, where the replay gap was exactly 0; in the second run the gap was 176 bytes at that moment. All other outputs come from the second, complete run. Both runs gave the same structure. NOT RUN: systemctl commands (no systemd in sandbox; the equivalent pg_ctlcluster start/stop was used); pg_hba.conf lines for 10.0.0.x and the 10.0.0.x .pgpass file (sandbox used 127.0.0.1 rules that already existed); the 'target server needs to use either data checksums or \"wal_log_hints = on\"' error was not triggered (checksums are on) but the text is taken verbatim from the pg_rewind 18.7 binary's strings; the 'replication slot does not exist' message was triggered for real with a wrong slot name. VERIFIED FINDINGS worth checking: (1) pg_rewind on a crashed target on Ubuntu fails with 'could not access the server configuration file ... postgresql.conf' unless --config-file is passed (real output); with --config-file it ran crash recovery and rewound. (2) pg_rewind -R writes a primary_conninfo using the --source-server role (rewind_user) and the file copied from the source still had the source's primary_slot_name; starting with it gave 'fe_sendauth: no password supplied' (real). (3) Right after pg_promote(), pg_control_checkpoint() still showed timeline 1 because the end-of-recovery checkpoint is spread; the WAL file name showed 00000002 (real). (4) Identity gaps of 32 after promotion (real). Length: about 4,400 words counting code blocks (prose is near the 3,200 upper limit) because the part covers both switchover and failover in 18 steps; Part B and Part C could be split if you prefer. Documentation followed: PostgreSQL 18 (/docs/18/). The practice-exercise answer's second task wording is guidance, please review it.",
+ "generatedAt": "2026-12-10T12:54:39Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 36 of the PostgreSQL DBA series. A <b>switchover</b> is a planned role swap: you stop the primary on purpose and promote the standby, with no data lost. A <b>failover</b> is the emergency version: the primary has died, and you promote the standby to keep the application running. PostgreSQL gives you one tool for the promotion itself, <code class=\"inline-code\">pg_promote()</code> (or <code class=\"inline-code\">pg_ctl promote</code>), and one tool for the cleanup afterwards, <b>pg_rewind</b>, which turns the old primary into a standby of the new one without copying the whole database again."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "By the end of this part you will be able to run a clean switchover between two servers, promote a standby after a crash, recognise a split brain, and use pg_rewind to bring the old primary back as a standby. In Part 35 (Synchronous vs asynchronous replication) we chose how much data a failover may lose. Here we perform the failover. Every output below is real, captured from PostgreSQL 18 while the steps were run."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "The difference between switchover and failover, and why timelines change on promotion",
+      "items": []
+     },
+     {
+      "content": "How to do a planned switchover with zero data loss, step by step",
+      "items": []
+     },
+     {
+      "content": "How to promote a standby with pg_promote() and with pg_ctlcluster ... promote",
+      "items": []
+     },
+     {
+      "content": "What a split brain is, and how to spot one in the logs",
+      "items": []
+     },
+     {
+      "content": "How to use pg_rewind to rejoin the old primary as a standby, including two traps on Ubuntu",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 33 to 35: a primary <b>db1</b> (10.0.0.11) and a streaming standby <b>db2</b> (10.0.0.12), both Ubuntu with PostgreSQL 18 from the PGDG repository, cluster \"18 main\" on port 5432. db2 was built with <code class=\"inline-code\">pg_basebackup -R -C -S db2_slot</code>, as in <a href=\"/posts/postgresql/postgresql-dba-part-18-pg-basebackup/\">Part 18</a> and Part 33.",
+      "items": []
+     },
+     {
+      "content": "The replication role <code class=\"inline-code\">replicator</code> and a <code class=\"inline-code\">~/.pgpass</code> file for the postgres OS user (Part 33). db2 has <code class=\"inline-code\">application_name=db2</code> in its primary_conninfo (Part 35).",
+      "items": []
+     },
+     {
+      "content": "Replication in asynchronous mode for the lab. If you kept Part 35's <code class=\"inline-code\">synchronous_standby_names</code> on db1, clear it and reload first, or commits on the new primary may wait for a standby that is down.",
+      "items": []
+     },
+     {
+      "content": "A lab, not production. Part C crashes a primary on purpose. One machine with two clusters (for example a second cluster on port 5433) works fine for practice.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A standby is a server in permanent recovery: it replays WAL (the notebook PostgreSQL writes in before changing the data files, Part 15) that it receives from the primary, and it refuses writes. <b>Promotion</b> ends recovery. The standby replays whatever WAL it already has, then opens for reads and writes. It does not try to contact the old primary again."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "At promotion PostgreSQL starts a new <b>timeline</b>. A timeline is a numbered branch of history. Think of a story that splits: up to the promotion point, db1 and db2 share the same history (timeline 1). After it, the new primary writes chapter 2 on timeline 2. PostgreSQL records the branch point in a small history file such as <code class=\"inline-code\">00000002.history</code> in pg_wal, and the timeline number becomes the first 8 hex digits of every new WAL file name. You met timelines in <a href=\"/posts/postgresql/postgresql-dba-part-20-point-in-time-recovery/\">Part 20</a>; promotion creates them the same way PITR does."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEFORE                                    AFTER PROMOTION\nprimary db1 (10.0.0.11:5432)              db1: stopped or crashed (old timeline 1)\n   | WAL stream, timeline 1               primary db2 (10.0.0.12:5432), timeline 2\n   v                                         | WAL stream, timeline 2\nstandby db2 (10.0.0.12:5432)                 v\n                                          standby db1 (after it is rejoined)",
+    "caption": "The two servers before and after a switchover or failover"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Switchover vs failover.</b> In a switchover, db1 is shut down cleanly first. A clean shutdown sends every remaining WAL record to connected standbys before the server stops, so db2 has everything and db1 can follow db2 straight away. In a failover, db1 dies without warning. db1 may have written WAL that never reached db2. Its history now disagrees with the new primary's history, and it cannot follow db2 until those extra changes are undone."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "Switchover",
+      "Failover"
+     ],
+     [
+      "When",
+      "Planned: OS patching, hardware move, failover test",
+      "Unplanned: primary crashed or unreachable"
+     ],
+     [
+      "Old primary",
+      "Shut down cleanly first",
+      "Crashed, or still running somewhere"
+     ],
+     [
+      "Data loss",
+      "None",
+      "Possible with asynchronous replication"
+     ],
+     [
+      "Rejoin old primary",
+      "Usually just add standby.signal",
+      "Usually needs pg_rewind (or a new base backup)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>pg_rewind</b> fixes the second case. It connects to the new primary, reads the old primary's WAL back to the point where the timelines split, and copies only the data blocks that changed after that point, plus all other files. On a large database that is much faster than a new base backup. The changes made on the old primary after the split are thrown away."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Split brain</b> is the real danger. If the old primary starts again as a primary while the new one is running, both accept writes and you have two different databases with the same name. The documentation calls the protection STONITH (Shoot The Other Node In The Head): you need a way to make sure the old primary is fenced off. PostgreSQL itself does not detect a failed primary or move IP addresses; that is the job of a tool such as Patroni (Part 38) or your own scripts."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part A: Prepare both servers for a role change",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Check which server is the primary, and its timeline",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1 and then on db2, as the postgres OS user. <code class=\"inline-code\">pg_is_in_recovery()</code> returns false on a primary and true on a standby. <code class=\"inline-code\">pg_control_checkpoint()</code> returns the timeline of the last checkpoint."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_is_in_recovery(), (SELECT timeline_id FROM pg_control_checkpoint()) AS timeline;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_is_in_recovery | timeline \n-------------------+----------\n f                 |        1\n(1 row)",
+    "caption": "Output on db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_is_in_recovery | timeline \n-------------------+----------\n t                 |        1\n(1 row)",
+    "caption": "Output on db2"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db1 is the primary, db2 is the standby, and both are on timeline 1. Write these down before every role change; it is the easiest way to spot mistakes later."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Check the pg_rewind requirements",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1 and db2. pg_rewind needs the target server to have either <b>data checksums</b> or <code class=\"inline-code\">wal_log_hints = on</code>, and <code class=\"inline-code\">full_page_writes = on</code>. Both are needed because pg_rewind must see every changed page in the WAL, even pages changed only by hint-bit updates."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT name, setting, context FROM pg_settings WHERE name IN ('data_checksums','wal_log_hints','full_page_writes') ORDER BY name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       name       | setting |  context   \n------------------+---------+------------\n data_checksums   | on      | internal\n full_page_writes | on      | sighup\n wal_log_hints    | off     | postmaster\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "data_checksums is on, so pg_rewind will work even though wal_log_hints is off. New in PostgreSQL 18: initdb enables data checksums by default, so clusters created with <code class=\"inline-code\">pg_createcluster</code> on 18 have them. Clusters created on 17 or earlier (including ones upgraded with pg_upgrade) usually have checksums off. On those, set wal_log_hints in /etc/postgresql/18/main/postgresql.conf:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before (default: off)\n#wal_log_hints = off\t\t\t# also do full page writes of non-critical updates\n\n# after\nwal_log_hints = on",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "wal_log_hints can only be set at server start, so it needs <code class=\"inline-code\">sudo systemctl restart postgresql@18-main</code>. Do it on both servers now, during a maintenance window, not during a failover. Undo: set it back to off and restart."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Allow connections in both directions",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After a role swap, db1 will connect to db2 for replication, and pg_rewind will connect to db2 as a normal SQL user. pg_hba.conf lives in /etc, not in the data directory, so it is not replicated: add the lines on <b>both</b> servers. First create a dedicated role for pg_rewind on the primary (db1); it replicates to db2 like any other role. The documentation lists exactly these grants for a non-superuser pg_rewind role:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE USER rewind_user LOGIN PASSWORD 'Rewind_Pass_2026';\nGRANT EXECUTE ON function pg_catalog.pg_ls_dir(text, boolean, boolean) TO rewind_user;\nGRANT EXECUTE ON function pg_catalog.pg_stat_file(text, boolean) TO rewind_user;\nGRANT EXECUTE ON function pg_catalog.pg_read_binary_file(text) TO rewind_user;\nGRANT EXECUTE ON function pg_catalog.pg_read_binary_file(text, bigint, bigint, boolean) TO rewind_user;",
+    "caption": "Run in psql on db1 as postgres"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nGRANT\nGRANT\nGRANT\nGRANT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now, on db1 and on db2, add these lines to /etc/postgresql/18/main/pg_hba.conf above the existing host lines, and reload:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# TYPE  DATABASE     USER         ADDRESS         METHOD\nhost    replication  replicator   10.0.0.11/32    scram-sha-256\nhost    replication  replicator   10.0.0.12/32    scram-sha-256\nhost    postgres     rewind_user  10.0.0.11/32    scram-sha-256\nhost    postgres     rewind_user  10.0.0.12/32    scram-sha-256",
+    "caption": "/etc/postgresql/18/main/pg_hba.conf (on both servers)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres bash -c 'cat > ~/.pgpass <<EOF\n10.0.0.11:5432:replication:replicator:Repl_Pass_2026\n10.0.0.12:5432:replication:replicator:Repl_Pass_2026\n10.0.0.11:5432:postgres:rewind_user:Rewind_Pass_2026\n10.0.0.12:5432:postgres:rewind_user:Rewind_Pass_2026\nEOF\nchmod 600 ~/.pgpass'",
+    "caption": "On db1 and db2, as a sudo user"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This replaces the .pgpass file from Part 33 with one that covers both servers. The format is host:port:database:user:password; for replication connections the database field is the word replication. Verify with <code class=\"inline-code\">SELECT line_number, database, user_name, address, error FROM pg_hba_file_rules;</code> (Part 6): the new lines must appear with an empty error column. Undo: delete the lines and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part B: Planned switchover from db1 to db2",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Stop application writes and check the standby has caught up",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as postgres. Stop the application or point it at maintenance mode first; a switchover is quick, but writes during it will fail. Then compare the primary's current WAL position with what db2 has replayed:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -x -c \"SELECT application_name, state, sent_lsn, replay_lsn, pg_current_wal_lsn() AS primary_lsn, pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_gap_bytes FROM pg_stat_replication;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]----+----------\napplication_name | db2\nstate            | streaming\nsent_lsn         | 0/345D618\nreplay_lsn       | 0/345D618\nprimary_lsn      | 0/345D618\nreplay_gap_bytes | 0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A gap of 0 bytes and state streaming means db2 has replayed everything. If the gap is not zero, wait and run it again. A small gap right after a write is normal and closes within a second."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Stop db1 cleanly",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1. A normal stop uses <b>fast</b> mode: it rolls back open transactions, disconnects clients and writes a shutdown checkpoint. While shutting down, the primary keeps its walsenders running until all outstanding WAL has been sent to connected standbys."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl stop postgresql@18-main\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check that the shutdown was clean and note the last checkpoint position. pg_controldata reads the control file of a stopped cluster:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo /usr/lib/postgresql/18/bin/pg_controldata -D /var/lib/postgresql/18/main | grep -E \"Database cluster state|Latest checkpoint location|Latest checkpoint's TimeLineID\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Database cluster state:               shut down\nLatest checkpoint location:           0/345D658\nLatest checkpoint's TimeLineID:       1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "\"shut down\" means a clean stop. If you see \"in production\", the server crashed or was killed, and you are in a failover, not a switchover (go to Part C). The log shows <code class=\"inline-code\">checkpoint starting: shutdown immediate</code>; here \"immediate\" means the checkpoint ran at full speed, not that an immediate-mode shutdown happened."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Do not use <b>-m immediate</b> for a switchover. Immediate mode aborts all processes without a shutdown checkpoint, so the standby may not get the last WAL and the old primary needs crash recovery."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Confirm db2 received the shutdown checkpoint",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db2, as postgres. The last received and replayed positions must be at or past db1's \"Latest checkpoint location\" from Step 5."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_last_wal_receive_lsn | pg_last_wal_replay_lsn \n-------------------------+------------------------\n 0/345D6D0               | 0/345D6D0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "0/345D6D0 is past 0/345D658: the checkpoint record starts at 0/345D658 and ends at 0/345D6D0, and db2 has replayed all of it. db2 now has every change db1 ever made."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Promote db2",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db2, as postgres. <code class=\"inline-code\">pg_promote()</code> ends recovery. It has two parameters, both optional:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Parameter",
+      "What it does"
+     ],
+     [
+      "wait (default true)",
+      "Wait until promotion has finished, or until wait_seconds have passed. Returns true if promotion succeeded, false otherwise."
+     ],
+     [
+      "wait_seconds (default 60)",
+      "How long to wait. With wait = false the function returns true straight after sending the promote signal."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_promote();\"\nsudo -u postgres psql -c \"SELECT pg_is_in_recovery(), pg_walfile_name(pg_current_wal_lsn()) AS current_wal_file;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_promote \n------------\n t\n(1 row)\n\n pg_is_in_recovery |     current_wal_file     \n-------------------+--------------------------\n f                 | 000000020000000000000003\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db2 is out of recovery and writes WAL file names starting with 00000002: timeline 2. By default only superusers can run pg_promote(); you can GRANT EXECUTE on it to another role. From the shell, <code class=\"inline-code\">sudo pg_ctlcluster 18 main promote</code> does the same (Step 12 uses it)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify in the log, /var/log/postgresql/postgresql-18-main.log on db2:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  received promote request\nLOG:  selected new timeline ID: 2\nLOG:  archive recovery complete\nLOG:  database system is ready to accept connections",
+    "caption": "Output (timestamps and process IDs removed)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres cat /var/lib/postgresql/18/main/pg_wal/00000002.history",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "1\t0/345D6D0\tno recovery target specified",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The history file says: timeline 1 ended at 0/345D6D0, and timeline 2 started there. A promoted standby also writes the end-of-recovery checkpoint in the background, so <code class=\"inline-code\">pg_control_checkpoint()</code> can still report timeline 1 for a few minutes. The WAL file name is the reliable check right after promotion."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Create a replication slot for db1 on db2",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db2. Slots are not copied to standbys, so the new primary has none. Create one so db2 keeps the WAL that db1 will need (Part 34):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_create_physical_replication_slot('db1_slot');\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_create_physical_replication_slot \n-------------------------------------\n (db1_slot,)\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Turn db1 into a standby of db2",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as a sudo user. A server starts as a standby when the file <code class=\"inline-code\">standby.signal</code> exists in its data directory. It also needs <code class=\"inline-code\">primary_conninfo</code> (how to reach the primary) and <code class=\"inline-code\">primary_slot_name</code>. db1 is stopped, so ALTER SYSTEM is not available; append the two settings to postgresql.auto.conf, the same way pg_basebackup -R does."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres touch /var/lib/postgresql/18/main/standby.signal\nsudo -u postgres tee -a /var/lib/postgresql/18/main/postgresql.auto.conf <<'EOF'\nprimary_conninfo = 'host=10.0.0.12 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db1'\nprimary_slot_name = 'db1_slot'\nEOF\nsudo systemctl start postgresql@18-main\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "primary_conninfo = 'host=10.0.0.12 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db1'\nprimary_slot_name = 'db1_slot'\nVer Cluster Port Status          Owner    Data directory              Log file\n18  main    5432 online,recovery postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "online,recovery means db1 is running as a standby. Its log shows it finding the new timeline on its own:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  entering standby mode\nLOG:  database system is ready to accept read-only connections\nLOG:  started streaming WAL from primary at 0/3000000 on timeline 1\nLOG:  new target timeline is 2\nLOG:  restarted WAL streaming at 0/3000000 on timeline 2",
+    "caption": "Output from /var/log/postgresql/postgresql-18-main.log on db1 (timestamps removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This works without pg_rewind because db1 stopped cleanly and db2 had all its WAL, so db1's history is a straight prefix of timeline 2. db1 follows timeline 2 because <code class=\"inline-code\">recovery_target_timeline</code> defaults to latest."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Verify the new roles",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db2 (new primary), write a row and look at replication:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (1003, 1250.00) RETURNING payment_id, order_id, amount;\"\nsudo -u postgres psql -c \"SELECT application_name, state, sync_state FROM pg_stat_replication;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount  \n------------+----------+---------\n         34 |     1003 | 1250.00\n(1 row)\n\nINSERT 0 1\n application_name |   state   | sync_state \n------------------+-----------+------------\n db1              | streaming | async\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db1 is streaming from db2. The jump from payment_id 2 to 34 is normal: sequences log values ahead in batches of 32, and a promoted server skips the batch the old primary had reserved. Never rely on identity values having no gaps."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1 (new standby), reads work and writes are refused:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"SELECT payment_id, order_id, amount FROM payments ORDER BY payment_id;\"\nsudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (9999, 1.00);\"\nsudo -u postgres psql -c \"SELECT slot_name, active FROM pg_replication_slots;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount  \n------------+----------+---------\n          1 |     1001 | 2499.00\n          2 |     1002 |  799.50\n         34 |     1003 | 1250.00\n(3 rows)\n\nERROR:  cannot execute INSERT in a read-only transaction\n slot_name | active \n-----------+--------\n db2_slot  | f\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db1 still has its old slot db2_slot from when it was the primary. An unused slot on a standby is just clutter, but on a primary it holds WAL forever (Part 34). Drop it: <code class=\"inline-code\">SELECT pg_drop_replication_slot('db2_slot');</code>. Then point the application at 10.0.0.12 and the switchover is done."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Switching back</b> is the same procedure with the roles reversed: Steps 4 to 10 with db2 as the old primary. db2 already has <code class=\"inline-code\">primary_slot_name = 'db2_slot'</code> in its postgresql.auto.conf from Part 33, so it only needs standby.signal and a db2_slot on db1. On the server that became primary again, remove the leftover standby settings with <code class=\"inline-code\">ALTER SYSTEM RESET primary_conninfo;</code> and <code class=\"inline-code\">ALTER SYSTEM RESET primary_slot_name;</code> (they are ignored on a primary, but they confuse the next person). We switched back before Part C, which is why the timeline below is 3."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part C: Unplanned failover and pg_rewind",
+    "level": 2
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "",
+    "text": "Part C kills a primary with an immediate shutdown and deliberately creates a split brain. Run it only in a lab. Never run these steps on production servers."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Simulate a crash of db1",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1 (primary again, timeline 3). Insert a row, then stop the server in immediate mode, which aborts every process like a power failure:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (1004, 3100.00);\"\nsudo pg_ctlcluster 18 main stop -m immediate\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 1\nVer Cluster Port Status Owner    Data directory              Log file\n18  main    5432 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "stop",
+      "Stop the cluster 18 main"
+     ],
+     [
+      "-m immediate",
+      "Shutdown mode immediate: abort all server processes at once, without a clean shutdown. The next start needs crash recovery."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Promote db2",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db2, as a sudo user. First see how much db2 received, so you know what the failover may lose:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn(), pg_last_xact_replay_timestamp();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_last_wal_receive_lsn | pg_last_wal_replay_lsn | pg_last_xact_replay_timestamp \n-------------------------+------------------------+-------------------------------\n 0/345C810               | 0/345C810              | 2026-12-10 12:50:41.015875+00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_last_xact_replay_timestamp()</code> is the commit time of the last transaction db2 replayed. Anything db1 committed after that moment is lost in an asynchronous setup. Now promote, this time from the shell. <code class=\"inline-code\">pg_ctlcluster 18 main promote</code> is Ubuntu's wrapper around <code class=\"inline-code\">pg_ctl promote</code>, which waits for promotion to finish by default:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_ctlcluster 18 main promote\npg_lsclusters\nsudo -u postgres psql -c \"SELECT pg_is_in_recovery(), pg_walfile_name(pg_current_wal_lsn()) AS current_wal_file;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n pg_is_in_recovery |     current_wal_file     \n-------------------+--------------------------\n f                 | 000000040000000000000003\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pg_ctlcluster prints nothing on success. db2 is now a primary on timeline 4. Before PostgreSQL 16 you could also promote by creating a trigger file named in <code class=\"inline-code\">promote_trigger_file</code>; that parameter was removed in 16, so use pg_promote() or pg_ctl promote. Move the application to db2 and write a payment:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (1005, 560.00) RETURNING payment_id, order_id, amount;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount \n------------+----------+--------\n        100 |     1005 | 560.00\n(1 row)\n\nINSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: See what a split brain looks like",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now the mistake that STONITH exists to prevent. db1's server reboots, systemd starts PostgreSQL, and since db1 has no standby.signal it starts as a primary. On db1:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl start postgresql@18-main\nsudo -u postgres psql -d shop -c \"INSERT INTO payments (order_id, amount) VALUES (1006, 999.00) RETURNING payment_id, order_id, amount;\"\nsudo -u postgres psql -c \"SELECT pg_is_in_recovery(), pg_walfile_name(pg_current_wal_lsn()) AS current_wal_file;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount \n------------+----------+--------\n        100 |     1006 | 999.00\n(1 row)\n\nINSERT 0 1\n pg_is_in_recovery |     current_wal_file     \n-------------------+--------------------------\n f                 | 000000030000000000000003\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two primaries, both accepting writes, and payment_id 100 now means two different payments. db1 is still on timeline 3. In real life, stop db1 the moment you see this, and save any rows written there (for example with pg_dump of the affected tables) before going further: pg_rewind will remove them."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl stop postgresql@18-main",
+    "caption": "On db1: stop the old primary now"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Why db1 cannot simply follow db2",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Try the Step 9 method on db1 (standby.signal plus primary_conninfo pointing to db2) and start it. pg_lsclusters shows online,recovery, which looks fine, but the log on db1 shows the real story:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  replication terminated by primary server\nDETAIL:  End of WAL reached on timeline 3 at 0/345C810.\nLOG:  new timeline 4 forked off current database system timeline 3 before current recovery point 0/345EAF0\nLOG:  waiting for WAL to become available at 0/3002000",
+    "caption": "Output from /var/log/postgresql/postgresql-18-main.log on db1 (timestamps removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Timeline 4 started at 0/345C810, but db1 has already applied WAL up to 0/345EAF0 on timeline 3: the crash leftovers and the split-brain insert. db1 cannot un-apply them, so it waits forever. On db2, <code class=\"inline-code\">pg_stat_replication</code> shows db1 stuck in state <code class=\"inline-code\">startup</code> instead of streaming. Stop db1 again before the next step: <code class=\"inline-code\">sudo systemctl stop postgresql@18-main</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Run pg_rewind in dry-run mode",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as the postgres OS user, with db1 stopped and db2 running. Run the binary from /usr/lib/postgresql/18/bin; Ubuntu does not put it on the PATH."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/lib/postgresql/18/bin/pg_rewind \\\n  --target-pgdata=/var/lib/postgresql/18/main \\\n  --source-server=\"host=10.0.0.12 port=5432 user=rewind_user dbname=postgres\" \\\n  --config-file=/etc/postgresql/18/main/postgresql.conf \\\n  --dry-run --progress",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--target-pgdata (-D)",
+      "The data directory to synchronize, here db1's. The target server must be shut down cleanly."
+     ],
+     [
+      "--source-server",
+      "A libpq connection string to the running source server (the new primary). A normal, not a replication, connection, as a superuser or a role with the grants from Step 3."
+     ],
+     [
+      "--config-file",
+      "The main server configuration file of the target. pg_rewind uses it when it starts the target's postgres binary internally, for example to finish crash recovery. Needed on Ubuntu, where postgresql.conf is in /etc, not in the data directory."
+     ],
+     [
+      "--dry-run (-n)",
+      "Do everything except actually modifying the target directory."
+     ],
+     [
+      "--progress (-P)",
+      "Print an approximate progress report while copying."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pg_rewind: connected to server\npg_rewind: servers diverged at WAL location 0/345C810 on timeline 3\npg_rewind: rewinding from last common checkpoint at 0/345A600 on timeline 3\npg_rewind: reading source file list\npg_rewind: reading target file list\npg_rewind: reading WAL in target\npg_rewind: need to copy 84 MB (total source directory size is 110 MB)\n    0/86875 kB (0%) copied\n86875/86875 kB (100%) copied\npg_rewind: creating backup label and updating control file\npg_rewind: syncing target data directory\npg_rewind: Done!",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pg_rewind found the split point (0/345C810, the same LSN as in the Step 14 log) and the last checkpoint both servers share. On this tiny test database it copies 84 MB of 110 MB, because WAL segments and other non-table files are always copied in full; on a large database the saving is large, since only changed table blocks are copied. Nothing was changed yet."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: Run pg_rewind for real",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "The documentation warns: if pg_rewind fails while processing, the target data directory is likely not recoverable, and you should take a fresh base backup. Make sure db2 is healthy and you have saved anything you need from db1 before this step."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as postgres. Same command without --dry-run, plus <code class=\"inline-code\">--write-recovery-conf</code> (-R), which creates standby.signal and appends connection settings to postgresql.auto.conf:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/lib/postgresql/18/bin/pg_rewind \\\n  --target-pgdata=/var/lib/postgresql/18/main \\\n  --source-server=\"host=10.0.0.12 port=5432 user=rewind_user dbname=postgres\" \\\n  --config-file=/etc/postgresql/18/main/postgresql.conf \\\n  --write-recovery-conf --progress",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The output is the same as Step 15. Now look at what -R wrote, because this is where most rewinds go wrong:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres cat /var/lib/postgresql/18/main/postgresql.auto.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# Do not edit this file manually!\n# It will be overwritten by the ALTER SYSTEM command.\nprimary_slot_name = 'db2_slot'\nprimary_conninfo = 'host=10.0.0.11 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db2'\nprimary_conninfo = 'user=rewind_user passfile=''/var/lib/postgresql/.pgpass'' channel_binding=prefer host=10.0.0.12 port=5432 sslmode=prefer sslnegotiation=postgres sslcompression=0 sslcertmode=allow sslsni=1 ssl_min_protocol_version=TLSv1.2 gssencmode=prefer krbsrvname=postgres gssdelegation=0 target_session_attrs=any load_balance_hosts=disable dbname=postgres'",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two problems. First, pg_rewind copies configuration files in full from the source, so db1 received db2's old postgresql.auto.conf with db2's slot name and application_name. Second, -R reused the --source-server connection, so the last primary_conninfo (the last one wins) connects as rewind_user, which has no REPLICATION attribute and no replication line in .pgpass. Started like this, db1 fails with <code class=\"inline-code\">fe_sendauth: no password supplied</code>. The documentation says exactly this: after a rewind you may need to correct the recovery configuration before restarting."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 17: Fix the standby settings and start db1",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db2, create the slot for db1 if it does not exist yet (it was dropped during the switch back):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_create_physical_replication_slot('db1_slot');\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, replace postgresql.auto.conf with the two settings db1 needs, check that standby.signal exists, and start:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres tee /var/lib/postgresql/18/main/postgresql.auto.conf <<'EOF'\n# Do not edit this file manually!\n# It will be overwritten by the ALTER SYSTEM command.\nprimary_conninfo = 'host=10.0.0.12 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db1'\nprimary_slot_name = 'db1_slot'\nEOF\nsudo -u postgres ls /var/lib/postgresql/18/main/standby.signal\nsudo systemctl start postgresql@18-main\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "/var/lib/postgresql/18/main/standby.signal\nVer Cluster Port Status          Owner    Data directory              Log file\n18  main    5432 online,recovery postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  entering standby mode\nLOG:  redo starts at 0/345A5A8\nLOG:  completed backup recovery with redo LSN 0/345A5A8 and end LSN 0/345EB40\nLOG:  consistent recovery state reached at 0/345EB40\nLOG:  database system is ready to accept read-only connections\nLOG:  started streaming WAL from primary at 0/3000000 on timeline 4",
+    "caption": "Output from /var/log/postgresql/postgresql-18-main.log on db1 (timestamps removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pg_rewind left a backup_label, so db1 replays WAL from the last common checkpoint, reaches a consistent state, and then streams on timeline 4."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 18: Verify",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT application_name, state, sync_state FROM pg_stat_replication;\" -c \"SELECT slot_name, active FROM pg_replication_slots;\"",
+    "caption": "On db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sync_state \n------------------+-----------+------------\n db1              | streaming | async\n(1 row)\n\n slot_name | active \n-----------+--------\n db1_slot  | t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"SELECT payment_id, order_id, amount FROM payments ORDER BY payment_id;\"",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id | order_id | amount  \n------------+----------+---------\n          1 |     1001 | 2499.00\n          2 |     1002 |  799.50\n         34 |     1003 | 1250.00\n         67 |     1004 | 3100.00\n        100 |     1005 |  560.00\n(5 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db1 now matches db2 exactly. Payment 1004 survived because db2 had received it before the crash. Payment 1006, written to db1 during the split brain, is gone. pg_rewind does not copy pg_replslot, so db1 also has no leftover slots. You are back to a healthy primary and standby, with the roles swapped."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b><code class=\"inline-code\">postgres: could not access the server configuration file \"/var/lib/postgresql/18/main/postgresql.conf\": No such file or directory</code></b> followed by <code class=\"inline-code\">pg_rewind: error: postgres single-user mode in target cluster failed</code>. The target was not shut down cleanly (it crashed), so pg_rewind starts it in single-user mode to finish crash recovery, and looks for postgresql.conf in the data directory. On Ubuntu it is in /etc. Fix: add <code class=\"inline-code\">--config-file=/etc/postgresql/18/main/postgresql.conf</code>. With it, pg_rewind runs crash recovery, then rewinds."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b><code class=\"inline-code\">pg_rewind: error: target server must be shut down cleanly</code></b>. The target is still running, or is a standby that was killed during recovery. Stop it with <code class=\"inline-code\">sudo systemctl stop postgresql@18-main</code> and run pg_rewind again."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b><code class=\"inline-code\">pg_rewind: error: target server needs to use either data checksums or \"wal_log_hints = on\"</code></b>. The old primary was created without checksums and wal_log_hints was off when it diverged. Turning the setting on now does not help for this rewind; take a new base backup with pg_basebackup (Part 18) instead, and turn on wal_log_hints on both servers for next time."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b><code class=\"inline-code\">new timeline N forked off current database system timeline M before current recovery point</code></b> in a standby log. The server has WAL the new primary does not have. Stop it and run pg_rewind (Steps 15 to 17)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b><code class=\"inline-code\">fe_sendauth: no password supplied</code> after a rewind</b>. You started with the primary_conninfo written by -R, which uses the rewind role. Rewrite postgresql.auto.conf as in Step 17."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b><code class=\"inline-code\">FATAL:  could not start WAL streaming: ERROR:  replication slot \"db1_slot\" does not exist</code></b> in the new standby's log. Slots live only on the server where they were created. Create it on the new primary with pg_create_physical_replication_slot()."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>The old primary starts as a primary after a reboot</b> (Step 13). Until it is rejoined, disable automatic start on the old primary (<code class=\"inline-code\">sudo systemctl disable postgresql@18-main</code>) or fence it at the network level, and only re-enable it once it has standby.signal."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Do a full switchover and switch back (Steps 4 to 10 both ways). After each promotion, read the newest .history file in pg_wal and explain each line.",
+      "items": []
+     },
+     {
+      "content": "Repeat Part C. In Step 13, before you stop db1, save the rows that only exist on db1 (the ones pg_rewind will remove) to a CSV file.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "Answer: after two switchovers the newest file is 00000003.history with two lines, one for the end of timeline 1 and one for the end of timeline 2, each with the LSN where the next timeline began. For the second task, on db1 run <code class=\"inline-code\">sudo -u postgres psql -d shop -c \"\\copy (SELECT * FROM payments WHERE payment_id >= 100) TO '/tmp/db1_payments.csv' CSV HEADER\"</code>, run the same SELECT on db2 and compare. In our run, payment_id 100 is order 1005 on db2 but order 1006 on db1, so the 1006 row is the one to re-enter by hand."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# 1. Check role and timeline (each server)\nsudo -u postgres psql -c \"SELECT pg_is_in_recovery(), (SELECT timeline_id FROM pg_control_checkpoint()) AS timeline;\"\n# 2. Check pg_rewind requirements\nsudo -u postgres psql -c \"SELECT name, setting FROM pg_settings WHERE name IN ('data_checksums','wal_log_hints','full_page_writes');\"\n\n## Planned switchover db1 -> db2\n# db1: check the standby has caught up\nsudo -u postgres psql -c \"SELECT application_name, pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) FROM pg_stat_replication;\"\n# db1: stop cleanly and read the last checkpoint\nsudo systemctl stop postgresql@18-main\nsudo /usr/lib/postgresql/18/bin/pg_controldata -D /var/lib/postgresql/18/main | grep -E \"cluster state|Latest checkpoint location\"\n# db2: confirm it received everything, then promote\nsudo -u postgres psql -c \"SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn();\"\nsudo -u postgres psql -c \"SELECT pg_promote();\"\n# db2: slot for the new standby\nsudo -u postgres psql -c \"SELECT pg_create_physical_replication_slot('db1_slot');\"\n# db1: become a standby of db2\nsudo -u postgres touch /var/lib/postgresql/18/main/standby.signal\necho \"primary_conninfo = 'host=10.0.0.12 port=5432 user=replicator passfile=/var/lib/postgresql/.pgpass application_name=db1'\" | sudo -u postgres tee -a /var/lib/postgresql/18/main/postgresql.auto.conf\necho \"primary_slot_name = 'db1_slot'\" | sudo -u postgres tee -a /var/lib/postgresql/18/main/postgresql.auto.conf\nsudo systemctl start postgresql@18-main\n\n## Unplanned failover (db1 dead)\n# db2: promote from the shell\nsudo pg_ctlcluster 18 main promote\n# db1: keep it stopped, then rewind from db2 (dry run first)\nsudo systemctl stop postgresql@18-main\nsudo -u postgres /usr/lib/postgresql/18/bin/pg_rewind --target-pgdata=/var/lib/postgresql/18/main --source-server=\"host=10.0.0.12 port=5432 user=rewind_user dbname=postgres\" --config-file=/etc/postgresql/18/main/postgresql.conf --dry-run --progress\nsudo -u postgres /usr/lib/postgresql/18/bin/pg_rewind --target-pgdata=/var/lib/postgresql/18/main --source-server=\"host=10.0.0.12 port=5432 user=rewind_user dbname=postgres\" --config-file=/etc/postgresql/18/main/postgresql.conf --write-recovery-conf --progress\n# db1: fix postgresql.auto.conf (replicator, application_name=db1, db1_slot), then start\nsudo systemctl start postgresql@18-main\n# db2: verify\nsudo -u postgres psql -c \"SELECT application_name, state FROM pg_stat_replication;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "A switchover stops the primary cleanly first, so the standby has every WAL record and nothing is lost",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "pg_promote() or pg_ctlcluster 18 main promote ends recovery and starts a new timeline",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "After a clean switchover, the old primary only needs standby.signal, primary_conninfo and a slot",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "After a crash or a split brain, the old primary has diverged and needs pg_rewind (or a new base backup)",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "pg_rewind needs data checksums (default in PostgreSQL 18) or wal_log_hints = on, a clean target shutdown and, on Ubuntu, --config-file",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Always check postgresql.auto.conf after pg_rewind -R, and create the slot on the new primary",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Fence the old primary so it can never start as a second primary",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 37 we move from physical to logical replication: publications and subscriptions."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your primary just crashed. You promote the standby. Then the old primary reboots and starts taking writes too.\n\nThat is a split brain, and it is the part of failover most tutorials skip. Part 36 of my PostgreSQL DBA series walks through switchover and failover on PostgreSQL 18, with real output:\n\n→ Switchover = planned. Stop the primary cleanly first; a clean shutdown sends all remaining WAL to the standby, so nothing is lost.\n→ Promote with SELECT pg_promote(); or pg_ctlcluster 18 main promote. Every promotion starts a new timeline.\n→ After a crash, the old primary has WAL the new one never saw. Its log says \"new timeline 4 forked off current database system timeline 3 before current recovery point\" and it never catches up.\n→ pg_rewind fixes that by copying only changed blocks. On Ubuntu, add --config-file=/etc/postgresql/18/main/postgresql.conf or it fails after a crash.\n→ Check postgresql.auto.conf after pg_rewind -R. It copies the source's file, and the new primary_conninfo uses the rewind user, not your replication user.\n\nRows written to the old primary during a split brain are gone after the rewind. Save them first.\n\nHow do you fence the old primary in your setup: Patroni, scripts, or a manual checklist?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #HighAvailability",
+  "slides": [
+   {
+    "title": "PostgreSQL failover and switchover",
+    "body": "Part 36 of the PostgreSQL DBA series: pg_promote and pg_rewind on PostgreSQL 18"
+   },
+   {
+    "title": "Switchover vs failover",
+    "points": [
+     "Switchover: planned, primary stopped cleanly first, no data lost",
+     "Failover: primary crashed, recent async commits can be lost",
+     "Both end with promoting the standby"
+    ]
+   },
+   {
+    "title": "Step 1: Is the standby caught up?",
+    "code": "SELECT application_name,\n  pg_wal_lsn_diff(pg_current_wal_lsn(),\n                  replay_lsn) AS gap\nFROM pg_stat_replication;",
+    "lang": "postgresql",
+    "body": "Run on the primary. Gap 0 means the standby has everything. Then stop the primary cleanly."
+   },
+   {
+    "title": "Step 2: Promote the standby",
+    "code": "SELECT pg_promote();\n\nSELECT pg_is_in_recovery(),\n  pg_walfile_name(pg_current_wal_lsn());",
+    "lang": "postgresql",
+    "body": "Promotion starts a new timeline. New WAL file names begin with 00000002."
+   },
+   {
+    "title": "Step 3: Old primary becomes standby",
+    "points": [
+     "Create standby.signal in the data directory",
+     "Set primary_conninfo and primary_slot_name",
+     "Create the slot on the new primary first",
+     "Clean switchover: no pg_rewind needed"
+    ]
+   },
+   {
+    "title": "After a crash: pg_rewind",
+    "points": [
+     "Old primary diverged: it waits forever on the wrong timeline",
+     "pg_rewind copies only changed blocks from the new primary",
+     "On Ubuntu add --config-file=/etc/postgresql/18/main/...",
+     "Fix postgresql.auto.conf after -R before starting"
+    ]
+   },
+   {
+    "title": "Never allow two primaries",
+    "body": "If the old primary restarts without standby.signal, both servers accept writes. Fence it, disable auto-start, and save its extra rows before rewinding: pg_rewind discards them."
+   }
+  ]
+ }
+}
