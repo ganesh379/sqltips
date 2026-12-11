@@ -166,7 +166,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Compare stored query definitions with persisted results; refresh behavior and use cases.
   - Format: Before/after animation · Level: Intermediate
   - Hook: A view is not a saved copy of the data.
-- [ ] Ep 039 | 2026-12-12 | JSONB for DBAs
+- [x] Ep 039 | 2026-12-12 | JSONB for DBAs (posted 2026-12-12 13:00, Buffer 6b1b8a8204d05f6a7370a264)
   - Objective: Explain JSON vs JSONB, operators, indexing basics and when relational columns are preferable.
   - Format: Data visualization · Level: Intermediate
   - Hook: Should you store everything in JSONB?

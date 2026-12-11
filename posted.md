@@ -72,3 +72,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-09 | 13:00 | Instagram | Series Ep 036 | Sequences and Identity Columns | reels/2026-12-09-1300 | 6b17989494f7f1d40f72a314
 - 2026-12-10 | 13:00 | Instagram | Series Ep 037 | Constraints: Primary, Foreign, Unique and Check | reels/2026-12-10-1300 | 6b18e99003621d50717044f4
 - 2026-12-11 | 13:00 | Instagram | Series Ep 038 | Views and Materialized Views | reels/2026-12-11-1300 | 6b1a3b6b563a660e279e0dfe
+- 2026-12-12 | 13:00 | Instagram | Series Ep 039 | JSONB for DBAs | reels/2026-12-12-1300 | 6b1b8a8204d05f6a7370a264
