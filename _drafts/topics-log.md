@@ -86,3 +86,4 @@
 - 2026-12-08 [PostgreSQL] postgres replication lag -> _drafts/2026-12-08-postgresql-postgresql-dba-part-34-replication-slots-lag.json
 - 2026-12-09 [PostgreSQL] postgresql synchronous replication -> _drafts/2026-12-09-postgresql-postgresql-dba-part-35-synchronous-vs-asynchronous-replication.json
 - 2026-12-10 [PostgreSQL] postgresql failover -> _drafts/2026-12-10-postgresql-postgresql-dba-part-36-failover-switchover-pg-rewind.json
+- 2026-12-11 [PostgreSQL] postgresql logical replication -> _drafts/2026-12-11-postgresql-postgresql-dba-part-37-logical-replication.json

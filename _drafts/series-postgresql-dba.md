@@ -35,3 +35,4 @@
 - Part 34 | postgresql-dba-part-34-replication-slots-lag | 2026-12-08
 - Part 35 | postgresql-dba-part-35-synchronous-vs-asynchronous-replication | 2026-12-09
 - Part 36 | postgresql-dba-part-36-failover-switchover-pg-rewind | 2026-12-10
+- Part 37 | postgresql-dba-part-37-logical-replication | 2026-12-11

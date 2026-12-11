@@ -1,0 +1,1918 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 37: Logical Replication Setup and Monitoring",
+ "slug": "postgresql-dba-part-37-logical-replication",
+ "category": "postgresql",
+ "description": "Set up PostgreSQL 18 logical replication on Ubuntu step by step: publication, subscription, monitoring, new tables and conflicts, with real output.",
+ "focusKeyword": "postgresql logical replication",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "logical-replication",
+  "replication"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/",
+  "/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/",
+  "/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Chapter 29 Logical Replication",
+   "url": "https://www.postgresql.org/docs/18/logical-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.1 Publication (Replica Identity)",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-publication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.2 Subscription",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-subscription.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.6 Conflicts",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-conflicts.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.8 Restrictions",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-restrictions.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.9 Architecture",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-architecture.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.10 Monitoring",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-monitoring.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.11 Security",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-security.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.12 Configuration Settings",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-config.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 29.14 Quick Setup",
+   "url": "https://www.postgresql.org/docs/18/logical-replication-quick-setup.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE PUBLICATION",
+   "url": "https://www.postgresql.org/docs/18/sql-createpublication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE SUBSCRIPTION",
+   "url": "https://www.postgresql.org/docs/18/sql-createsubscription.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER SUBSCRIPTION",
+   "url": "https://www.postgresql.org/docs/18/sql-altersubscription.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: DROP SUBSCRIPTION",
+   "url": "https://www.postgresql.org/docs/18/sql-dropsubscription.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_subscription_rel",
+   "url": "https://www.postgresql.org/docs/18/catalog-pg-subscription-rel.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_stat_subscription and pg_stat_subscription_stats",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: The pg_hba.conf File",
+   "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html"
+  },
+  {
+   "title": "PostgreSQL 18 release notes",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  }
+ ],
+ "reviewNotes": "Series part 37. Publish Part 36 first (Part 36 is named without a link and is not in related; Parts 28-36 are still drafts, latest live part is 27). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5, from apt.postgresql.org) on Ubuntu 24.04.5 LTS. Sandbox note: the Ubuntu archive is blocked, so liburing2 could not be installed; postgresql-18 was installed from the PGDG debs with dpkg and a local stub liburing.so.2 (io_method = worker, io_uring never used). Documentation followed: PostgreSQL 18 (/docs/18/). Note that /docs/current/ now points to PostgreSQL 19 (released 2026-11-19), so the 18 pages were used deliberately; PG19 adds sequence replication (REFRESH SEQUENCES) which this article does NOT describe. Setup: two clusters on one machine, 18 main (port 5432) as publisher db1 and 18 db2 (port 5433) as subscriber db2, connected over 127.0.0.1. EDITORIAL SUBSTITUTIONS in outputs: 127.0.0.1 -> 10.0.0.11 (publisher) / 10.0.0.12 (subscriber) in conninfo, pg_hba rules, .pgpass and error messages; db2's port 5433 -> 5432 and its log path postgresql-18-db2.log -> postgresql-18-main.log; log lines have timestamps and PIDs removed (one PID kept in the 'exited with exit code 1' line). NOT RUN: systemctl commands (no systemd in sandbox; pg_ctlcluster restart/reload/pg_reload_conf() were used); ALTER SUBSCRIPTION ... SKIP (syntax from the ALTER SUBSCRIPTION reference page, the conflict was fixed by deleting the local row instead); the pg_drop_replication_slot fallback in Step 17. All other outputs are real. The two sequence outputs in Step 16 were captured separately on db1 and db2 and shown in one block with '-- db1'/'-- db2' labels. The 'no pg_hba.conf entry' error in Common mistakes was triggered for real by removing the generic host line; on Ubuntu clusters SSL is on, so psql printed it twice (SSL encryption / no encryption), only the first line is shown. The order_notes, coupon_code and coupons mistakes were triggered for real on the running subscription and their exact log text is pasted. Length: about 3,450 words of prose (4,550 with code), a little above the 3,200 guide, because the part covers setup, monitoring, adding tables, conflicts and clean-up in 17 steps; the Common mistakes section could be trimmed if needed.",
+ "generatedAt": "2026-12-11T12:53:59Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 37 of the PostgreSQL DBA series. <b>Logical replication</b> copies the changes to chosen tables (inserts, updates, deletes and truncates) from one PostgreSQL database to another. The sending side defines a <b>publication</b>, which is the list of tables to share. The receiving side creates a <b>subscription</b>, which connects to the publication, copies the existing rows once and then applies every new change in the same order it happened."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "By the end of this part you will be able to set up logical replication between two PostgreSQL 18 servers on Ubuntu, add tables to it, monitor it from both sides, fix the errors that stop it, and remove it cleanly. In Part 36 (Failover and switchover with pg_rewind) we finished the physical replication chapter. Logical replication works very differently, and the differences matter for upgrades, reporting servers and migrations."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "How logical replication differs from the streaming (physical) replication of Parts 33 to 36",
+      "items": []
+     },
+     {
+      "content": "How to prepare a publisher: wal_level, a replication role, pg_hba.conf and CREATE PUBLICATION",
+      "items": []
+     },
+     {
+      "content": "How to prepare a subscriber: copy the schema, store the password safely and run CREATE SUBSCRIPTION",
+      "items": []
+     },
+     {
+      "content": "How to monitor a subscription and add new tables to it",
+      "items": []
+     },
+     {
+      "content": "How to read and fix a replication conflict, and why DDL and sequences need manual work",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 1 to 36 of this series, especially Part 6 (pg_hba.conf), Part 7 (roles), Part 15 (WAL), Part 17 (pg_dump) and Part 34 (replication slots).",
+      "items": []
+     },
+     {
+      "content": "Two Ubuntu servers with PostgreSQL 18 from the PGDG repository (Part 2): <b>db1</b> (10.0.0.11) is the publisher and <b>db2</b> (10.0.0.12) is the subscriber. Both listen on their network address (<code class=\"inline-code\">listen_addresses</code>, Part 33).",
+      "items": []
+     },
+     {
+      "content": "No spare server? Create a second cluster on the same machine with <code class=\"inline-code\">sudo pg_createcluster 18 db2 --port 5433</code> and <code class=\"inline-code\">sudo pg_ctlcluster 18 db2 start</code>, then use host 127.0.0.1 and port 5433 wherever this article says db2.",
+      "items": []
+     },
+     {
+      "content": "sudo access on both servers. Every SQL command runs in psql as the postgres user unless the step says otherwise.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Streaming replication, which you built in Part 33, copies the whole cluster byte for byte. The standby is an exact copy of every database, it is read-only, and it must run the same major version. Think of it as photocopying a book page by page."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Logical replication sends a list of row changes instead, like a news feed that says \"row 5 was inserted into orders with these values\". The receiving side runs those changes as normal SQL operations on its own tables. That is why the subscriber is a normal, writable database, and why it can even run a different major version."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The pieces fit together like this:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "db1 (10.0.0.11:5432) PUBLISHER               db2 (10.0.0.12:5432) SUBSCRIBER\n  database shop                                 database shop\n  publication shop_pub (customers, orders)      subscription shop_sub\n  logical slot shop_sub                         apply worker\n  walsender + pgoutput  --row changes over TCP-->  applies INSERT/UPDATE/DELETE",
+    "caption": "Logical replication between db1 and db2"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Publication</b>: a named set of tables in one database on the publisher. You choose which operations it sends (by default insert, update, delete and truncate).",
+      "items": []
+     },
+     {
+      "content": "<b>Subscription</b>: an object in one database on the subscriber. It stores the connection string and the publication names.",
+      "items": []
+     },
+     {
+      "content": "<b>Logical replication slot</b>: the same kind of slot you met in Part 34, but of type logical. The subscription creates it on the publisher, and it keeps WAL until the subscriber confirms it has applied the changes.",
+      "items": []
+     },
+     {
+      "content": "<b>walsender and pgoutput</b>: on the publisher, a walsender process reads the WAL (logical decoding) and the built-in output plugin <code class=\"inline-code\">pgoutput</code> turns it into row changes, keeping only the tables in the publication.",
+      "items": []
+     },
+     {
+      "content": "<b>Apply worker</b>: a background process on the subscriber that receives the changes and applies them in the same transaction order. At the start, extra <b>table synchronization workers</b> copy the existing rows of each table, much like a COPY command.",
+      "items": []
+     },
+     {
+      "content": "<b>Replica identity</b>: how the subscriber finds the row to update or delete. By default this is the primary key. A published table without one cannot replicate UPDATE or DELETE.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Logical replication does not copy everything. The documentation lists these restrictions, and you will meet several of them in the steps below:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Not replicated",
+      "What you do instead"
+     ],
+     [
+      "Schema and DDL (CREATE TABLE, ALTER TABLE)",
+      "Create tables on the subscriber yourself, for example with pg_dump --schema-only, and repeat every schema change on both sides"
+     ],
+     [
+      "Sequence values",
+      "Replicated rows keep their ids, but the subscriber's sequences stay at their start value. Set them with setval() before the subscriber takes writes"
+     ],
+     [
+      "Large objects",
+      "No workaround other than storing the data in normal tables"
+     ],
+     [
+      "Views, materialized views, foreign tables",
+      "Only tables (including partitioned tables) can be published"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "Streaming (physical) replication",
+      "Logical replication"
+     ],
+     [
+      "What is copied",
+      "The whole cluster, every database",
+      "Chosen tables in one database"
+     ],
+     [
+      "Subscriber or standby",
+      "Read-only",
+      "Normal database, can take writes"
+     ],
+     [
+      "Major versions",
+      "Must match",
+      "Can differ (useful for upgrades)"
+     ],
+     [
+      "DDL",
+      "Replicated automatically",
+      "Not replicated"
+     ],
+     [
+      "wal_level on the source",
+      "replica",
+      "logical"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part A: Prepare the publisher (db1)",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Set wal_level to logical",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as a sudo user.</b> The default <code class=\"inline-code\">wal_level</code> is <code class=\"inline-code\">replica</code>, which writes enough WAL for physical standbys but not for logical decoding. The <code class=\"inline-code\">logical</code> level adds the extra information needed to rebuild row changes. The documentation marks this parameter as server-start only, so it needs a <b>restart</b>, not a reload."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SHOW wal_level;\"",
+    "caption": "Check the current value"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " wal_level \n-----------\n replica\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Edit <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\n#wal_level = replica\t\t\t# minimal, replica, or logical\n\n# after\nwal_level = logical\t\t\t# minimal, replica, or logical",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart postgresql@18-main\nsudo -u postgres psql -c \"SHOW wal_level;\"",
+    "caption": "Restart and verify"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " wal_level \n-----------\n logical\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The other publisher settings already have usable defaults for one subscription. Check them with this query:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT name, setting, context\n  FROM pg_settings\n WHERE name IN ('wal_level', 'max_replication_slots', 'max_wal_senders')\n ORDER BY name;",
+    "caption": "Publisher settings"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         name          | setting |  context   \n-----------------------+---------+------------\n max_replication_slots | 10      | postmaster\n max_wal_senders       | 10      | postmaster\n wal_level             | logical | postmaster\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation asks for <code class=\"inline-code\">max_replication_slots</code> of at least the number of subscriptions plus some reserve for table synchronization (each table copy uses a temporary slot), and <code class=\"inline-code\">max_wal_senders</code> of at least <code class=\"inline-code\">max_replication_slots</code> plus your physical standbys. The context <code class=\"inline-code\">postmaster</code> means all three need a restart when changed."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "Undo: set wal_level back to replica and restart. PostgreSQL refuses to start with wal_level = replica while logical slots exist, so drop the subscriptions (Step 17) first. Logical WAL is a little larger than replica WAL, so watch pg_wal growth after the change."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Create the sample database and tables",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user (<code class=\"inline-code\">sudo -u postgres psql</code>).</b> We use a small shop database. Both tables have primary keys, which will be their replica identity."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE DATABASE shop;\n\\c shop\nCREATE TABLE customers (\n    customer_id  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    full_name    text NOT NULL,\n    city         text\n);\n\nCREATE TABLE orders (\n    order_id     integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id  integer NOT NULL REFERENCES customers (customer_id),\n    amount       numeric(10,2) NOT NULL,\n    status       text NOT NULL DEFAULT 'new'\n);\n\nINSERT INTO customers (full_name, city) VALUES\n    ('Asha Rao', 'Bengaluru'),\n    ('Vikram Shah', 'Mumbai'),\n    ('Meera Iyer', 'Chennai');\n\nINSERT INTO orders (customer_id, amount, status) VALUES\n    (1, 1250.00, 'paid'),\n    (2,  499.00, 'new'),\n    (3, 3200.50, 'shipped'),\n    (1,  799.00, 'new');",
+    "caption": "Sample schema on the publisher"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE DATABASE\nYou are now connected to database \"shop\" as user \"postgres\".\nCREATE TABLE\nCREATE TABLE\nINSERT 0 3\nINSERT 0 4",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Create the replication role",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as postgres, in the shop database.</b> The subscriber connects with this role. The documentation requires the <code class=\"inline-code\">REPLICATION</code> attribute (or superuser), the <code class=\"inline-code\">LOGIN</code> attribute, and the <code class=\"inline-code\">SELECT</code> privilege on every published table, because the initial copy reads the tables. If you already created <code class=\"inline-code\">replicator</code> for streaming replication in Part 33, skip the CREATE ROLE line and run only the GRANT."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE replicator WITH LOGIN REPLICATION PASSWORD 'Str0ng#Repl';\nGRANT SELECT ON customers, orders TO replicator;",
+    "caption": "Replication role with read access"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nGRANT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\du replicator\n\\dp orders",
+    "caption": "Verify"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      List of roles\n Role name  | Attributes  \n------------+-------------\n replicator | Replication\n\n                                  Access privileges\n Schema |  Name  | Type  |     Access privileges      | Column privileges | Policies \n--------+--------+-------+----------------------------+-------------------+----------\n public | orders | table | postgres=arwdDxtm/postgres+|                   | \n        |        |       | replicator=r/postgres      |                   | ",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">replicator=r/postgres</code> means replicator has read (SELECT) on orders, granted by postgres. Use your own strong password; roles and passwords are covered in <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Allow the subscriber in pg_hba.conf",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as a sudo user.</b> This is the step people get wrong most often. A physical standby matches the special database keyword <code class=\"inline-code\">replication</code> in pg_hba.conf. A logical replication connection does not: the documentation says the <code class=\"inline-code\">replication</code> keyword doesn't match logical replication connections, because they connect to a real database. So the rule must name the database (shop). Add this line above the generic <code class=\"inline-code\">host all all</code> lines in <code class=\"inline-code\">/etc/postgresql/18/main/pg_hba.conf</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# TYPE  DATABASE        USER            ADDRESS                 METHOD\nhost    shop            replicator      10.0.0.12/32            scram-sha-256",
+    "caption": "/etc/postgresql/18/main/pg_hba.conf"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Field",
+      "What it means here"
+     ],
+     [
+      "host",
+      "TCP/IP connection, with or without SSL"
+     ],
+     [
+      "shop",
+      "Only the shop database (not the replication keyword)"
+     ],
+     [
+      "replicator",
+      "Only this role"
+     ],
+     [
+      "10.0.0.12/32",
+      "Only the subscriber's address"
+     ],
+     [
+      "scram-sha-256",
+      "Password check with SCRAM, as set up in Part 6"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT line_number, database, user_name, address, auth_method\n  FROM pg_hba_file_rules WHERE 'replicator' = ANY(user_name);\"",
+    "caption": "Reload and check the rule was loaded"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " line_number | database |  user_name   |  address  |  auth_method  \n-------------+----------+--------------+-----------+---------------\n         125 | {shop}   | {replicator} | 10.0.0.12 | scram-sha-256\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pg_hba.conf only needs a reload. If the rule had a syntax error, it would show in the <code class=\"inline-code\">error</code> column of <code class=\"inline-code\">pg_hba_file_rules</code> instead. To undo, delete the line and reload. (The details of this file are in <a href=\"/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/\">Part 6</a>.)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Create the publication",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as postgres, in the shop database.</b> Creating a publication needs the CREATE privilege on the database and ownership of the listed tables. <code class=\"inline-code\">FOR ALL TABLES</code> and <code class=\"inline-code\">FOR TABLES IN SCHEMA</code> need a superuser."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE PUBLICATION shop_pub FOR TABLE customers, orders;",
+    "caption": "Publish two tables"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE PUBLICATION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Clause or option",
+      "What it does"
+     ],
+     [
+      "FOR TABLE customers, orders",
+      "Adds these tables. A column list such as orders (order_id, amount) or a WHERE row filter can follow each table name"
+     ],
+     [
+      "FOR ALL TABLES",
+      "Every table in the database, including tables created later (superuser only)"
+     ],
+     [
+      "FOR TABLES IN SCHEMA sales",
+      "Every table in the schema, including future ones (superuser only)"
+     ],
+     [
+      "WITH (publish = '...')",
+      "Which operations to send. Default: 'insert, update, delete, truncate'"
+     ],
+     [
+      "WITH (publish_generated_columns = ...)",
+      "none (default) or stored: whether stored generated columns are sent. New in PostgreSQL 18"
+     ],
+     [
+      "WITH (publish_via_partition_root = ...)",
+      "For partitioned tables: send changes as the root table (true) or as each partition (false, default)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\dRp+ shop_pub\nSELECT pubname, schemaname, tablename FROM pg_publication_tables;",
+    "caption": "Verify the publication"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                                      Publication shop_pub\n  Owner   | All tables | Inserts | Updates | Deletes | Truncates | Generated columns | Via root \n----------+------------+---------+---------+---------+-----------+-------------------+----------\n postgres | f          | t       | t       | t       | t         | none              | f\nTables:\n    \"public.customers\"\n    \"public.orders\"\n\n pubname  | schemaname | tablename \n----------+------------+-----------\n shop_pub | public     | customers\n shop_pub | public     | orders\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All four operations are published, and both tables are in the publication. Nothing is sent yet: a publication does nothing until a subscription connects to it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part B: Prepare the subscriber (db2)",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Store the password and test the connection",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as the postgres OS user.</b> The subscription connects to db1 as replicator, so it needs the password. You could put <code class=\"inline-code\">password=...</code> in the connection string, but then it is stored in the <code class=\"inline-code\">pg_subscription</code> catalog. Because our subscription is owned by a superuser, it can read the password from the password file of the postgres OS user instead, which is what we do here."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres bash -c 'echo \"10.0.0.11:5432:shop:replicator:Str0ng#Repl\" > ~/.pgpass; chmod 600 ~/.pgpass'\nsudo -u postgres ls -l /var/lib/postgresql/.pgpass",
+    "caption": "Create ~/.pgpass for the postgres user"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw------- 1 postgres postgres 43 Dec 11 12:48 /var/lib/postgresql/.pgpass",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The format is <code class=\"inline-code\">host:port:database:user:password</code>. libpq ignores the file if other users can read it, so <code class=\"inline-code\">chmod 600</code> is required. Now test a logical replication connection exactly the way the subscription will make it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql \"host=10.0.0.11 port=5432 dbname=shop user=replicator replication=database\" -c \"IDENTIFY_SYSTEM\"",
+    "caption": "Test from db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      systemid       | timeline |  xlogpos  | dbname \n---------------------+----------+-----------+--------\n 7718026794451007788 |        1 | 0/1C2F018 | shop\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">replication=database</code> asks for a logical replication connection to the named database, and <code class=\"inline-code\">IDENTIFY_SYSTEM</code> is a replication protocol command. A row back with dbname shop proves the network, pg_hba.conf rule, password and REPLICATION attribute are all correct."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "If the subscription will be owned by a non-superuser, the password must be inside the CONNECTION string, because password_required (default true) is enforced for non-superuser owners. Creating subscriptions as a non-superuser also needs membership in the pg_create_subscription role."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Copy the table definitions",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as the postgres OS user.</b> Logical replication does not create tables. The subscriber must already have tables with the same schema-qualified names. Columns are matched by name, so column order may differ, and types only need to accept the text form of the data. The easiest way to get matching tables is to dump only the schema from db1 (pg_dump is explained in <a href=\"/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/\">Part 17</a>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres createdb shop\nsudo -u postgres bash -c 'pg_dump -h 10.0.0.11 -p 5432 -U replicator -d shop \\\n    --schema-only --no-publications --no-subscriptions --no-privileges \\\n  | psql -d shop -q -o /dev/null'",
+    "caption": "Create the database and load the schema"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-h 10.0.0.11 -p 5432",
+      "Connect to the publisher"
+     ],
+     [
+      "-U replicator",
+      "Connect as replicator (password from ~/.pgpass)"
+     ],
+     [
+      "-d shop",
+      "Dump the shop database"
+     ],
+     [
+      "--schema-only",
+      "Dump only the object definitions, no data"
+     ],
+     [
+      "--no-publications",
+      "Do not dump publications (we do not want shop_pub recreated on db2)"
+     ],
+     [
+      "--no-subscriptions",
+      "Do not dump subscriptions"
+     ],
+     [
+      "--no-privileges",
+      "Do not dump GRANTs; without it the GRANT to replicator fails on db2 because that role does not exist there"
+     ],
+     [
+      "psql -q -o /dev/null",
+      "Quiet mode, and send query results (SET, set_config) to /dev/null; errors still print"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No output means success. Verify the tables exist and are empty:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c '\\dt' -c 'SELECT count(*) FROM orders;'",
+    "caption": "Verify on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "            List of tables\n Schema |   Name    | Type  |  Owner   \n--------+-----------+-------+----------\n public | customers | table | postgres\n public | orders    | table | postgres\n(2 rows)\n\n count \n-------\n     0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Start with empty tables. The initial copy inserts every row from the publisher, so any rows already on the subscriber with the same primary key cause a conflict and replication stops (Step 13). Run this against a new database, never against a database that holds production data you have not checked."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Create the subscription",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in the shop database.</b> This one command creates the logical slot on db1, starts the initial copy and then streams changes."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE SUBSCRIPTION shop_sub\n    CONNECTION 'host=10.0.0.11 port=5432 dbname=shop user=replicator application_name=shop_sub'\n    PUBLICATION shop_pub;",
+    "caption": "Subscribe to shop_pub"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  created replication slot \"shop_sub\" on publisher\nCREATE SUBSCRIPTION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Part or WITH option",
+      "What it does (default)"
+     ],
+     [
+      "CONNECTION '...'",
+      "libpq connection string to the publisher. application_name is what you will see in pg_stat_replication on db1"
+     ],
+     [
+      "PUBLICATION shop_pub",
+      "One or more publications to subscribe to"
+     ],
+     [
+      "copy_data",
+      "Copy the rows that already exist when replication starts (true)"
+     ],
+     [
+      "create_slot",
+      "Create the replication slot on the publisher (true)"
+     ],
+     [
+      "slot_name",
+      "Name of the slot on the publisher (the subscription name)"
+     ],
+     [
+      "enabled",
+      "Start replicating straight away (true)"
+     ],
+     [
+      "streaming",
+      "How large in-progress transactions are sent. Default parallel in PostgreSQL 18, which applies them with parallel apply workers; before PostgreSQL 18 the default was off"
+     ],
+     [
+      "disable_on_error",
+      "Disable the subscription automatically when an apply error happens (false)"
+     ],
+     [
+      "origin",
+      "any (default) sends all changes; none sends only changes made locally on the publisher, used for two-way setups"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When it creates a slot (the default), CREATE SUBSCRIPTION cannot run inside a transaction block (BEGIN ... COMMIT). The subscriber's log shows the workers starting (timestamps and process IDs removed):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -5 /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Subscriber log on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  logical replication apply worker for subscription \"shop_sub\" has started\nLOG:  logical replication table synchronization worker for subscription \"shop_sub\", table \"customers\" has started\nLOG:  logical replication table synchronization worker for subscription \"shop_sub\", table \"orders\" has started\nLOG:  logical replication table synchronization worker for subscription \"shop_sub\", table \"customers\" has finished\nLOG:  logical replication table synchronization worker for subscription \"shop_sub\", table \"orders\" has finished",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "One apply worker started, and one table synchronization worker copied each table. The number of tables copied at the same time is limited by <code class=\"inline-code\">max_sync_workers_per_subscription</code> (default 2)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Verify the initial copy",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in shop.</b> The catalog <code class=\"inline-code\">pg_subscription_rel</code> has one row per subscribed table, with its sync state."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT srrelid::regclass AS table_name, srsubstate, srsublsn\n  FROM pg_subscription_rel;\nSELECT * FROM orders ORDER BY order_id;",
+    "caption": "Table sync state and copied rows"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " table_name | srsubstate | srsublsn  \n------------+------------+-----------\n customers  | r          | 0/1C2FF40\n orders     | r          | 0/1C2FF40\n(2 rows)\n\n order_id | customer_id | amount  | status  \n----------+-------------+---------+---------\n        1 |           1 | 1250.00 | paid\n        2 |           2 |  499.00 | new\n        3 |           3 | 3200.50 | shipped\n        4 |           1 |  799.00 | new\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "srsubstate",
+      "Meaning"
+     ],
+     [
+      "i",
+      "initialize"
+     ],
+     [
+      "d",
+      "data is being copied"
+     ],
+     [
+      "f",
+      "finished table copy"
+     ],
+     [
+      "s",
+      "synchronized"
+     ],
+     [
+      "r",
+      "ready (normal replication)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both tables reached <code class=\"inline-code\">r</code>, and all four orders are on db2. A table stuck in <code class=\"inline-code\">d</code> means its copy keeps failing; the reason is in the subscriber log (see Common mistakes)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part C: Test, monitor and extend",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Change data on db1 and check db2",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as postgres, in shop:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, amount, status) VALUES (2, 2150.00, 'new');\nUPDATE orders SET status = 'paid' WHERE order_id = 2;\nDELETE FROM orders WHERE order_id = 4;",
+    "caption": "Publisher changes"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 1\nUPDATE 1\nDELETE 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in shop:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT * FROM orders ORDER BY order_id;",
+    "caption": "Subscriber result"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | customer_id | amount  | status  \n----------+-------------+---------+---------\n        1 |           1 | 1250.00 | paid\n        2 |           2 |  499.00 | paid\n        3 |           3 | 3200.50 | shipped\n        5 |           2 | 2150.00 | new\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Order 5 arrived with its id, order 2 is paid and order 4 is gone. The UPDATE and DELETE found their rows through the primary key, the replica identity."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Monitor from both sides",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1 (publisher), as postgres.</b> A subscription looks like any other replication client, so the views from Part 34 work."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT application_name, state, sent_lsn, replay_lsn, sync_state\n  FROM pg_stat_replication;\n\nSELECT slot_name, plugin, slot_type, database, active, confirmed_flush_lsn,\n       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)) AS lag\n  FROM pg_replication_slots;",
+    "caption": "Publisher side"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | sent_lsn  | replay_lsn | sync_state \n------------------+-----------+-----------+------------+------------\n shop_sub         | streaming | 0/1C30178 | 0/1C30178  | async\n(1 row)\n\n slot_name |  plugin  | slot_type | database | active | confirmed_flush_lsn |   lag   \n-----------+----------+-----------+----------+--------+---------------------+---------\n shop_sub  | pgoutput | logical   | shop     | t      | 0/1C30178           | 0 bytes\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The slot is logical, uses pgoutput and belongs to the shop database. <code class=\"inline-code\">confirmed_flush_lsn</code> is the last position the subscriber confirmed; the lag column is how much WAL db1 must keep for this slot. If that number keeps growing, the subscriber is down or stuck."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2 (subscriber), as postgres.</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT subname, worker_type, pid IS NOT NULL AS running,\n       received_lsn, latest_end_lsn, last_msg_receipt_time\n  FROM pg_stat_subscription;\n\nSELECT subname, apply_error_count, sync_error_count,\n       confl_insert_exists, confl_update_missing, confl_delete_missing\n  FROM pg_stat_subscription_stats;",
+    "caption": "Subscriber side"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " subname  | worker_type | running | received_lsn | latest_end_lsn |     last_msg_receipt_time     \n----------+-------------+---------+--------------+----------------+-------------------------------\n shop_sub | apply       | t       | 0/1C30178    | 0/1C30178      | 2026-12-11 12:48:41.763729+00\n(1 row)\n\n subname  | apply_error_count | sync_error_count | confl_insert_exists | confl_update_missing | confl_delete_missing \n----------+-------------------+------------------+---------------------+----------------------+----------------------\n shop_sub |                 0 |                0 |                   0 |                    0 |                    0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_stat_subscription</code> has one row per worker. A healthy subscription has an apply worker with a pid. A disabled or crashed one has no worker. <code class=\"inline-code\">pg_stat_subscription_stats</code> counts errors; the <code class=\"inline-code\">confl_*</code> conflict columns are new in PostgreSQL 18. Alert when apply_error_count or sync_error_count increases."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Add a new table to the replication",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Adding a table takes three actions: create it on both sides (DDL is not replicated), add it to the publication, and tell the subscription to look again. <b>On db1, as postgres, in shop:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE payments (\n    payment_id  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    order_id    integer NOT NULL,\n    paid_amount numeric(10,2) NOT NULL,\n    paid_at     timestamptz NOT NULL DEFAULT now()\n);\nINSERT INTO payments (order_id, paid_amount) VALUES (1, 1250.00), (2, 499.00);\nGRANT SELECT ON payments TO replicator;\nALTER PUBLICATION shop_pub ADD TABLE payments;",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 2\nGRANT\nALTER PUBLICATION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in shop:</b> run the same CREATE TABLE payments statement, then refresh."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER SUBSCRIPTION shop_sub REFRESH PUBLICATION;",
+    "caption": "On db2, after creating the payments table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nALTER SUBSCRIPTION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT srrelid::regclass AS table_name, srsubstate FROM pg_subscription_rel ORDER BY 1;\nSELECT payment_id, order_id, paid_amount FROM payments;",
+    "caption": "Verify on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " table_name | srsubstate \n------------+------------\n customers  | r\n orders     | r\n payments   | r\n(3 rows)\n\n payment_id | order_id | paid_amount \n------------+----------+-------------\n          1 |        1 |     1250.00\n          2 |        2 |      499.00\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "REFRESH PUBLICATION found the new table and copied its existing rows (its <code class=\"inline-code\">copy_data</code> option defaults to true). Like CREATE SUBSCRIPTION, it cannot run inside a transaction block."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Always create the table on the subscriber <b>before</b> adding it to the publication. As soon as ALTER PUBLICATION commits, db1 sends that table's changes to the existing subscription, and if the table is missing on db2 the apply worker stops with \"logical replication target relation ... does not exist\" for every table, not just the new one."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part D: When replication stops: conflicts",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Create and read a conflict",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because the subscriber is writable, someone can insert a row there that clashes with a row coming from the publisher. The documentation calls this a <b>conflict</b>: if incoming data violates a constraint, replication stops. We make one on purpose. <b>On db2, as postgres, in shop</b> (OVERRIDING SYSTEM VALUE is needed to force a value into a GENERATED ALWAYS identity column):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO customers (customer_id, full_name, city) OVERRIDING SYSTEM VALUE\nVALUES (4, 'Test User', 'Pune');",
+    "caption": "A local write on the subscriber"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as postgres, in shop:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO customers (full_name, city) VALUES ('Rahul Verma', 'Delhi') RETURNING customer_id;",
+    "caption": "The publisher also creates customer 4"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " customer_id \n-------------\n           4\n(1 row)\n\nINSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2</b>, the log shows the conflict (timestamps and process IDs removed):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo grep -A4 'conflict detected' /var/log/postgresql/postgresql-18-main.log | head -5",
+    "caption": "Subscriber log on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  conflict detected on relation \"public.customers\": conflict=insert_exists\nDETAIL:  Key already exists in unique index \"customers_pkey\", modified in transaction 805.\n\tKey (customer_id)=(4); existing local row (4, Test User, Pune); remote row (4, Rahul Verma, Delhi).\nCONTEXT:  processing remote data for replication origin \"pg_16447\" during message type \"INSERT\" for replication target relation \"public.customers\" in transaction 778, finished at 0/1C35F10\nLOG:  background worker \"logical replication apply worker\" (PID 2705) exited with exit code 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Read it from top to bottom: the conflict type is <code class=\"inline-code\">insert_exists</code>; the DETAIL shows the local row and the incoming remote row; the CONTEXT gives the replication origin (<code class=\"inline-code\">pg_16447</code>) and the <b>finish LSN</b> of the remote transaction (<code class=\"inline-code\">0/1C35F10</code>). The apply worker exits and restarts about every 5 seconds (<code class=\"inline-code\">wal_retrieve_retry_interval</code>), failing on the same transaction each time, while WAL piles up on db1."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT subname, apply_error_count, confl_insert_exists FROM pg_stat_subscription_stats;",
+    "caption": "On db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " subname  | apply_error_count | confl_insert_exists \n----------+-------------------+---------------------\n shop_sub |                 2 |                   2\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Fix the conflict",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in shop.</b> The safe fix is to change the subscriber's data so the incoming change fits. Here the local row was a test row, so we delete it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DELETE FROM customers WHERE customer_id = 4;",
+    "caption": "Remove the clashing local row"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DELETE 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Wait a few seconds for the next retry, then verify:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT * FROM customers ORDER BY customer_id;\nSELECT subname, worker_type, pid IS NOT NULL AS running FROM pg_stat_subscription;",
+    "caption": "Verify"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " customer_id |  full_name  |   city    \n-------------+-------------+-----------\n           1 | Asha Rao    | Bengaluru\n           2 | Vikram Shah | Mumbai\n           3 | Meera Iyer  | Chennai\n           4 | Rahul Verma | Delhi\n(4 rows)\n\n subname  | worker_type | running \n----------+-------------+---------\n shop_sub | apply       | t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The remote row arrived and the apply worker is running again. The other option is to skip the whole remote transaction using the finish LSN from the log:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER SUBSCRIPTION shop_sub SKIP (lsn = '0/1C35F10');",
+    "caption": "Alternative: skip the failing transaction"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "",
+    "text": "SKIP throws away every change in that remote transaction, including changes that did not conflict. The documentation warns that this can easily make the subscriber inconsistent. Use it only when you know what the transaction contained, and never as a routine fix in production. Note also that with streaming = parallel the finish LSN of a failed transaction may not be logged."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part E: Pause, sequences and clean-up",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Pause and resume a subscription",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in shop.</b> DISABLE stops the apply worker but keeps the slot, so no changes are lost; ENABLE continues from where it stopped."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER SUBSCRIPTION shop_sub DISABLE;",
+    "caption": "On db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT slot_name, active FROM pg_replication_slots;",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " slot_name | active \n-----------+--------\n shop_sub  | f",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER SUBSCRIPTION shop_sub ENABLE;",
+    "caption": "On db2, then the same query on db1 shows active = t"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "While a subscription is disabled or its server is down, the inactive slot on db1 keeps every WAL segment since the last confirmed position. A forgotten slot can fill the disk on the publisher. Limit the risk with max_slot_wal_keep_size (Part 34), or with idle_replication_slot_timeout, new in PostgreSQL 18, which invalidates slots that have been idle for too long."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: Sync sequences before the subscriber takes writes",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Sequence values are not replicated. Compare the orders sequence on both servers:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT last_value, is_called FROM orders_order_id_seq;",
+    "caption": "Run on db1, then on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-- db1\n last_value | is_called \n------------+-----------\n          6 | t\n\n-- db2\n last_value | is_called \n------------+-----------\n          1 | f",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "db2 still has max(order_id) = 6 in the table but its sequence would hand out 1 again. This does not matter while db2 is read-only. Before you switch the application to db2 (for example at the end of a migration or upgrade), stop writes on db1, let replication catch up, and set each sequence <b>on db2</b>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT setval('orders_order_id_seq', (SELECT max(order_id) FROM orders));",
+    "caption": "On db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " setval \n--------\n      6\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Repeat for customers and payments. <code class=\"inline-code\">pg_get_serial_sequence('orders', 'order_id')</code> returns the sequence name behind a serial or identity column if you are not sure of it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 17: Remove the subscription and the publication",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Dropping a subscription stops replication for good; to start again you must re-copy the data. Do not run this on a production subscription unless that is the plan."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as postgres, in shop.</b> DROP SUBSCRIPTION connects to db1 and drops the slot there too."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP SUBSCRIPTION shop_sub;",
+    "caption": "On db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  dropped replication slot \"shop_sub\" on publisher\nDROP SUBSCRIPTION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as postgres, in shop:</b> confirm the slot is gone, then drop the publication."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT count(*) AS slots FROM pg_replication_slots;\nDROP PUBLICATION shop_pub;",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " slots \n-------\n     0\n(1 row)\n\nDROP PUBLICATION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If db1 cannot be reached, DROP SUBSCRIPTION fails. The documentation's procedure is: <code class=\"inline-code\">ALTER SUBSCRIPTION shop_sub DISABLE;</code> then <code class=\"inline-code\">ALTER SUBSCRIPTION shop_sub SET (slot_name = NONE);</code> then <code class=\"inline-code\">DROP SUBSCRIPTION shop_sub;</code>. After that you must drop the slot on db1 by hand with <code class=\"inline-code\">SELECT pg_drop_replication_slot('shop_sub');</code>, or it will keep WAL forever."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "no pg_hba.conf entry for host ..., database \"shop\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"10.0.0.11\", port 5432 failed: FATAL:  no pg_hba.conf entry for host \"10.0.0.12\", user \"replicator\", database \"shop\", SSL encryption",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You only have a <code class=\"inline-code\">host replication replicator ...</code> line. That keyword matches physical replication only. Add a line with the database name (Step 4) and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "subscription could not connect: fe_sendauth: no password supplied",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  subscription \"x\" could not connect to the publisher: connection to server at \"10.0.0.11\", port 5432 failed: fe_sendauth: no password supplied",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No password in the CONNECTION string and no matching line in <code class=\"inline-code\">/var/lib/postgresql/.pgpass</code> on db2. Fix the .pgpass line (host, port, database and user must match) and its 600 permissions (Step 6)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "wal_level is insufficient",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "WARNING:  \"wal_level\" is insufficient to publish logical changes\nHINT:  Set \"wal_level\" to \"logical\" before creating subscriptions.",
+    "caption": "On the publisher, at CREATE PUBLICATION"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "CREATE PUBLICATION still succeeds, but subscriptions fail with <code class=\"inline-code\">ERROR:  logical decoding requires \"wal_level\" >= \"logical\"</code>. Set wal_level = logical and restart (Step 1)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "cannot update table because it does not have a replica identity",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE order_notes (order_id integer, note text);\nINSERT INTO order_notes VALUES (1, 'gift wrap');\nALTER PUBLICATION shop_pub ADD TABLE order_notes;\nUPDATE order_notes SET note = 'no gift wrap' WHERE order_id = 1;",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot update table \"order_notes\" because it does not have a replica identity and publishes updates\nHINT:  To enable updating the table, set REPLICA IDENTITY using ALTER TABLE.",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This error appears <b>on the publisher</b> and blocks the application's UPDATE and DELETE statements, not just replication. INSERTs still work. The best fix is a primary key: <code class=\"inline-code\">ALTER TABLE order_notes ADD COLUMN note_id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY;</code>. If no key is possible, <code class=\"inline-code\">ALTER TABLE order_notes REPLICA IDENTITY FULL;</code> works, but the subscriber may then have to scan the table for every change, so the documentation recommends it only as a fallback."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "logical replication target relation \"public.order_notes\" does not exist",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  logical replication target relation \"public.order_notes\" does not exist\nCONTEXT:  processing remote data for replication origin \"pg_16447\" during message type \"UPDATE\" in transaction 783, finished at 0/1C75C20",
+    "caption": "Subscriber log"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A table was added to the publication before it existed on the subscriber. Create the table on the subscriber with matching columns; the apply worker retries and continues."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "target relation is missing replicated column",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE orders ADD COLUMN coupon_code text;   -- on db1 only\nINSERT INTO orders (customer_id, amount, coupon_code) VALUES (3, 999.00, 'DIWALI10');",
+    "caption": "On db1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  logical replication target relation \"public.orders\" is missing replicated column: \"coupon_code\"",
+    "caption": "Subscriber log"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "DDL is not replicated. Run the same ALTER TABLE on db2; replication resumes and the row arrives. To avoid the error entirely, apply additive changes (new columns, new tables) to the subscriber first, as the documentation suggests."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "permission denied during the initial copy",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  could not start initial contents copy for table \"public.coupons\": ERROR:  permission denied for table coupons",
+    "caption": "Subscriber log"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The table stays in state <code class=\"inline-code\">d</code> and <code class=\"inline-code\">sync_error_count</code> increases. Run <code class=\"inline-code\">GRANT SELECT ON coupons TO replicator;</code> on db1; the sync worker retries and the table reaches <code class=\"inline-code\">r</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "CREATE SUBSCRIPTION cannot run inside a transaction block",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  CREATE SUBSCRIPTION ... WITH (create_slot = true) cannot run inside a transaction block",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Run it on its own, not between BEGIN and COMMIT, and not in a migration tool that wraps every script in a transaction."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "On db1, create a publication big_orders_pub that sends only orders with amount above 1000. First try it with the default publish setting and run an UPDATE on orders. What happens, and how do you fix it?",
+      "items": []
+     },
+     {
+      "content": "On db2, write one query that lists every subscribed table that is not yet ready for normal replication.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "1) <code class=\"inline-code\">CREATE PUBLICATION big_orders_pub FOR TABLE orders WHERE (amount > 1000);</code> followed by any UPDATE on orders fails with <i>ERROR: cannot update table \"orders\"</i> and <i>DETAIL: Column used in the publication WHERE expression is not part of the replica identity.</i> A row filter used for UPDATE or DELETE may only use replica identity columns (here only order_id). Either filter on a key column, or publish inserts only: <code class=\"inline-code\">CREATE PUBLICATION big_orders_pub FOR TABLE orders WHERE (amount > 1000) WITH (publish = 'insert');</code> after which the UPDATE succeeds. 2) <code class=\"inline-code\">SELECT srrelid::regclass, srsubstate FROM pg_subscription_rel WHERE srsubstate <> 'r';</code>"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# db1: enable logical decoding (restart needed)\nsudo nano /etc/postgresql/18/main/postgresql.conf      # wal_level = logical\nsudo systemctl restart postgresql@18-main\n\n# db1: role, grant and publication (in database shop)\nsudo -u postgres psql -d shop -c \"CREATE ROLE replicator WITH LOGIN REPLICATION PASSWORD 'Str0ng#Repl';\"\nsudo -u postgres psql -d shop -c \"GRANT SELECT ON customers, orders TO replicator;\"\nsudo -u postgres psql -d shop -c \"CREATE PUBLICATION shop_pub FOR TABLE customers, orders;\"\n\n# db1: allow db2 (database name, not 'replication'), then reload\nsudo nano /etc/postgresql/18/main/pg_hba.conf          # add above the 'host all all' lines: host shop replicator 10.0.0.12/32 scram-sha-256\nsudo systemctl reload postgresql@18-main\n\n# db2: password file and connection test\nsudo -u postgres bash -c 'echo \"10.0.0.11:5432:shop:replicator:Str0ng#Repl\" > ~/.pgpass; chmod 600 ~/.pgpass'\nsudo -u postgres psql \"host=10.0.0.11 port=5432 dbname=shop user=replicator replication=database\" -c \"IDENTIFY_SYSTEM\"\n\n# db2: copy the schema only\nsudo -u postgres createdb shop\nsudo -u postgres bash -c 'pg_dump -h 10.0.0.11 -U replicator -d shop --schema-only --no-publications --no-subscriptions --no-privileges | psql -d shop -q -o /dev/null'\n\n# db2: subscribe and check\nsudo -u postgres psql -d shop -c \"CREATE SUBSCRIPTION shop_sub CONNECTION 'host=10.0.0.11 port=5432 dbname=shop user=replicator application_name=shop_sub' PUBLICATION shop_pub;\"\nsudo -u postgres psql -d shop -c \"SELECT srrelid::regclass, srsubstate FROM pg_subscription_rel;\"\nsudo -u postgres psql -d shop -c \"SELECT * FROM pg_stat_subscription;\"\nsudo -u postgres psql -d shop -c \"SELECT * FROM pg_stat_subscription_stats;\"\n\n# db1: monitor the walsender and slot\nsudo -u postgres psql -c \"SELECT application_name, state, replay_lsn FROM pg_stat_replication;\"\nsudo -u postgres psql -c \"SELECT slot_name, active, confirmed_flush_lsn FROM pg_replication_slots;\"\n\n# add a table: create it on db2 first, then on db1 ALTER PUBLICATION ... ADD TABLE, then on db2:\nsudo -u postgres psql -d shop -c \"ALTER SUBSCRIPTION shop_sub REFRESH PUBLICATION;\"\n\n# db2: pause / resume / skip a conflicting transaction (last resort)\nsudo -u postgres psql -d shop -c \"ALTER SUBSCRIPTION shop_sub DISABLE;\"\nsudo -u postgres psql -d shop -c \"ALTER SUBSCRIPTION shop_sub ENABLE;\"\nsudo -u postgres psql -d shop -c \"ALTER SUBSCRIPTION shop_sub SKIP (lsn = '0/1C35F10');\"\n\n# db2: sync a sequence before taking writes\nsudo -u postgres psql -d shop -c \"SELECT setval('orders_order_id_seq', (SELECT max(order_id) FROM orders));\"\n\n# clean-up: db2 first (drops the slot on db1), then db1\nsudo -u postgres psql -d shop -c \"DROP SUBSCRIPTION shop_sub;\"\nsudo -u postgres psql -d shop -c \"DROP PUBLICATION shop_pub;\"",
+    "caption": "All commands from this part, in order"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Logical replication sends row changes for chosen tables; the subscriber stays a normal, writable database",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The publisher needs wal_level = logical (restart), a LOGIN REPLICATION role with SELECT on the tables, and a pg_hba.conf line that names the database",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Tables must exist on the subscriber first; copy them with pg_dump --schema-only --no-publications --no-subscriptions --no-privileges",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "CREATE SUBSCRIPTION creates the slot, copies existing rows and then streams changes; check pg_subscription_rel for state r",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Monitor pg_stat_replication and pg_replication_slots on the publisher, pg_stat_subscription and pg_stat_subscription_stats on the subscriber",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "DDL and sequences are not replicated: apply schema changes to the subscriber first, and setval() sequences before switching writes",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "A conflict stops the apply worker; read the subscriber log, fix the data, and use SKIP only as a last resort",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Drop the subscription before the publication so the slot on the publisher is removed",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 38 we look at high availability with Patroni: its concepts and setup."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your logical replication stopped and the subscriber log says conflict=insert_exists. Now what?\n\nPart 37 of my PostgreSQL DBA series sets up logical replication on PostgreSQL 18, step by step, with real output. Key lessons:\n\n→ The publisher needs wal_level = logical, and that change needs a restart, not a reload.\n→ In pg_hba.conf, the 'replication' keyword does not match logical connections. Name the database instead.\n→ Tables are not created for you. Copy them with pg_dump --schema-only --no-publications before CREATE SUBSCRIPTION.\n→ A table without a primary key in a publication blocks UPDATE and DELETE on the publisher itself.\n→ DDL and sequence values are not replicated. Run ALTER TABLE on the subscriber first and setval() before switching writes.\n\nWhen a conflict stops the apply worker, read the DETAIL line: it shows the local row and the incoming row. Fix the data, and use ALTER SUBSCRIPTION ... SKIP only as a last resort.\n\nHave you used logical replication for a major version upgrade, or only for reporting copies?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "PostgreSQL logical replication, step by step",
+    "body": "Part 37 of the PostgreSQL DBA series: publications, subscriptions and fixing conflicts"
+   },
+   {
+    "title": "Logical vs physical replication",
+    "points": [
+     "Physical: whole cluster, byte for byte, read-only standby",
+     "Logical: chosen tables, as row changes",
+     "The subscriber stays a normal, writable database",
+     "DDL and sequence values are not replicated"
+    ]
+   },
+   {
+    "title": "Prepare the publisher",
+    "points": [
+     "wal_level = logical, then restart",
+     "Role with LOGIN REPLICATION and SELECT on tables",
+     "pg_hba.conf line names the database, not 'replication'"
+    ],
+    "code": "CREATE ROLE replicator\n  WITH LOGIN REPLICATION\n  PASSWORD 'change_me';\nGRANT SELECT ON customers, orders\n  TO replicator;\nCREATE PUBLICATION shop_pub\n  FOR TABLE customers, orders;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Subscribe from the other server",
+    "body": "Create the tables first (pg_dump --schema-only). CREATE SUBSCRIPTION makes the slot on the publisher, copies existing rows, then streams every change.",
+    "code": "CREATE SUBSCRIPTION shop_sub\n  CONNECTION 'host=10.0.0.11\n    dbname=shop user=replicator'\n  PUBLICATION shop_pub;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Check it is healthy",
+    "code": "SELECT srrelid::regclass, srsubstate\n  FROM pg_subscription_rel;\n\nSELECT subname, apply_error_count,\n       confl_insert_exists\n  FROM pg_stat_subscription_stats;",
+    "lang": "postgresql",
+    "points": [
+     "State r means the table is ready",
+     "Error counts should not grow"
+    ]
+   },
+   {
+    "title": "When replication stops",
+    "points": [
+     "Read the subscriber log: conflict type, local row, remote row",
+     "Fix the data on the subscriber, the worker retries",
+     "Missing column? Run the ALTER TABLE on the subscriber",
+     "SKIP (lsn = ...) drops the whole transaction: last resort"
+    ]
+   }
+  ]
+ }
+}
