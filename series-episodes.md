@@ -170,7 +170,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain JSON vs JSONB, operators, indexing basics and when relational columns are preferable.
   - Format: Data visualization · Level: Intermediate
   - Hook: Should you store everything in JSONB?
-- [ ] Ep 040 | 2026-12-13 | Partitioning: Why and When
+- [x] Ep 040 | 2026-12-13 | Partitioning: Why and When (posted 2026-12-13 13:00, Buffer 6b1cdcd2669944ad5fb6fd0b)
   - Objective: Introduce declarative partitioning, range/list/hash, pruning, maintenance and trade-offs.
   - Format: Partition animation · Level: Intermediate
   - Hook: One huge table? Partitioning may help — but not always.
