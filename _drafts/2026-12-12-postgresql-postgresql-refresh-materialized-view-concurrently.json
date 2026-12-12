@@ -1,0 +1,1100 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL Refresh Materialized View Concurrently, With Examples",
+ "slug": "postgresql-refresh-materialized-view-concurrently",
+ "category": "postgresql",
+ "description": "Refresh a PostgreSQL materialized view without blocking reads. REFRESH vs CONCURRENTLY, the unique index rule, locks, errors and cron scheduling.",
+ "focusKeyword": "postgresql refresh materialized view concurrently",
+ "tags": [
+  "postgresql",
+  "materialized-view",
+  "performance",
+  "locking"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/",
+  "/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/",
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: REFRESH MATERIALIZED VIEW",
+   "url": "https://www.postgresql.org/docs/18/sql-refreshmaterializedview.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE MATERIALIZED VIEW",
+   "url": "https://www.postgresql.org/docs/18/sql-creatematerializedview.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Materialized Views (rules-materializedviews)",
+   "url": "https://www.postgresql.org/docs/18/rules-materializedviews.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Explicit Locking",
+   "url": "https://www.postgresql.org/docs/18/explicit-locking.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_matviews",
+   "url": "https://www.postgresql.org/docs/18/view-pg-matviews.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Privileges (MAINTAIN)",
+   "url": "https://www.postgresql.org/docs/18/ddl-priv.html"
+  },
+  {
+   "title": "PostgreSQL 16 docs: REFRESH MATERIALIZED VIEW (owner-only before 17)",
+   "url": "https://www.postgresql.org/docs/16/sql-refreshmaterializedview.html"
+  }
+ ],
+ "reviewNotes": "Regular Saturday article. IMPORTANT: PostgreSQL 18 could NOT be installed in the sandbox this run: the PGDG repository was reachable, but postgresql-18 depends on liburing2 from the Ubuntu archive, which the sandbox network policy blocks (building liburing from source was not permitted). Per the fallback rule, all examples were run on the distribution package PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS; outputs are real from 16.15 except the GRANT MAINTAIN output, which is captioned (expected output) because MAINTAIN only exists in 17+. Please re-run the examples on PostgreSQL 18 before publishing; error texts and lock modes are expected to be identical. Docs followed: PostgreSQL 18 pages (/docs/18/); note that /docs/current/ now serves PostgreSQL 19. The pid values in the pg_locks output are from the test run. The ShareLock seen in the plain refresh pg_locks output is real; the article focuses on AccessExclusiveLock as the blocking lock. The cron line was not executed by cron, only the psql command was tested by hand.",
+ "generatedAt": "2026-12-12T13:30:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To update a materialized view in PostgreSQL you run <code class=\"inline-code\">REFRESH MATERIALIZED VIEW name;</code>. That rebuilds the whole view, but it takes a lock that blocks every reader until it finishes. If your dashboard or API reads the view all day, use <code class=\"inline-code\">REFRESH MATERIALIZED VIEW CONCURRENTLY name;</code> instead: readers keep getting the old data while the new data is built, but the view must have a unique index first."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This tutorial shows both forms on a small orders table, with real output, the locks each one takes, the errors you will meet, and how to schedule a refresh on Ubuntu with cron. Every example is written for PostgreSQL 18."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What a materialized view is",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A normal view is a saved query. Every time you select from it, PostgreSQL runs the query again against the base tables. A <b>materialized view</b> also saves the query, but it runs it once and stores the result on disk like a table. Reads are fast because the work is already done."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The price is freshness. A materialized view is a snapshot: when rows change in the base tables, the materialized view does not change. It only catches up when you refresh it. PostgreSQL has no built-in automatic refresh, so you decide when that happens."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You cannot <code class=\"inline-code\">INSERT</code>, <code class=\"inline-code\">UPDATE</code> or <code class=\"inline-code\">DELETE</code> rows in a materialized view directly. The only way to change its contents is <code class=\"inline-code\">REFRESH MATERIALIZED VIEW</code>, which runs the stored query again."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "View",
+      "Materialized view",
+      "Table"
+     ],
+     [
+      "Stores data",
+      "No",
+      "Yes",
+      "Yes"
+     ],
+     [
+      "Query runs on every read",
+      "Yes",
+      "No",
+      "No"
+     ],
+     [
+      "Always current",
+      "Yes",
+      "Only after a refresh",
+      "Yes"
+     ],
+     [
+      "Can have indexes",
+      "No",
+      "Yes",
+      "Yes"
+     ],
+     [
+      "Direct INSERT/UPDATE/DELETE",
+      "Only simple views",
+      "No",
+      "Yes"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Connect to a scratch database with psql and create an orders table with 200,000 rows spread over seven days and four regions. The data is generated, so you get exactly the same numbers as below."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders (\n    order_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id  int           NOT NULL,\n    region       text          NOT NULL,\n    order_date   date          NOT NULL,\n    amount       numeric(10,2) NOT NULL\n);\n\nINSERT INTO orders (customer_id, region, order_date, amount)\nSELECT (g % 500) + 1,\n       (ARRAY['North','South','East','West'])[(g % 4) + 1],\n       DATE '2026-12-01' + (g % 7),\n       ((g % 90) + 10) * 5.25\n  FROM generate_series(1, 200000) AS g;",
+    "caption": "Create and fill the orders table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 200000",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Create a materialized view",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A sales dashboard usually wants totals per day and region. Instead of grouping 200,000 rows on every page load, store the totals once:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE MATERIALIZED VIEW daily_sales AS\nSELECT order_date,\n       region,\n       count(*)    AS orders,\n       sum(amount) AS revenue\n  FROM orders\n GROUP BY order_date, region;",
+    "caption": "Store daily totals per region"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SELECT 28",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">SELECT 28</code> reply tells you the query ran at creation time and stored 28 rows (7 days x 4 regions). Query it like a table:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT * FROM daily_sales\n WHERE order_date = DATE '2026-12-01'\n ORDER BY region;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_date | region | orders |  revenue   \n------------+--------+--------+------------\n 2026-12-01 | East   |   7143 | 2024694.00\n 2026-12-01 | North  |   7142 | 2025051.00\n 2026-12-01 | South  |   7143 | 2062289.25\n 2026-12-01 | West   |   7143 | 2062226.25\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The difference shows up in the plan. Compare a normal view with the same query (<code class=\"inline-code\">daily_sales_v</code>) against the materialized view:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE VIEW daily_sales_v AS\nSELECT order_date, region, count(*) AS orders, sum(amount) AS revenue\n  FROM orders GROUP BY order_date, region;\n\nEXPLAIN (COSTS OFF)\nSELECT * FROM daily_sales_v WHERE order_date = DATE '2026-12-03';\n\nEXPLAIN (COSTS OFF)\nSELECT * FROM daily_sales WHERE order_date = DATE '2026-12-03';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                             QUERY PLAN                              \n---------------------------------------------------------------------\n Finalize GroupAggregate\n   Group Key: orders.region\n   ->  Gather Merge\n         Workers Planned: 1\n         ->  Sort\n               Sort Key: orders.region\n               ->  Partial HashAggregate\n                     Group Key: orders.region\n                     ->  Parallel Seq Scan on orders\n                           Filter: (order_date = '2026-12-03'::date)\n(10 rows)\n\n                 QUERY PLAN                  \n---------------------------------------------\n Seq Scan on daily_sales\n   Filter: (order_date = '2026-12-03'::date)\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The normal view scans and aggregates the orders table on every read. The materialized view only scans its own 28 stored rows. That is the whole point of a materialized view."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "REFRESH MATERIALIZED VIEW: bring the data up to date",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: see the stale data",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Add one new order for North on 1 December, then read the materialized view again:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, region, order_date, amount)\nVALUES (42, 'North', DATE '2026-12-01', 1000.00);\n\nSELECT orders, revenue FROM daily_sales\n WHERE order_date = DATE '2026-12-01' AND region = 'North';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " orders |  revenue   \n--------+------------\n   7142 | 2025051.00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Still 7142 orders. The new row is in the orders table, but the materialized view still holds the snapshot taken when it was created."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: refresh and check again",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "REFRESH MATERIALIZED VIEW daily_sales;\n\nSELECT orders, revenue FROM daily_sales\n WHERE order_date = DATE '2026-12-01' AND region = 'North';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "REFRESH MATERIALIZED VIEW\n orders |  revenue   \n--------+------------\n   7143 | 2026051.00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The refresh threw away the old contents, ran the stored query again and saved the new result. The count went up by one and the revenue by 1000.00. To run <code class=\"inline-code\">REFRESH MATERIALIZED VIEW</code> in PostgreSQL 18 you need the <code class=\"inline-code\">MAINTAIN</code> privilege on the view (the owner has it)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Why a plain refresh blocks your readers",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A plain <code class=\"inline-code\">REFRESH MATERIALIZED VIEW</code> takes an <b>ACCESS EXCLUSIVE</b> lock on the view, the strongest lock in PostgreSQL. While it is held, even a simple <code class=\"inline-code\">SELECT</code> has to wait. If the refresh query takes two minutes, every dashboard request waits up to two minutes."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You can watch this with two psql sessions. In session 1, start a transaction and refresh, but do not commit yet:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- Session 1\nBEGIN;\nREFRESH MATERIALIZED VIEW daily_sales;",
+    "caption": "Session 1: hold the refresh open"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In session 2, look at the locks on the view, then try to read it with a <code class=\"inline-code\">lock_timeout</code> so the query gives up after two seconds instead of hanging:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- Session 2\nSELECT pid, mode, granted\n  FROM pg_locks\n WHERE relation = 'daily_sales'::regclass;\n\nSET lock_timeout = '2s';\nSELECT count(*) FROM daily_sales;",
+    "caption": "Session 2: check locks and try to read"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pid  |        mode         | granted \n------+---------------------+---------\n 1099 | ShareLock           | t\n 1099 | ExclusiveLock       | t\n 1099 | AccessExclusiveLock | t\n(3 rows)\n\nSET\nERROR:  canceling statement due to lock timeout\nLINE 1: SELECT count(*) FROM daily_sales;\n                             ^",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The refreshing session holds <code class=\"inline-code\">AccessExclusiveLock</code>, and the reader could not get in. Without the timeout, the <code class=\"inline-code\">SELECT</code> would simply wait until session 1 commits. Run <code class=\"inline-code\">COMMIT;</code> in session 1 to release the lock."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For a nightly report nobody reads at 2 a.m., this is fine, and a plain refresh is the faster, cheaper option. For a view that is read all day, it is not. You can see blocked readers live with the queries from <a href=\"/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/\">PostgreSQL DBA Part 29: locks, blocking and deadlocks</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "REFRESH MATERIALIZED VIEW CONCURRENTLY",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With <code class=\"inline-code\">CONCURRENTLY</code>, PostgreSQL builds the new result in a temporary table, compares it with the current contents, and applies only the differences as inserts, updates and deletes. Readers keep seeing the old data until the refresh commits."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: try it without a unique index",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "REFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot refresh materialized view \"public.daily_sales\" concurrently\nHINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL needs a way to match each new row with its old version, and that is what a unique index gives it. The documentation is strict about the index: it must use only column names (no expressions), must not have a WHERE clause, and must cover all rows."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: add a unique index on the natural key",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In daily_sales, one row exists per order_date and region, so that pair is the key:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE UNIQUE INDEX daily_sales_uq ON daily_sales (order_date, region);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE INDEX",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: change data and refresh concurrently",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer_id, region, order_date, amount)\nVALUES (77, 'South', DATE '2026-12-02', 500.00);\n\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;\n\nSELECT orders, revenue FROM daily_sales\n WHERE order_date = DATE '2026-12-02' AND region = 'South';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "REFRESH MATERIALIZED VIEW\n orders |  revenue   \n--------+------------\n   7144 | 2063104.25\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: confirm readers are not blocked",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Repeat the two-session test, this time with CONCURRENTLY in session 1:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- Session 1\nBEGIN;\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;\n\n-- Session 2\nSELECT pid, mode, granted\n  FROM pg_locks\n WHERE relation = 'daily_sales'::regclass;\n\nSET lock_timeout = '2s';\nSELECT count(*) FROM daily_sales;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pid  |       mode       | granted \n------+------------------+---------\n 1108 | AccessShareLock  | t\n 1108 | RowExclusiveLock | t\n 1108 | ExclusiveLock    | t\n(3 rows)\n\nSET\n count \n-------\n    28\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now the strongest lock is <code class=\"inline-code\">ExclusiveLock</code>. The documentation describes it as allowing only <code class=\"inline-code\">ACCESS SHARE</code> locks, which means plain reads can continue but writes and other maintenance on the view wait. The reader returned at once. Commit session 1 when you are done."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "Even with CONCURRENTLY, only one REFRESH can run against a given materialized view at a time. A second refresh started while one is running waits for the first to finish."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Which one should you use?",
+    "level": 2
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "REFRESH",
+      "REFRESH CONCURRENTLY"
+     ],
+     [
+      "Lock taken",
+      "ACCESS EXCLUSIVE (blocks reads)",
+      "EXCLUSIVE (reads continue)"
+     ],
+     [
+      "Needs a unique index",
+      "No",
+      "Yes, plain columns, no WHERE"
+     ],
+     [
+      "Works on an unpopulated view",
+      "Yes",
+      "No"
+     ],
+     [
+      "Many rows changed",
+      "Usually faster, uses fewer resources",
+      "Slower, does a full comparison"
+     ],
+     [
+      "Few rows changed",
+      "Rewrites everything",
+      "Can be faster"
+     ],
+     [
+      "Leaves dead rows",
+      "No, writes a fresh copy",
+      "Yes, needs VACUUM"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A simple rule: use CONCURRENTLY when people or applications read the view while it refreshes. Use the plain form for views that are refreshed in a quiet window, or when most of the rows change on each refresh anyway."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "WITH NO DATA: create now, fill later",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">WITH NO DATA</code> creates the materialized view without running the query. This is useful in deployment scripts, where you want the object to exist but do not want a long query to run during the release."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE MATERIALIZED VIEW customer_totals AS\nSELECT customer_id,\n       count(*)    AS orders,\n       sum(amount) AS total_spent\n  FROM orders\n GROUP BY customer_id\nWITH NO DATA;\n\nSELECT * FROM customer_totals LIMIT 3;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE MATERIALIZED VIEW\nERROR:  materialized view \"customer_totals\" has not been populated\nHINT:  Use the REFRESH MATERIALIZED VIEW command.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An unpopulated view cannot be read. Its first fill must be a plain refresh, because CONCURRENTLY only works on a view that already has data:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE UNIQUE INDEX customer_totals_uq ON customer_totals (customer_id);\n\nREFRESH MATERIALIZED VIEW CONCURRENTLY customer_totals;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE INDEX\nERROR:  CONCURRENTLY cannot be used when the materialized view is not populated",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "REFRESH MATERIALIZED VIEW customer_totals;\n\nSELECT * FROM customer_totals ORDER BY total_spent DESC LIMIT 3;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "REFRESH MATERIALIZED VIEW\n customer_id | orders | total_spent \n-------------+--------+-------------\n         170 |    400 |   124215.00\n          80 |    400 |   124215.00\n         260 |    400 |   124215.00\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">pg_matviews</code> system view shows which materialized views are populated and which have indexes:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT matviewname, ispopulated, hasindexes FROM pg_matviews ORDER BY 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   matviewname   | ispopulated | hasindexes \n-----------------+-------------+------------\n customer_totals | t           | t\n daily_sales     | t           | t\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You can also run <code class=\"inline-code\">REFRESH MATERIALIZED VIEW name WITH NO DATA;</code> to empty a view and free its storage. It is then unscannable until the next plain refresh."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Concurrent refresh leaves dead rows",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because CONCURRENTLY updates the existing rows instead of writing a fresh copy, it creates dead row versions, just like an <code class=\"inline-code\">UPDATE</code> on a table. Change the orders of 50 customers and refresh:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "UPDATE orders SET amount = amount + 1 WHERE customer_id <= 50;\n\nREFRESH MATERIALIZED VIEW CONCURRENTLY customer_totals;\n\nSELECT relname, n_live_tup, n_dead_tup\n  FROM pg_stat_user_tables\n WHERE relname = 'customer_totals';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "UPDATE 20001\nREFRESH MATERIALIZED VIEW\n     relname     | n_live_tup | n_dead_tup \n-----------------+------------+------------\n customer_totals |        500 |         50\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Exactly the 50 changed customers became dead rows; the other 450 were left alone. Materialized views appear in <code class=\"inline-code\">pg_stat_user_tables</code> and autovacuum cleans them like tables. If you refresh a large view concurrently every few minutes, keep an eye on dead rows and autovacuum, as covered in <a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">PostgreSQL DBA Part 12: VACUUM and autovacuum</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Schedule the refresh on Ubuntu",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL itself will not refresh a materialized view on a timer. On Ubuntu the simplest way is the cron daemon, running psql as the postgres operating system user, which connects over the local socket with peer authentication. First test the exact command by hand:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shopdb -qc \"REFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;\"\necho $?",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Exit code 0 means it succeeded. Then open the postgres user's crontab with <code class=\"inline-code\">sudo -u postgres crontab -e</code> and add a line that refreshes every 15 minutes:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "*/15 * * * * psql -d shopdb -qc \"REFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;\" >> /var/lib/postgresql/refresh_daily_sales.log 2>&1",
+    "caption": "crontab of the postgres user"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Pick an interval longer than the refresh itself takes. If you want a non-owner role (for example an application or a job user) to refresh the view, grant it the <code class=\"inline-code\">MAINTAIN</code> privilege:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "GRANT MAINTAIN ON daily_sales TO report_job;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "GRANT",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "The MAINTAIN privilege is new in PostgreSQL 17. In PostgreSQL 16 and older, only the owner of the materialized view (or a superuser) can refresh it, and this GRANT fails. On those versions, run the refresh as the owning role. Roles and grants are explained in <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">PostgreSQL DBA Part 7</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Using a partial or expression index for CONCURRENTLY",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A unique index with a WHERE clause or an expression does not qualify, even though it is unique. Both give the same error:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE UNIQUE INDEX daily_sales_partial_uq ON daily_sales (order_date, region)\n WHERE order_date >= DATE '2026-12-01';\nREFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot refresh materialized view \"public.daily_sales\" concurrently\nHINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: create a plain unique index on columns, such as the natural key of the grouped result. If no column combination is unique, add one to the query, for example the GROUP BY columns."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Trying to update the view directly",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO daily_sales VALUES (DATE '2026-12-09', 'North', 1, 10);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot change materialized view \"daily_sales\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: change the base table and refresh. A materialized view only changes through REFRESH."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Combining CONCURRENTLY and WITH NO DATA",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "REFRESH MATERIALIZED VIEW CONCURRENTLY customer_totals WITH NO DATA;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  CONCURRENTLY and WITH NO DATA options cannot be used together",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: use the plain form to empty a view."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Expecting the data to be live",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Developers sometimes replace a view with a materialized view for speed and forget that the numbers now lag behind. Decide how stale the data may be, refresh at least that often, and tell the people who read it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Refreshing from a trigger on every row change",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Calling REFRESH from a trigger on the base table re-runs the whole query for each change and makes concurrent writers wait for each other on the view's lock. If you need near real-time totals, a summary table maintained by triggers is a better fit than a materialized view."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Performance tips",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Index the materialized view for the queries that read it. It is stored like a table, so normal B-tree indexes work, and the unique index for CONCURRENTLY often doubles as the main lookup index.",
+      "items": []
+     },
+     {
+      "content": "Make the stored query as fast as you can, because every refresh runs it in full. Check it with EXPLAIN ANALYZE before you put it in a materialized view.",
+      "items": []
+     },
+     {
+      "content": "Refresh dependent views in order. If view B selects from view A, refresh A first, then B.",
+      "items": []
+     },
+     {
+      "content": "Do not rely on ORDER BY in the view definition. The documentation says the refresh does not guarantee to preserve that order, so put ORDER BY in the queries that read the view.",
+      "items": []
+     },
+     {
+      "content": "While a refresh runs, <code class=\"inline-code\">search_path</code> is temporarily set to <code class=\"inline-code\">pg_catalog, pg_temp</code>. If the view query calls your own functions, schema-qualify the tables those functions use, or the refresh may fail to find them.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does a PostgreSQL materialized view refresh automatically?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. PostgreSQL has no ON COMMIT or scheduled refresh for materialized views. You refresh them yourself, usually from cron, a job scheduler or the application."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does REFRESH MATERIALIZED VIEW CONCURRENTLY lock the view?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Yes, but only with an EXCLUSIVE lock, which still lets SELECT queries run. It blocks other refreshes and other maintenance on the view. The plain form takes ACCESS EXCLUSIVE and blocks reads too."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Can PostgreSQL refresh a materialized view incrementally?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Not natively. CONCURRENTLY applies only the differences to the stored rows, but it still runs the full query to find them. Truly incremental maintenance needs your own summary table or an external extension."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I see when a materialized view was last refreshed?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL does not record a refresh time in <code class=\"inline-code\">pg_matviews</code>. A common approach is to add a column such as <code class=\"inline-code\">now() AS refreshed_at</code> to the view query, or to log the time from the job that runs the refresh."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "A materialized view stores a query result on disk, so reads are fast but the data is only as fresh as the last refresh.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "REFRESH MATERIALIZED VIEW rebuilds the view under an ACCESS EXCLUSIVE lock that blocks readers.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "REFRESH MATERIALIZED VIEW CONCURRENTLY keeps reads working but needs a unique index on plain columns with no WHERE clause.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The first refresh of a view created WITH NO DATA must be a plain refresh.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Concurrent refreshes leave dead rows, so autovacuum must keep up.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Schedule refreshes with cron as the postgres user, and grant MAINTAIN (PostgreSQL 17 and later) to let other roles refresh.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "If your dashboard hangs every time a materialized view refreshes, a plain REFRESH MATERIALIZED VIEW is the reason.\n\nA plain refresh takes an ACCESS EXCLUSIVE lock. Every SELECT on the view waits until the refresh finishes.\n\nWhat to know:\n→ REFRESH MATERIALIZED VIEW CONCURRENTLY keeps reads working. It takes an EXCLUSIVE lock, which still allows SELECT.\n→ It needs a UNIQUE index on plain columns. A partial or expression index gives \"cannot refresh materialized view concurrently\".\n→ The first refresh of a view created WITH NO DATA must be a plain refresh.\n→ CONCURRENTLY updates rows in place, so it leaves dead rows for autovacuum. The plain form writes a fresh copy.\n→ PostgreSQL never refreshes a materialized view on its own. Schedule it (cron works fine), and from PostgreSQL 17 you can GRANT MAINTAIN so a job role can refresh it.\n\nRule of thumb: CONCURRENTLY for views read all day, plain REFRESH for views refreshed in a quiet window or when most rows change.\n\nHow often do you refresh your materialized views, and how do you schedule it?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #DBA",
+  "slides": [
+   {
+    "title": "Refresh materialized views without blocking",
+    "body": "REFRESH vs REFRESH CONCURRENTLY in PostgreSQL, with the rules"
+   },
+   {
+    "title": "A plain refresh blocks readers",
+    "points": [
+     "Takes an ACCESS EXCLUSIVE lock",
+     "Every SELECT waits until it finishes",
+     "Fine for a nightly job, bad for a live dashboard"
+    ],
+    "code": "REFRESH MATERIALIZED VIEW daily_sales;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "CONCURRENTLY keeps reads working",
+    "points": [
+     "Takes an EXCLUSIVE lock: SELECT still runs",
+     "Applies only the differences",
+     "Only one refresh per view at a time"
+    ],
+    "code": "REFRESH MATERIALIZED VIEW CONCURRENTLY\n  daily_sales;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "It needs a unique index",
+    "points": [
+     "Plain columns only, no expressions",
+     "No WHERE clause",
+     "Otherwise: cannot refresh ... concurrently"
+    ],
+    "code": "CREATE UNIQUE INDEX daily_sales_uq\n  ON daily_sales (order_date, region);",
+    "lang": "postgresql"
+   },
+   {
+    "title": "WITH NO DATA views",
+    "body": "A view created WITH NO DATA cannot be read until refreshed, and its first refresh must be the plain form. CONCURRENTLY only works on a view that already has data."
+   },
+   {
+    "title": "Schedule and maintain it",
+    "points": [
+     "No automatic refresh: use cron or a scheduler",
+     "CONCURRENTLY leaves dead rows for autovacuum",
+     "PostgreSQL 17+: GRANT MAINTAIN to a job role"
+    ],
+    "code": "GRANT MAINTAIN ON daily_sales\n  TO report_job;",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}
