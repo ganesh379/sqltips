@@ -1,0 +1,1284 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL rank vs dense_rank vs row_number, With Examples",
+ "slug": "postgresql-rank-vs-dense-rank-vs-row-number",
+ "category": "postgresql",
+ "description": "PostgreSQL row_number, rank and dense_rank differ only on ties. See real output, top N per group, Nth highest salary and the mistakes to avoid.",
+ "focusKeyword": "postgresql rank vs dense_rank",
+ "tags": [
+  "postgresql",
+  "window-functions",
+  "rank",
+  "row-number",
+  "sql"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-distinct-on/",
+  "/posts/postgresql/postgresql-delete-duplicate-rows-but-keep-one/",
+  "/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Window Functions (function table)",
+   "url": "https://www.postgresql.org/docs/18/functions-window.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 3.5 Window Functions (tutorial)",
+   "url": "https://www.postgresql.org/docs/18/tutorial-window.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 4.2.8 Window Function Calls",
+   "url": "https://www.postgresql.org/docs/18/sql-expressions.html#SYNTAX-WINDOW-FUNCTIONS"
+  },
+  {
+   "title": "PostgreSQL 18 release notes",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  },
+  {
+   "title": "PostgreSQL 15 release notes (window function performance)",
+   "url": "https://www.postgresql.org/docs/release/15.0/"
+  }
+ ],
+ "reviewNotes": "Regular (weekend) article. The PGDG postgresql-18 package (18.7-1.pgdg24.04+5) could not be installed in the sandbox: it depends on liburing2, and the Ubuntu archive was blocked by the sandbox network policy. All examples were therefore run on PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS; outputs are real from that run. Ranking function behaviour, the WHERE error message and NULL ordering are unchanged in 18 per the PostgreSQL 18 docs, but please re-run the queries on 18 before publishing. The EXPLAIN block is explicitly captioned as PostgreSQL 16 output: the PostgreSQL 18 release notes say EXPLAIN now shows more detail about window function arguments, so replace that block with real PG18 output. Followed the /docs/18/ pages (note: postgresql.org/docs/current now points to PostgreSQL 19, which adds IGNORE NULLS for lag/lead etc.; not mentioned in the article). Run Condition / window filter optimisation is from the PG15 release note 'Improve the performance of window functions that use row_number(), rank(), dense_rank() and count()'; the 'Run Condition' EXPLAIN label is from the real PG16 output. Focus keyword chosen from Google autocomplete ('postgresql rank vs dense_rank', 'postgresql rank vs dense_rank vs row_number', 'postgresql row_number partition by'); top results lack top-N-per-group with ties, the WHERE error and NULL ordering.",
+ "generatedAt": "2026-12-13T12:34:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In PostgreSQL, <code class=\"inline-code\">row_number()</code>, <code class=\"inline-code\">rank()</code> and <code class=\"inline-code\">dense_rank()</code> only behave differently when two rows tie. <code class=\"inline-code\">row_number()</code> gives every row a new number (1, 2, 3, 4). <code class=\"inline-code\">rank()</code> gives tied rows the same number and then skips ahead (1, 1, 3, 4). <code class=\"inline-code\">dense_rank()</code> gives tied rows the same number and does not skip (1, 1, 2, 3)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "That one difference decides which function you need. This tutorial shows all three side by side on a small employees table, with real output, then uses them for the jobs they are actually used for: top N rows per group, the Nth highest salary, and paging. You will also see the mistakes that produce wrong answers without any error."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How ranking window functions work",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All three are <b>window functions</b>. A window function looks at a set of rows related to the current row (its \"window\") and returns a value for each row. Unlike an aggregate such as <code class=\"inline-code\">max()</code> with <code class=\"inline-code\">GROUP BY</code>, it does not collapse rows into one. Every input row stays in the result and simply gets an extra column."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">OVER</code> clause controls the window. It has two parts that matter for ranking:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<code class=\"inline-code\">PARTITION BY</code> splits the rows into groups. Numbering restarts at 1 in each group. Without it, all rows form one single group.",
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">ORDER BY</code> inside <code class=\"inline-code\">OVER</code> decides the order in which rows are numbered. It is independent of the <code class=\"inline-code\">ORDER BY</code> at the end of the query, which only sorts the final output.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The PostgreSQL documentation calls rows that have the same values in the window's <code class=\"inline-code\">ORDER BY</code> columns <b>peers</b>. Peers are what this article means by a tie. The official definitions are short:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Function",
+      "What PostgreSQL returns",
+      "Ties (peers)"
+     ],
+     [
+      "row_number()",
+      "The number of the current row within its partition, counting from 1",
+      "Each tied row still gets its own number; the order among them is unspecified"
+     ],
+     [
+      "rank()",
+      "The row_number of the first row in its peer group (rank with gaps)",
+      "Same number for all peers, then a gap"
+     ],
+     [
+      "dense_rank()",
+      "The rank without gaps; it effectively counts peer groups",
+      "Same number for all peers, no gap"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All three return <code class=\"inline-code\">bigint</code> and take no arguments. Their behaviour comes entirely from the <code class=\"inline-code\">OVER</code> clause."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Create a small table of employees. Some salaries are deliberately equal so you can see how each function treats ties: Vikram and Priya both earn 120000 in Engineering, and Ravi and Meena both earn 72000 in Sales."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE employees (\n    emp_id    integer PRIMARY KEY,\n    emp_name  text    NOT NULL,\n    dept      text    NOT NULL,\n    salary    numeric(10,2)\n);\n\nINSERT INTO employees (emp_id, emp_name, dept, salary) VALUES\n    (1, 'Asha',    'Sales',       85000),\n    (2, 'Ravi',    'Sales',       72000),\n    (3, 'Meena',   'Sales',       72000),\n    (4, 'Kiran',   'Sales',       60000),\n    (5, 'Vikram',  'Engineering', 120000),\n    (6, 'Priya',   'Engineering', 120000),\n    (7, 'Arjun',   'Engineering', 95000),\n    (8, 'Sneha',   'Engineering', 88000),\n    (9, 'Rahul',   'Support',     50000),\n    (10, 'Divya',  'Support',     45000);",
+    "caption": "Create and fill the employees table"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "row_number vs rank vs dense_rank side by side",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Run all three functions over the same window, ordered by salary from highest to lowest, across the whole table:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name, salary,\n       row_number() OVER (ORDER BY salary DESC) AS row_num,\n       rank()       OVER (ORDER BY salary DESC) AS rnk,\n       dense_rank() OVER (ORDER BY salary DESC) AS dense_rnk\n  FROM employees\n ORDER BY salary DESC, emp_name;",
+    "caption": "Compare the three functions"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "emp_name",
+      "salary",
+      "row_num",
+      "rnk",
+      "dense_rnk"
+     ],
+     [
+      "Priya",
+      "120000.00",
+      "2",
+      "1",
+      "1"
+     ],
+     [
+      "Vikram",
+      "120000.00",
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "Arjun",
+      "95000.00",
+      "3",
+      "3",
+      "2"
+     ],
+     [
+      "Sneha",
+      "88000.00",
+      "4",
+      "4",
+      "3"
+     ],
+     [
+      "Asha",
+      "85000.00",
+      "5",
+      "5",
+      "4"
+     ],
+     [
+      "Meena",
+      "72000.00",
+      "6",
+      "6",
+      "5"
+     ],
+     [
+      "Ravi",
+      "72000.00",
+      "7",
+      "6",
+      "5"
+     ],
+     [
+      "Kiran",
+      "60000.00",
+      "8",
+      "8",
+      "6"
+     ],
+     [
+      "Rahul",
+      "50000.00",
+      "9",
+      "9",
+      "7"
+     ],
+     [
+      "Divya",
+      "45000.00",
+      "10",
+      "10",
+      "8"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Read the first three rows carefully, because they hold the whole lesson:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>row_number</b> numbers 1 to 10 with no repeats. Vikram and Priya tie, yet one gets 1 and the other 2. Nothing in the query says which one, so PostgreSQL picked one. Here Vikram got 1 even though Priya is printed first.",
+      "items": []
+     },
+     {
+      "content": "<b>rank</b> gives both 120000 earners rank 1, then Arjun gets rank 3. Rank 2 is skipped because two people are already \"ahead\" of Arjun. That is how sports rankings work: two joint winners, and the next person is third.",
+      "items": []
+     },
+     {
+      "content": "<b>dense_rank</b> also gives both of them 1, but Arjun gets 2. It counts distinct salary levels, so the highest number (8) tells you there are 8 different salaries among 10 people.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Notice the same pattern lower down: Meena and Ravi share rank 6 and Kiran jumps to 8, while <code class=\"inline-code\">dense_rank</code> goes 5, 5, 6."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Ranking within each group with PARTITION BY",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Most real questions are per group: rank employees within their department, orders within a customer, payments within a month. Add <code class=\"inline-code\">PARTITION BY</code> and numbering restarts in each partition. When several functions share the same window, name it once with a <code class=\"inline-code\">WINDOW</code> clause instead of repeating it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT dept, emp_name, salary,\n       row_number() OVER w AS row_num,\n       rank()       OVER w AS rnk,\n       dense_rank() OVER w AS dense_rnk\n  FROM employees\nWINDOW w AS (PARTITION BY dept ORDER BY salary DESC)\n ORDER BY dept, salary DESC, emp_name;",
+    "caption": "Rank employees inside each department"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "dept",
+      "emp_name",
+      "salary",
+      "row_num",
+      "rnk",
+      "dense_rnk"
+     ],
+     [
+      "Engineering",
+      "Priya",
+      "120000.00",
+      "2",
+      "1",
+      "1"
+     ],
+     [
+      "Engineering",
+      "Vikram",
+      "120000.00",
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "Engineering",
+      "Arjun",
+      "95000.00",
+      "3",
+      "3",
+      "2"
+     ],
+     [
+      "Engineering",
+      "Sneha",
+      "88000.00",
+      "4",
+      "4",
+      "3"
+     ],
+     [
+      "Sales",
+      "Asha",
+      "85000.00",
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "Sales",
+      "Meena",
+      "72000.00",
+      "2",
+      "2",
+      "2"
+     ],
+     [
+      "Sales",
+      "Ravi",
+      "72000.00",
+      "3",
+      "2",
+      "2"
+     ],
+     [
+      "Sales",
+      "Kiran",
+      "60000.00",
+      "4",
+      "4",
+      "3"
+     ],
+     [
+      "Support",
+      "Rahul",
+      "50000.00",
+      "1",
+      "1",
+      "1"
+     ],
+     [
+      "Support",
+      "Divya",
+      "45000.00",
+      "2",
+      "2",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each department starts again at 1. Support has no ties, so all three columns agree there. That is worth remembering: on data without ties the three functions return identical results, which is why a wrong choice often goes unnoticed in testing and only shows up later in production data."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Top N per group: which function gives the right answer",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "\"Show the top 2 earners in each department\" is the most common reason to use these functions. You cannot put a window function in <code class=\"inline-code\">WHERE</code> (more on that in the mistakes section), so compute the rank in a subquery and filter outside it. The three functions answer three different versions of the question."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "row_number: exactly N rows per group",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT dept, emp_name, salary, rnk\n  FROM (SELECT dept, emp_name, salary,\n               row_number() OVER (PARTITION BY dept ORDER BY salary DESC, emp_id) AS rnk\n          FROM employees) AS ranked\n WHERE rnk <= 2\n ORDER BY dept, rnk;",
+    "caption": "Exactly two rows per department"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "dept",
+      "emp_name",
+      "salary",
+      "rnk"
+     ],
+     [
+      "Engineering",
+      "Vikram",
+      "120000.00",
+      "1"
+     ],
+     [
+      "Engineering",
+      "Priya",
+      "120000.00",
+      "2"
+     ],
+     [
+      "Sales",
+      "Asha",
+      "85000.00",
+      "1"
+     ],
+     [
+      "Sales",
+      "Ravi",
+      "72000.00",
+      "2"
+     ],
+     [
+      "Support",
+      "Rahul",
+      "50000.00",
+      "1"
+     ],
+     [
+      "Support",
+      "Divya",
+      "45000.00",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You always get at most two rows per department. Meena earns the same as Ravi but is left out. The extra <code class=\"inline-code\">emp_id</code> in the window's <code class=\"inline-code\">ORDER BY</code> is a tie-breaker: it makes the choice between Ravi and Meena repeatable (lower <code class=\"inline-code\">emp_id</code> wins) instead of arbitrary. Use this when the screen or report has a fixed number of slots."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "rank: top N, including anyone tied at the boundary",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT dept, emp_name, salary, rnk\n  FROM (SELECT dept, emp_name, salary,\n               rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS rnk\n          FROM employees) AS ranked\n WHERE rnk <= 2\n ORDER BY dept, rnk, emp_name;",
+    "caption": "Top two with ties kept"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "dept",
+      "emp_name",
+      "salary",
+      "rnk"
+     ],
+     [
+      "Engineering",
+      "Priya",
+      "120000.00",
+      "1"
+     ],
+     [
+      "Engineering",
+      "Vikram",
+      "120000.00",
+      "1"
+     ],
+     [
+      "Sales",
+      "Asha",
+      "85000.00",
+      "1"
+     ],
+     [
+      "Sales",
+      "Meena",
+      "72000.00",
+      "2"
+     ],
+     [
+      "Sales",
+      "Ravi",
+      "72000.00",
+      "2"
+     ],
+     [
+      "Support",
+      "Rahul",
+      "50000.00",
+      "1"
+     ],
+     [
+      "Support",
+      "Divya",
+      "45000.00",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now Sales returns three people because Meena and Ravi tie for second place, and leaving one of them out would be unfair. Engineering returns only two: Arjun has rank 3 because two people are ahead of him. This is the fair \"top 2\" used for awards and leaderboards."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "dense_rank: the top N salary levels",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT dept, emp_name, salary, rnk\n  FROM (SELECT dept, emp_name, salary,\n               dense_rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS rnk\n          FROM employees) AS ranked\n WHERE rnk <= 2\n ORDER BY dept, rnk, emp_name;",
+    "caption": "Everyone in the two highest salary bands"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "dept",
+      "emp_name",
+      "salary",
+      "rnk"
+     ],
+     [
+      "Engineering",
+      "Priya",
+      "120000.00",
+      "1"
+     ],
+     [
+      "Engineering",
+      "Vikram",
+      "120000.00",
+      "1"
+     ],
+     [
+      "Engineering",
+      "Arjun",
+      "95000.00",
+      "2"
+     ],
+     [
+      "Sales",
+      "Asha",
+      "85000.00",
+      "1"
+     ],
+     [
+      "Sales",
+      "Meena",
+      "72000.00",
+      "2"
+     ],
+     [
+      "Sales",
+      "Ravi",
+      "72000.00",
+      "2"
+     ],
+     [
+      "Support",
+      "Rahul",
+      "50000.00",
+      "1"
+     ],
+     [
+      "Support",
+      "Divya",
+      "45000.00",
+      "2"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Arjun is back, because 95000 is the second-highest distinct salary in Engineering. Use <code class=\"inline-code\">dense_rank</code> when the question is about values (the two highest salaries, the three most recent dates) rather than about a number of people."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "If you need one row per group and do not care about ties, PostgreSQL's <code class=\"inline-code\">DISTINCT ON</code> is often shorter. See <a href=\"/posts/postgresql/postgresql-distinct-on/\">PostgreSQL DISTINCT ON: One Row per Group</a>. For removing duplicates, the <code class=\"inline-code\">row_number()</code> approach is covered in <a href=\"/posts/postgresql/postgresql-delete-duplicate-rows-but-keep-one/\">PostgreSQL Delete Duplicate Rows but Keep One</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Find the Nth highest salary (the interview question)",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "\"Find the second highest salary\" is a classic interview question, and it is a direct test of whether you know the difference between <code class=\"inline-code\">rank</code> and <code class=\"inline-code\">dense_rank</code>. Try both:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT DISTINCT salary\n  FROM (SELECT salary,\n               dense_rank() OVER (ORDER BY salary DESC) AS dr\n          FROM employees) AS ranked\n WHERE dr = 2;",
+    "caption": "Second highest salary with dense_rank"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " salary\n----------\n 95000.00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT DISTINCT salary\n  FROM (SELECT salary,\n               rank() OVER (ORDER BY salary DESC) AS r\n          FROM employees) AS ranked\n WHERE r = 2;",
+    "caption": "The same query with rank"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " salary\n--------\n(0 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">rank()</code> version returns nothing. Two people share rank 1, so no row has rank 2 at all. <code class=\"inline-code\">dense_rank()</code> is correct here because the question is about distinct salary values. Change <code class=\"inline-code\">dr = 2</code> to <code class=\"inline-code\">dr = 3</code> and you get the third highest, and so on. Add <code class=\"inline-code\">PARTITION BY dept</code> for the second highest in each department."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "1. Using a window function in WHERE",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name, dept, salary,\n       rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS rnk\n  FROM employees\n WHERE rank() OVER (PARTITION BY dept ORDER BY salary DESC) <= 2;",
+    "caption": "This fails"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  window functions are not allowed in WHERE\nLINE 4:  WHERE rank() OVER (PARTITION BY dept ORDER BY salary DESC) ...\n               ^",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Window functions are allowed only in the <code class=\"inline-code\">SELECT</code> list and the final <code class=\"inline-code\">ORDER BY</code>. They are calculated after <code class=\"inline-code\">WHERE</code>, <code class=\"inline-code\">GROUP BY</code> and <code class=\"inline-code\">HAVING</code> have already run, so those clauses cannot see them. Referring to the alias (<code class=\"inline-code\">WHERE rnk <= 2</code>) fails too, because the alias does not exist yet. The fix is the subquery pattern used above, or a CTE:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "WITH ranked AS (\n    SELECT dept, emp_name, salary,\n           dense_rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS dr\n      FROM employees\n)\nSELECT dept, emp_name, salary\n  FROM ranked\n WHERE dr = 1\n ORDER BY dept, emp_name;",
+    "caption": "Highest earners per department using a CTE"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "dept",
+      "emp_name",
+      "salary"
+     ],
+     [
+      "Engineering",
+      "Priya",
+      "120000.00"
+     ],
+     [
+      "Engineering",
+      "Vikram",
+      "120000.00"
+     ],
+     [
+      "Sales",
+      "Asha",
+      "85000.00"
+     ],
+     [
+      "Support",
+      "Rahul",
+      "50000.00"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For the same reason, <code class=\"inline-code\">LIMIT</code> is not a substitute for filtering on rank. <code class=\"inline-code\">ORDER BY rnk LIMIT 3</code> returns exactly three rows even when a fourth row ties with the third, which quietly drops a tied row."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "2. Trusting row_number() on tied values",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In the first example Vikram got row number 1 and Priya got 2, but nothing in the query made that happen. The documentation says tied rows are numbered in an unspecified order. The same query can number them differently after a data change, a new index or a different plan. If the number is used for paging, deduplication or \"keep the first row\", always add a unique column as the last sort key:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name, salary,\n       row_number() OVER (ORDER BY salary DESC, emp_id) AS row_num\n  FROM employees\n WHERE dept = 'Engineering'\n ORDER BY row_num;",
+    "caption": "Deterministic numbering with a tie-breaker"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "emp_name",
+      "salary",
+      "row_num"
+     ],
+     [
+      "Vikram",
+      "120000.00",
+      "1"
+     ],
+     [
+      "Priya",
+      "120000.00",
+      "2"
+     ],
+     [
+      "Arjun",
+      "95000.00",
+      "3"
+     ],
+     [
+      "Sneha",
+      "88000.00",
+      "4"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now Vikram (<code class=\"inline-code\">emp_id</code> 5) is always ahead of Priya (<code class=\"inline-code\">emp_id</code> 6). <code class=\"inline-code\">rank</code> and <code class=\"inline-code\">dense_rank</code> do not have this problem, because all peers get the same value by definition."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "3. Forgetting ORDER BY inside OVER",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name, salary,\n       row_number() OVER () AS row_num\n  FROM employees\n WHERE dept = 'Sales';",
+    "caption": "row_number with an empty window"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "emp_name",
+      "salary",
+      "row_num"
+     ],
+     [
+      "Asha",
+      "85000.00",
+      "1"
+     ],
+     [
+      "Ravi",
+      "72000.00",
+      "2"
+     ],
+     [
+      "Meena",
+      "72000.00",
+      "3"
+     ],
+     [
+      "Kiran",
+      "60000.00",
+      "4"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This runs without error, and the numbers happen to follow insertion order on a tiny fresh table. Without <code class=\"inline-code\">ORDER BY</code> inside <code class=\"inline-code\">OVER</code>, rows are processed in an unspecified order, so the numbers mean nothing. With <code class=\"inline-code\">rank()</code> and <code class=\"inline-code\">dense_rank()</code> it is worse: with no <code class=\"inline-code\">ORDER BY</code>, every row in the partition is a peer of every other row, so every row gets 1:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name,\n       rank() OVER () AS rnk\n  FROM employees\n WHERE dept = 'Sales';",
+    "caption": "rank with an empty window"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "emp_name",
+      "rnk"
+     ],
+     [
+      "Asha",
+      "1"
+     ],
+     [
+      "Ravi",
+      "1"
+     ],
+     [
+      "Meena",
+      "1"
+     ],
+     [
+      "Kiran",
+      "1"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "4. NULLs coming out on top",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL sorts NULL as larger than any value, so with <code class=\"inline-code\">DESC</code> NULLs come first. Add an employee with no salary yet and rank the Support team:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO employees VALUES (11, 'Nikhil', 'Support', NULL);\n\nSELECT emp_name, salary,\n       rank() OVER (ORDER BY salary DESC) AS rnk\n  FROM employees\n WHERE dept = 'Support'\n ORDER BY rnk;",
+    "caption": "A NULL salary ranks first with DESC"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "emp_name",
+      "salary",
+      "rnk"
+     ],
+     [
+      "Nikhil",
+      "",
+      "1"
+     ],
+     [
+      "Rahul",
+      "50000.00",
+      "2"
+     ],
+     [
+      "Divya",
+      "45000.00",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Nikhil is \"top earner\" with no salary at all. Add <code class=\"inline-code\">NULLS LAST</code> to the window's <code class=\"inline-code\">ORDER BY</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name, salary,\n       rank() OVER (ORDER BY salary DESC NULLS LAST) AS rnk\n  FROM employees\n WHERE dept = 'Support'\n ORDER BY rnk;\n\nDELETE FROM employees WHERE emp_id = 11;",
+    "caption": "Push NULLs to the bottom, then remove the test row"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "emp_name",
+      "salary",
+      "rnk"
+     ],
+     [
+      "Rahul",
+      "50000.00",
+      "1"
+     ],
+     [
+      "Divya",
+      "45000.00",
+      "2"
+     ],
+     [
+      "Nikhil",
+      "",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If NULL rows should not be ranked at all, filter them out with <code class=\"inline-code\">WHERE salary IS NOT NULL</code> in the inner query instead."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Performance notes",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each window needs its rows sorted by <code class=\"inline-code\">PARTITION BY</code> and then <code class=\"inline-code\">ORDER BY</code>. On a large table that sort is usually the main cost. A few practical points:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Functions that use the same window share one sort. Writing <code class=\"inline-code\">row_number() OVER w, rank() OVER w</code> with one <code class=\"inline-code\">WINDOW w AS (...)</code> costs about the same as one function.",
+      "items": []
+     },
+     {
+      "content": "A B-tree index that matches the window order, for example <code class=\"inline-code\">CREATE INDEX ON employees (dept, salary DESC)</code>, can let PostgreSQL read rows already in order and skip the sort. Check with EXPLAIN; for small tables the planner will still prefer a sequential scan and a sort.",
+      "items": []
+     },
+     {
+      "content": "Since PostgreSQL 15, when an outer query filters on <code class=\"inline-code\">row_number()</code>, <code class=\"inline-code\">rank()</code>, <code class=\"inline-code\">dense_rank()</code> or <code class=\"inline-code\">count()</code> with a condition such as <code class=\"inline-code\">rnk <= 3</code>, the planner can stop computing the window early. In EXPLAIN this shows as a <b>Run Condition</b> on the WindowAgg node. Before PostgreSQL 15 the whole window was always computed and then filtered.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "EXPLAIN (COSTS OFF)\nSELECT emp_name, salary, rnk\n  FROM (SELECT emp_name, salary,\n               rank() OVER (ORDER BY salary DESC) AS rnk\n          FROM employees) AS ranked\n WHERE rnk <= 3;",
+    "caption": "Look for the Run Condition"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "               QUERY PLAN\n-----------------------------------------\n WindowAgg\n   Run Condition: (rank() OVER (?) <= 3)\n   ->  Sort\n         Sort Key: employees.salary DESC\n         ->  Seq Scan on employees\n(5 rows)",
+    "caption": "Output (captured on PostgreSQL 16; PostgreSQL 18 prints extra detail about the window function arguments)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The Run Condition line means the filter was pushed into the window node. PostgreSQL 18 added more detail about window function arguments to EXPLAIN output, so on PostgreSQL 18 the plan text can look slightly different from the output above. The Run Condition line is still what to look for. For reading plans in depth, see <a href=\"/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/\">PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)</a>."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "Coming from Oracle? <code class=\"inline-code\">ROW_NUMBER</code>, <code class=\"inline-code\">RANK</code> and <code class=\"inline-code\">DENSE_RANK</code> work the same way in both databases, and so does the subquery pattern for filtering on them. Both databases also sort NULLs first in descending order by default, so <code class=\"inline-code\">NULLS LAST</code> matters in both."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between rank and dense_rank in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both give tied rows the same number. After a tie, <code class=\"inline-code\">rank()</code> skips numbers (1, 1, 3) and <code class=\"inline-code\">dense_rank()</code> does not (1, 1, 2). Use <code class=\"inline-code\">rank</code> for \"position among people\" and <code class=\"inline-code\">dense_rank</code> for \"position among distinct values\"."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "When should I use row_number instead of rank?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use <code class=\"inline-code\">row_number()</code> when you need exactly one number per row with no repeats: paging, picking exactly N rows per group, or keeping one row out of a set of duplicates. Add a unique column to its <code class=\"inline-code\">ORDER BY</code> so ties are broken the same way every time."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Can I use row_number without OVER in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. <code class=\"inline-code\">row_number()</code> is a window function and must be followed by an <code class=\"inline-code\">OVER</code> clause. <code class=\"inline-code\">OVER ()</code> with nothing inside is valid, but then the numbering order is unspecified. There is no Oracle-style <code class=\"inline-code\">ROWNUM</code> pseudo-column in PostgreSQL."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Why does rank() give the same number to every row?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Your window has no <code class=\"inline-code\">ORDER BY</code>, or it orders by a column that has the same value in every row of the partition. Without an ordering, all rows in a partition are peers, and peers share a rank. Add <code class=\"inline-code\">ORDER BY</code> inside <code class=\"inline-code\">OVER</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "<code class=\"inline-code\">row_number()</code>: unique 1, 2, 3, 4 per partition; tied rows are numbered in an unspecified order unless you add a tie-breaker.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">rank()</code>: ties share a number and leave gaps (1, 1, 3); use it for fair \"top N people\" lists.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">dense_rank()</code>: ties share a number with no gaps (1, 1, 2); use it for Nth highest value questions.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">PARTITION BY</code> restarts numbering per group; <code class=\"inline-code\">ORDER BY</code> inside <code class=\"inline-code\">OVER</code> decides the order.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Filter on a rank in an outer query or CTE, never in <code class=\"inline-code\">WHERE</code> of the same query.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use <code class=\"inline-code\">NULLS LAST</code> when ranking a nullable column in descending order.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Check EXPLAIN for a Run Condition when filtering on a rank over a large table.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Asked for the 2nd highest salary, rank() returned zero rows. The data was fine. The function was wrong.\n\nrow_number(), rank() and dense_rank() give the same result until two rows tie. Then:\n\n→ row_number gives 1, 2, 3, 4. Tied rows get different numbers, in no guaranteed order. Add a unique column like emp_id to ORDER BY to make it repeatable.\n→ rank gives 1, 1, 3, 4. Ties share a number, then it skips. Good for a fair top 3 list.\n→ dense_rank gives 1, 1, 2, 3. No gaps. This is the one for Nth highest salary questions.\n→ You cannot write WHERE rank() OVER (...) <= 2. PostgreSQL says: window functions are not allowed in WHERE. Rank in a subquery or CTE, filter outside.\n→ With ORDER BY salary DESC, NULL salaries rank first. Add NULLS LAST.\n\nTwo people earning the top salary is exactly why rank() found no row with rank 2.\n\nWhich one do you use for top N per group: row_number or rank?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #InterviewPrep",
+  "slides": [
+   {
+    "title": "row_number vs rank vs dense_rank",
+    "body": "Same result until two rows tie. Then they answer different questions."
+   },
+   {
+    "title": "The difference is ties",
+    "points": [
+     "row_number: 1, 2, 3, 4",
+     "rank: 1, 1, 3, 4 (gaps after a tie)",
+     "dense_rank: 1, 1, 2, 3 (no gaps)"
+    ],
+    "code": "SELECT emp_name, salary,\n  row_number() OVER w AS rn,\n  rank()       OVER w AS rnk,\n  dense_rank() OVER w AS drnk\nFROM employees\nWINDOW w AS (ORDER BY salary DESC);",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Top 2 per department",
+    "points": [
+     "row_number: exactly 2 rows per group",
+     "rank: ties at 2nd place are all kept",
+     "dense_rank: everyone in the top 2 salary levels"
+    ],
+    "code": "SELECT * FROM (\n  SELECT dept, emp_name, salary,\n    rank() OVER (PARTITION BY dept\n      ORDER BY salary DESC) AS rnk\n  FROM employees) t\nWHERE rnk <= 2;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "2nd highest salary: use dense_rank",
+    "body": "Two people share the top salary, so rank() has no row with rank 2 and returns nothing. dense_rank() counts distinct salary values and returns the right answer."
+   },
+   {
+    "title": "Not allowed in WHERE",
+    "points": [
+     "Error: window functions are not allowed in WHERE",
+     "They run after WHERE, GROUP BY and HAVING",
+     "Rank in a subquery or CTE, filter outside"
+    ]
+   },
+   {
+    "title": "Two silent bugs",
+    "points": [
+     "Ties in row_number are numbered in any order: add emp_id",
+     "DESC puts NULLs first: use NULLS LAST"
+    ],
+    "code": "row_number() OVER (\n  ORDER BY salary DESC NULLS LAST,\n           emp_id)",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}

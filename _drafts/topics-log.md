@@ -88,3 +88,4 @@
 - 2026-12-10 [PostgreSQL] postgresql failover -> _drafts/2026-12-10-postgresql-postgresql-dba-part-36-failover-switchover-pg-rewind.json
 - 2026-12-11 [PostgreSQL] postgresql logical replication -> _drafts/2026-12-11-postgresql-postgresql-dba-part-37-logical-replication.json
 - 2026-12-12 [PostgreSQL] postgresql refresh materialized view concurrently -> _drafts/2026-12-12-postgresql-postgresql-refresh-materialized-view-concurrently.json
+- 2026-12-13 [PostgreSQL] postgresql rank vs dense_rank -> _drafts/2026-12-13-postgresql-postgresql-rank-vs-dense-rank-vs-row-number.json
