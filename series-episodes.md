@@ -177,7 +177,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
 
 ## Storage, WAL & Durability
 
-- [ ] Ep 041 | 2026-12-14 | Heap Storage and the 8 KB Page Concept
+- [x] Ep 041 | 2026-12-14 | Heap Storage and the 8 KB Page Concept (posted 2026-12-14 13:00, Buffer 6b1e312d2efac0defcfb25a8)
   - Objective: Explain page layout conceptually, page headers, line pointers and tuples; note block size is build-time configurable, commonly 8 KB.
   - Format: Page anatomy animation · Level: Intermediate
   - Hook: Inside a PostgreSQL data page.
