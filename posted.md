@@ -75,3 +75,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-12 | 13:00 | Instagram | Series Ep 039 | JSONB for DBAs | reels/2026-12-12-1300 | 6b1b8a8204d05f6a7370a264
 - 2026-12-13 | 13:00 | Instagram | Series Ep 040 | Partitioning: Why and When | reels/2026-12-13-1300 | 6b1cdcd2669944ad5fb6fd0b
 - 2026-12-14 | 13:00 | Instagram | Series Ep 041 | Heap Storage and the 8 KB Page Concept | reels/2026-12-14-1300 | 6b1e312d2efac0defcfb25a8
+- 2026-12-15 | 13:00 | Instagram | Series Ep 042 | WAL: Write-Ahead Logging Explained | reels/2026-12-15-1300 | 6b1f804d4e5641fbcc06aea3

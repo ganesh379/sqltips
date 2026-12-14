@@ -181,7 +181,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain page layout conceptually, page headers, line pointers and tuples; note block size is build-time configurable, commonly 8 KB.
   - Format: Page anatomy animation · Level: Intermediate
   - Hook: Inside a PostgreSQL data page.
-- [ ] Ep 042 | 2026-12-15 | WAL: Write-Ahead Logging Explained
+- [x] Ep 042 | 2026-12-15 | WAL: Write-Ahead Logging Explained (posted 2026-12-15 13:00, Buffer 6b1f804d4e5641fbcc06aea3)
   - Objective: Explain WAL-before-data rule, WAL records, durability and crash recovery at a high level.
   - Format: Cinematic data flow · Level: Intermediate
   - Hook: How can PostgreSQL recover data after a crash?
