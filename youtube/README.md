@@ -87,3 +87,9 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Roll the title number early, otherwise a wrong number stands there for seconds.
 - psql on a test server: `CREATE INDEX CONCURRENTLY` waits for a long query that runs at the same time.
 - Plain VACUUM makes space reusable; ANALYZE refreshes planner statistics (the English Ep 1 script mixed the two).
+- Ep 2: 2,102 characters gave 182 s of voice, because spelled terms (D-B-M-S, S-Q-L, Postgres-Q-L) are slow. With many of them stay under
+  about 1,900 characters. Voice ends at 168 s at most, so that the whole video stays under 175 s.
+- `align_te.py` can be up to 3 s wrong in lines of very short sentences ("Database అంటే data. DBMS అంటే software."). When it
+  prints "weak match", compare the word times with the real pauses in voice.wav and correct words.json by hand.
+- Ep002.tsx has reusable pieces: `Box` (centred box with a tone), `Stage`, dashed grey placeholders for parts that come later.
+- Look at stills about 1 s after each scene starts: that is where empty panels show up.
