@@ -37,3 +37,4 @@
 - Part 36 | postgresql-dba-part-36-failover-switchover-pg-rewind | 2026-12-10
 - Part 37 | postgresql-dba-part-37-logical-replication | 2026-12-11
 - Part 38 | postgresql-dba-part-38-patroni-high-availability | 2026-12-14
+- Part 39 | postgresql-dba-part-39-read-scaling-load-balancing | 2026-12-15

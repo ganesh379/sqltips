@@ -1,0 +1,1624 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II",
+ "slug": "postgresql-dba-part-39-read-scaling-load-balancing",
+ "category": "postgresql",
+ "description": "Send PostgreSQL 18 reads to standbys: libpq target_session_attrs and load_balance_hosts, HAProxy with Patroni checks, pgpool-II, and lag and conflicts.",
+ "focusKeyword": "postgresql load balancing",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "load-balancing",
+  "haproxy",
+  "pgpool"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-30-pgbouncer-connection-pooling/",
+  "/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/",
+  "/posts/postgresql/postgresql-dba-part-10-connections-sessions/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Chapter 26. High Availability, Load Balancing, and Replication",
+   "url": "https://www.postgresql.org/docs/18/high-availability.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 26.1 Comparison of Different Solutions",
+   "url": "https://www.postgresql.org/docs/18/different-replication-solutions.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 26.4 Hot Standby",
+   "url": "https://www.postgresql.org/docs/18/hot-standby.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 32.1 Database Connection Control Functions (libpq, multiple hosts, target_session_attrs, load_balance_hosts)",
+   "url": "https://www.postgresql.org/docs/18/libpq-connect.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 19.6 Replication (hot_standby, max_standby_streaming_delay, hot_standby_feedback)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 27.2 The Cumulative Statistics System (pg_stat_replication, pg_stat_database_conflicts)",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  },
+  {
+   "title": "PostgreSQL 16 docs: libpq-connect (first version with load_balance_hosts; 14 first with prefer-standby)",
+   "url": "https://www.postgresql.org/docs/16/libpq-connect.html"
+  },
+  {
+   "title": "Patroni docs: REST API (/primary, /replica, ?lag=)",
+   "url": "https://patroni.readthedocs.io/en/latest/rest_api.html"
+  },
+  {
+   "title": "pgpool-II 4.7.4 docs: Load Balancing (read from the pgpool2 package, /usr/share/doc/pgpool2/runtime-config-load-balancing.html)",
+   "url": "https://www.pgpool.net/docs/latest/en/html/runtime-config-load-balancing.html"
+  },
+  {
+   "title": "pgpool-II 4.7.4 docs: Streaming Replication Check (sr_check_user, delay_threshold_by_time)",
+   "url": "https://www.pgpool.net/docs/latest/en/html/runtime-streaming-replication-check.html"
+  },
+  {
+   "title": "pgpool-II 4.7.4 docs: Authentication Methods and AES passwords (pool_passwd, pg_enc)",
+   "url": "https://www.pgpool.net/docs/latest/en/html/auth-methods.html"
+  },
+  {
+   "title": "pgpool-II 4.7.4 docs: SHOW POOL_NODES, pcp_attach_node, PCP common options",
+   "url": "https://www.pgpool.net/docs/latest/en/html/sql-show-pool-nodes.html"
+  }
+ ],
+ "reviewNotes": "Series part 39. Publish Part 38 first (Part 38 is named without a link and is not in related; Parts 31-38 are still drafts, latest live part is 30). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5, from apt.postgresql.org) and REAL pgpool-II 4.7.4 (pgpool2 4.7.4-1.pgdg24.04+1 from PGDG) on Ubuntu 24.04.5 LTS (the series uses 24.04 throughout; Ubuntu 26.04 LTS is now the newest LTS, please decide whether the series should say so). Documentation followed: PostgreSQL 18 (/docs/18/; /docs/current now points to 19), pgpool-II 4.7.4 docs read from the HTML shipped in the pgpool2 package (www.pgpool.net was blocked from the sandbox; source URLs point to the matching online pages), Patroni REST API docs on readthedocs. Sandbox notes: the Ubuntu archive was blocked, so postgresql-18 was installed from PGDG debs with dpkg and a local stub liburing.so.2 (io_method = worker), and pgpool2 with a stub libmemcached.so.11 (memory query cache not used). Setup: three clusters on one machine, 18 main (5432) = db1, 18 db2 (5433) and 18 db3 (5434) built with pg_basebackup -R -X stream -C -S dbN_slot; pgpool-II run with '/usr/sbin/pgpool -n -f /etc/pgpool2/pgpool.conf' as postgres (no systemd in sandbox, so 'systemctl restart/reload pgpool2' and 'journalctl -u pgpool2' were not run; the unit file contents ExecStart=/usr/sbin/pgpool -n, User=postgres were read from the package). EDITORIAL SUBSTITUTIONS in outputs: 127.0.0.1:5432/5433/5434 -> 10.0.0.11/10.0.0.12/10.0.0.13 port 5432 (tests used inet_server_port(); the article uses inet_server_addr()), pgpool host 127.0.0.1:9999 -> 10.0.0.20:9999, pgpool log timestamps removed, db2 config path /etc/postgresql/18/db2 shown as /etc/postgresql/18/main. Counts (11/9 libpq split, 14/16 pgpool split, 41/19 with weight 2:1) are real single runs and will vary. The pgpool.conf block was tested with these exact parameter values; pool_hba.conf was tested with the 127.0.0.1 rule changed to scram-sha-256 (the 10.0.0.0/24 line is added for the article). REAL error messages: cannot execute INSERT/CREATE TABLE/nextval() in a read-only transaction; session is read-only; server is not in hot standby mode + Connection refused; canceling statement due to conflict with recovery; pool_passwd file does not contain an entry; pg_enc failed to open file (pool_passwd shipped root:postgres 0640). Real finding: with a physical slot, hot_standby_feedback shows in pg_replication_slots.xmin while pg_stat_replication.backend_xmin stays empty. EXPECTED OUTPUT (not run, HAProxy not installable): all of Part C (curl to Patroni :8008, 'Configuration file is valid', round-robin psql results). The HAProxy config was written from the Patroni haproxy template and HAProxy knowledge, not checked against docs.haproxy.org (blocked) or 'haproxy -c'; please run 'haproxy -c' on Ubuntu 24.04 with this config, confirm Ubuntu's default timeouts (50s) and that 'option tcplog' in a tcp listen avoids the httplog warning, and confirm the claim that 'option pgsql-check' cannot tell primary from standby. Also check: the JDBC remark (has its own options) is from general knowledge. Length is above the 3,200-word guide because the part covers three routing methods plus conflicts; Part C or Step 13 could be trimmed.",
+ "generatedAt": "2026-12-15T12:45:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 39 of the PostgreSQL DBA series. The quickest way to take read load off a busy primary is to send <b>read-only queries to your standby servers</b> and keep every write on the primary. By the end of this part you will be able to do that three ways: with nothing but a libpq connection string, with <b>HAProxy</b> as a TCP load balancer, and with <b>pgpool-II</b>, which reads each SQL statement and routes it for you. You will also know the two problems that come with standby reads, stale data and cancelled queries, and how to control them."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 38 we covered high availability with Patroni, where three servers keep one primary running even when a node dies. Those standbys sit mostly idle. This part puts them to work."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "What read scaling is, what a hot standby can and cannot run, and why standby data can be a little old",
+      "items": []
+     },
+     {
+      "content": "How to route writes to the primary and spread reads over standbys with libpq options <code class=\"inline-code\">target_session_attrs</code> and <code class=\"inline-code\">load_balance_hosts</code>",
+      "items": []
+     },
+     {
+      "content": "How to put HAProxy in front of a Patroni cluster with one port for writes and one port for reads",
+      "items": []
+     },
+     {
+      "content": "How pgpool-II splits reads and writes per query, and how to see where each query went",
+      "items": []
+     },
+     {
+      "content": "How to check replication lag before trusting a standby, and how <code class=\"inline-code\">max_standby_streaming_delay</code> and <code class=\"inline-code\">hot_standby_feedback</code> control query cancellations",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 33 to 36 of this series (streaming replication, replication slots, synchronous replication, failover). The HAProxy section also uses the Patroni REST API from Part 38.",
+      "items": []
+     },
+     {
+      "content": "One primary and two streaming standbys running PostgreSQL 18 on Ubuntu 24.04 LTS from the PGDG repository: db1 (10.0.0.11, primary), db2 (10.0.0.12) and db3 (10.0.0.13), all on port 5432, built as in Part 33 with the replication user replicator.",
+      "items": []
+     },
+     {
+      "content": "One extra Ubuntu server for the load balancer, lb1 (10.0.0.20). You can also run HAProxy or pgpool-II on an application server.",
+      "items": []
+     },
+     {
+      "content": "A test database <code class=\"inline-code\">shop</code> owned by a login role <code class=\"inline-code\">app_user</code>, with an <code class=\"inline-code\">orders</code> table (shown below), and pg_hba.conf rules on all three database servers that let <code class=\"inline-code\">app_user</code> connect from 10.0.0.0/24 with scram-sha-256 (Part 6).",
+      "items": []
+     },
+     {
+      "content": "If you only have one machine, you can follow along with three clusters on ports 5432, 5433 and 5434. That is how this article was tested.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders (\n    order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id int           NOT NULL,\n    amount      numeric(10,2) NOT NULL,\n    created_at  timestamptz   NOT NULL DEFAULT now()\n);\n\nINSERT INTO orders (customer_id, amount)\nSELECT (g % 500) + 1, round((random() * 900 + 100)::numeric, 2)\n  FROM generate_series(1, 100000) AS g;",
+    "caption": "Run on db1 as app_user in the shop database"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Read scaling</b> means adding servers that answer read queries, so the primary has more CPU, memory and disk time left for writes. In PostgreSQL those extra servers are standbys. A standby that accepts queries while it replays WAL from the primary is called a <b>hot standby</b>. The parameter <code class=\"inline-code\">hot_standby</code> is <code class=\"inline-code\">on</code> by default, so every standby you built in Part 33 is already a hot standby."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A hot standby is strictly read-only. You can run <code class=\"inline-code\">SELECT</code>, <code class=\"inline-code\">COPY TO</code>, cursors, <code class=\"inline-code\">SET</code> and <code class=\"inline-code\">SHOW</code>. You cannot run <code class=\"inline-code\">INSERT</code>, <code class=\"inline-code\">UPDATE</code>, <code class=\"inline-code\">DELETE</code>, any DDL, <code class=\"inline-code\">SELECT ... FOR UPDATE</code>, <code class=\"inline-code\">nextval()</code>, or even create a temporary table. Writes always go to the one primary. Read scaling helps read-heavy applications such as reports, dashboards, search pages and APIs; it does nothing for a write bottleneck."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The second fact to understand is that a standby is <b>eventually consistent</b>. The documentation uses exactly this term. WAL takes a short time to travel from the primary and be replayed, so a query on a standby can return slightly older data than the same query on the primary. Think of a standby as a colleague reading a shared notebook over your shoulder: they see what you wrote, but a moment later. The usual trap is <b>read-your-writes</b>: a user saves a form (write on the primary), the next page reads from a standby, and the new row is not there yet."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Something has to decide which server each connection or query goes to. There are three places to put that decision:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Layer",
+      "Example",
+      "How it decides",
+      "Reads and writes split"
+     ],
+     [
+      "Client driver",
+      "libpq connection string",
+      "Tries hosts in a list and checks if each is primary or standby",
+      "Per connection: use one string for writes and one for reads"
+     ],
+     [
+      "TCP load balancer",
+      "HAProxy",
+      "Health checks tell it which server is primary; it forwards bytes and never reads SQL",
+      "Per port: for example 5000 for writes, 5001 for reads"
+     ],
+     [
+      "SQL-aware middleware",
+      "pgpool-II",
+      "Parses every statement and sends writes to the primary, reads to standbys",
+      "Per query, inside one connection"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The diagram below shows the lab used in this part. Applications connect either directly with libpq, or through lb1."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "          application servers\n            |              |\n   libpq multi-host     lb1 10.0.0.20\n   connection string    HAProxy :5000 write / :5001 read\n            |           or pgpool-II :9999\n            v              v\n  db1 10.0.0.11:5432  primary (all writes)\n     |--WAL stream--> db2 10.0.0.12:5432  hot standby (reads)\n     |--WAL stream--> db3 10.0.0.13:5432  hot standby (reads)",
+    "caption": "Read scaling lab"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PgBouncer, which you met in <a href=\"/posts/postgresql/postgresql-dba-part-30-pgbouncer-connection-pooling/\">Part 30</a>, is a connection pooler, not a read/write splitter. It routes by database name only. You can still place PgBouncer in front of each server and combine it with any of the three methods here."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part A: Check that the standbys are ready for reads",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Confirm both standbys are streaming",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the primary (db1), as the postgres user.</b> Before sending traffic to a standby, make sure it is connected and replaying WAL."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT application_name, client_addr, state, replay_lag,\n       pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_lag_bytes\n  FROM pg_stat_replication ORDER BY application_name;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name | client_addr |   state   |   replay_lag    | replay_lag_bytes\n------------------+-------------+-----------+-----------------+------------------\n db2              | 10.0.0.12   | streaming | 00:00:00.000447 |                0\n db3              | 10.0.0.13   | streaming | 00:00:00.000445 |                0\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both standbys are in state <code class=\"inline-code\">streaming</code> and have replayed everything the primary has written (0 bytes behind). <code class=\"inline-code\">replay_lag</code> is the time between a commit on the primary and its replay on the standby. <b>Verify:</b> you should see one row per standby. A missing row means that standby is not connected; check its log in /var/log/postgresql/postgresql-18-main.log on that server."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: See what a standby allows",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as any Linux user with the psql client.</b> Connect to the standby as <code class=\"inline-code\">app_user</code> and try a read, then some writes. The password comes from your ~/.pgpass file (Part 4)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=10.0.0.12 dbname=shop user=app_user\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_is_in_recovery();\nSHOW in_hot_standby;\nSELECT count(*) FROM orders;\nINSERT INTO orders (customer_id, amount) VALUES (1, 10);\nCREATE TEMP TABLE t (x int);\nSELECT nextval('orders_order_id_seq');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_is_in_recovery\n-------------------\n t\n(1 row)\n\n in_hot_standby\n----------------\n on\n(1 row)\n\n count\n--------\n 100000\n(1 row)\n\nERROR:  cannot execute INSERT in a read-only transaction\nERROR:  cannot execute CREATE TABLE in a read-only transaction\nERROR:  cannot execute nextval() in a read-only transaction",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_is_in_recovery()</code> returns <code class=\"inline-code\">t</code> on a standby and <code class=\"inline-code\">f</code> on the primary. The read works; every write fails, even the temporary table and the sequence call. Any application code you send to a standby must avoid these statements. <b>Verify:</b> run <code class=\"inline-code\">SHOW in_hot_standby;</code> on db1 and you will get <code class=\"inline-code\">off</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part B: Route connections in the client with libpq",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "libpq is the C client library behind psql and most drivers built on it (psycopg for Python, the pg gem for Ruby, PHP's pgsql). It can take a <b>list of hosts</b> and choose one based on what you ask for. No extra server is needed. Java's JDBC driver does not use libpq and has its own, similar options."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Send writes to the primary with target_session_attrs",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On an application server (or any machine with the PostgreSQL 18 client), as your normal Linux user.</b> List all three servers and ask for a read-write session. libpq tries the hosts in order and skips any that is not the primary."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=read-write\" \\\n     -Atc \"SELECT inet_server_addr(), pg_is_in_recovery();\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "host=a,b,c",
+      "Comma-separated list of hosts, tried in the given order until one is acceptable"
+     ],
+     [
+      "port=5432",
+      "One port applies to every host; or give a list of the same length as the host list"
+     ],
+     [
+      "target_session_attrs=read-write",
+      "Session must accept read-write transactions (not in hot standby, default_transaction_read_only off)"
+     ],
+     [
+      "-At",
+      "psql: unaligned output without headers, handy in scripts"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "10.0.0.11|f",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The connection landed on db1, the primary. If db2 is promoted after a failover, the same string finds the new primary without any change, which is why this is the simplest way to follow a primary that moves. The modes for <code class=\"inline-code\">target_session_attrs</code> are:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Value",
+      "Accepts a server when"
+     ],
+     [
+      "any (default)",
+      "Any successful connection"
+     ],
+     [
+      "read-write",
+      "It accepts read-write transactions by default"
+     ],
+     [
+      "read-only",
+      "It does not accept read-write transactions by default"
+     ],
+     [
+      "primary",
+      "It is not in hot standby mode"
+     ],
+     [
+      "standby",
+      "It is in hot standby mode"
+     ],
+     [
+      "prefer-standby",
+      "A standby if one is available, otherwise any server"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The values other than <code class=\"inline-code\">any</code> and <code class=\"inline-code\">read-write</code> need a libpq 14 or later client. <b>Verify:</b> put a standby first in the list (<code class=\"inline-code\">host=10.0.0.12,10.0.0.11</code>) and run the command again. It still returns 10.0.0.11, because libpq rejected db2 and moved on."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Spread reads over the standbys with load_balance_hosts",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the application server, as your normal Linux user.</b> To use the standbys for reads, ask for <code class=\"inline-code\">standby</code> and add <code class=\"inline-code\">load_balance_hosts=random</code> so each new connection tries the hosts in a random order. The loop opens 20 separate connections and counts where each one landed."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "for i in $(seq 20); do\n  psql \"host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=standby load_balance_hosts=random connect_timeout=3\" \\\n       -Atc \"SELECT inet_server_addr();\"\ndone | sort | uniq -c",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "target_session_attrs=standby",
+      "Accept only a server in hot standby mode"
+     ],
+     [
+      "load_balance_hosts=random",
+      "Try hosts (and their addresses) in random order; the default disable tries them in the listed order"
+     ],
+     [
+      "connect_timeout=3",
+      "Wait at most 3 seconds per host, so a dead host does not stall the connection; the timeout applies to each host separately"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     11 10.0.0.12\n      9 10.0.0.13",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The 20 connections were split 11 and 9 between the two standbys, and none went to the primary. Without <code class=\"inline-code\">load_balance_hosts=random</code> all 20 would go to db2, the first standby in the list. The same settings work as a URI, which many frameworks prefer:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "postgresql://app_user@10.0.0.11:5432,10.0.0.12:5432,10.0.0.13:5432/shop?target_session_attrs=read-only&load_balance_hosts=random",
+    "caption": "Read-only connection URI"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">load_balance_hosts</code> was added in libpq 16, so the <b>client</b> library must be version 16 or later; the server version does not matter. Balancing happens once per connection. Every query on that connection goes to the same server, so with an application connection pool the spread depends on how often the pool opens new connections."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Test what happens when standbys are down",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, then db3, as a user with sudo.</b> Stop db2 and repeat the loop from Step 4 with six connections; all six go to db3. Then stop db3 too and try again."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# on db2\nsudo systemctl stop postgresql@18-main\n# on db3\nsudo systemctl stop postgresql@18-main\n# on the application server\npsql \"host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=standby connect_timeout=3\" -Atc \"SELECT 1;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"10.0.0.11\", port 5432 failed: server is not in hot standby mode\nconnection to server at \"10.0.0.12\", port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\nconnection to server at \"10.0.0.13\", port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With <code class=\"inline-code\">standby</code> there is no fallback: if no standby is up, the connection fails, and libpq prints the reason for every host. If your reads may run on the primary when needed, use <code class=\"inline-code\">prefer-standby</code>: the same command with <code class=\"inline-code\">target_session_attrs=prefer-standby</code> returned <code class=\"inline-code\">10.0.0.11|f</code>, the primary. <b>Cleanup:</b> start both standbys again with <code class=\"inline-code\">sudo systemctl start postgresql@18-main</code> on db2 and db3, and check Step 1 shows both rows."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Two connection strings, two pools",
+    "text": "In the application, keep one pool with target_session_attrs=read-write for writes and anything that must see the latest data, and a second pool with prefer-standby and load_balance_hosts=random for reports and listings. The code then chooses a pool, not a server."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part C: Load balancing with HAProxy",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "HAProxy is a widely used TCP and HTTP load balancer. In TCP mode it simply forwards bytes, so it cannot tell a SELECT from an INSERT. Instead you give it two ports: one that only forwards to the primary and one that forwards to healthy standbys. Applications then use port 5000 for writes and port 5001 for reads."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To know which server is the primary, HAProxy needs a health check that answers that question. HAProxy's own <code class=\"inline-code\">pgsql-check</code> only tests that PostgreSQL accepts a connection, which is true for the primary and the standbys alike. The common answer is the Patroni REST API from Part 38: on port 8008 every Patroni node answers <code class=\"inline-code\">GET /primary</code> with HTTP 200 only on the leader, and <code class=\"inline-code\">GET /replica</code> with 200 only on a healthy, running replica. Every other node answers 503."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "Expected output in this section",
+    "text": "The Ubuntu archive was not reachable from the test sandbox, so HAProxy could not be installed there. The output blocks in Part C are captioned (expected output). Run these steps on your lb1 server before relying on them."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Install HAProxy and check the Patroni endpoints",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1, as a user with sudo.</b> HAProxy comes from Ubuntu's own repository. Before configuring it, check by hand that each node answers its role correctly."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo apt-get update\nsudo apt-get install -y haproxy\nfor h in 10.0.0.11 10.0.0.12 10.0.0.13; do\n  echo \"$h primary=$(curl -s -o /dev/null -w '%{http_code}' http://$h:8008/primary) replica=$(curl -s -o /dev/null -w '%{http_code}' http://$h:8008/replica)\"\ndone",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "10.0.0.11 primary=200 replica=503\n10.0.0.12 primary=503 replica=200\n10.0.0.13 primary=503 replica=200",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only db1 says yes to <code class=\"inline-code\">/primary</code>, and only db2 and db3 say yes to <code class=\"inline-code\">/replica</code>. This is exactly the decision HAProxy will make every few seconds. If you get <code class=\"inline-code\">000</code>, port 8008 is blocked by a firewall or Patroni's <code class=\"inline-code\">restapi.listen</code> address is 127.0.0.1."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Configure a write port and a read port",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1, as a user with sudo.</b> Keep Ubuntu's default <code class=\"inline-code\">global</code> and <code class=\"inline-code\">defaults</code> sections and add three <code class=\"inline-code\">listen</code> sections at the end of /etc/haproxy/haproxy.cfg."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "listen postgres_write\n    bind *:5000\n    mode tcp\n    option tcplog\n    timeout client 30m\n    timeout server 30m\n    option httpchk GET /primary\n    http-check expect status 200\n    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions\n    server db1 10.0.0.11:5432 check port 8008\n    server db2 10.0.0.12:5432 check port 8008\n    server db3 10.0.0.13:5432 check port 8008\n\nlisten postgres_read\n    bind *:5001\n    mode tcp\n    option tcplog\n    balance roundrobin\n    timeout client 30m\n    timeout server 30m\n    option httpchk GET /replica?lag=10MB\n    http-check expect status 200\n    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions\n    server db1 10.0.0.11:5432 check port 8008\n    server db2 10.0.0.12:5432 check port 8008\n    server db3 10.0.0.13:5432 check port 8008\n\nlisten stats\n    bind *:7000\n    mode http\n    stats enable\n    stats uri /",
+    "caption": "/etc/haproxy/haproxy.cfg (added at the end)"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Setting",
+      "What it does"
+     ],
+     [
+      "bind *:5000",
+      "Port the applications connect to"
+     ],
+     [
+      "mode tcp",
+      "Forward the PostgreSQL protocol as raw TCP; HAProxy does not read the SQL"
+     ],
+     [
+      "timeout client / server 30m",
+      "Close idle connections only after 30 minutes; Ubuntu's defaults section uses 50 seconds, which would drop idle psql sessions"
+     ],
+     [
+      "option httpchk GET /primary",
+      "Health check is an HTTP request to the Patroni REST API"
+     ],
+     [
+      "http-check expect status 200",
+      "A server is healthy only if the check returns 200"
+     ],
+     [
+      "check port 8008",
+      "Run the check against Patroni's port, but send traffic to 5432"
+     ],
+     [
+      "inter 3s fall 3 rise 2",
+      "Check every 3 seconds; mark down after 3 failures, up after 2 successes"
+     ],
+     [
+      "on-marked-down shutdown-sessions",
+      "Cut existing connections to a server that fails its check, so clients reconnect to the new primary"
+     ],
+     [
+      "balance roundrobin",
+      "Give new read connections to the standbys in turn"
+     ],
+     [
+      "/replica?lag=10MB",
+      "Patroni returns 200 only if the replica is less than 10 MB of WAL behind"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All three servers are listed in both sections on purpose. After a failover the roles change, and the health checks move traffic without any edit to this file."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Validate, reload and test",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1, as a user with sudo.</b> Check the syntax before applying it, then reload. A reload keeps current connections open."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo haproxy -c -f /etc/haproxy/haproxy.cfg\nsudo systemctl reload haproxy",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Configuration file is valid",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify on the application server:</b> port 5000 should always reach db1, and new connections on port 5001 should alternate between the standbys."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=10.0.0.20 port=5000 dbname=shop user=app_user\" -Atc \"SELECT inet_server_addr();\"\nfor i in 1 2 3 4; do\n  psql \"host=10.0.0.20 port=5001 dbname=shop user=app_user\" -Atc \"SELECT inet_server_addr();\"\ndone",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "10.0.0.11\n10.0.0.12\n10.0.0.13\n10.0.0.12\n10.0.0.13",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The statistics page at http://10.0.0.20:7000/ shows each server as UP or DOWN in each section. Restrict that port with a firewall rule; it shows your topology to anyone who can reach it. <b>Undo:</b> remove the three sections and run <code class=\"inline-code\">sudo systemctl reload haproxy</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Note that lb1 is itself a single point of failure. Production setups run two load balancers with a floating IP address (for example with keepalived), or install HAProxy on each application server."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part D: pgpool-II overview",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgpool-II is middleware that speaks the PostgreSQL protocol. Applications connect to it as if it were PostgreSQL, and it parses each statement. Writes, <code class=\"inline-code\">SELECT ... FOR UPDATE</code>, <code class=\"inline-code\">nextval()</code> and similar go to the primary; plain SELECTs can go to a standby. That means an application with a single connection string still gets its reads spread, which libpq and HAProxy cannot do. pgpool-II also has connection pooling, failover scripts, online recovery, a query cache and a watchdog for its own high availability. This overview covers only read load balancing; leave failover to Patroni or your Part 36 procedure."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Install pgpool-II and create its monitoring user",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1, as a user with sudo.</b> The <code class=\"inline-code\">pgpool2</code> package is in the PGDG repository; add the repository on lb1 first exactly as in Part 2. Then, <b>on db1 as the postgres user</b>, create the role pgpool-II uses to check which server is primary and how far the standbys lag. The role replicates to the standbys like everything else."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# on lb1\nsudo apt-get install -y pgpool2\npgpool --version\n# on db1\nsudo -u postgres psql -c \"CREATE ROLE pgpool LOGIN PASSWORD 'Pgpool_2026';\" \\\n                      -c \"GRANT pg_monitor TO pgpool;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pgpool-II version 4.7.4 (tasukiboshi)\nCREATE ROLE\nGRANT ROLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation requires the <code class=\"inline-code\">sr_check_user</code> to be a superuser or a member of <code class=\"inline-code\">pg_monitor</code>; <code class=\"inline-code\">pg_monitor</code> is the safer choice. The package installs a systemd unit <code class=\"inline-code\">pgpool2</code> that runs <code class=\"inline-code\">/usr/sbin/pgpool -n</code> as the postgres user, with its configuration in /etc/pgpool2/. <b>Verify:</b> <code class=\"inline-code\">systemctl status pgpool2</code> shows the unit is loaded."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Store passwords in pool_passwd",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1.</b> With scram-sha-256, pgpool-II has to log in to PostgreSQL on the client's behalf, so it needs each user's password. It keeps them in /etc/pgpool2/pool_passwd, AES-encrypted with a key stored in the postgres user's ~/.pgpoolkey file. The package creates pool_passwd owned by root, so give it to postgres first."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo chown postgres:postgres /etc/pgpool2/pool_passwd\nsudo chmod 600 /etc/pgpool2/pool_passwd\nsudo -u postgres bash -c 'echo \"S3cret-Pgpool-Key\" > ~/.pgpoolkey && chmod 600 ~/.pgpoolkey'\nsudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u pgpool Pgpool_2026\nsudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u app_user App_2026\nsudo cat /etc/pgpool2/pool_passwd",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-m",
+      "Create or update the encrypted password entry in the pool_passwd file"
+     ],
+     [
+      "-f /etc/pgpool2/pgpool.conf",
+      "Configuration file that tells pg_enc where pool_passwd is"
+     ],
+     [
+      "-u app_user",
+      "The database user name for the entry"
+     ],
+     [
+      "App_2026",
+      "The password, which must match the one in PostgreSQL"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "trying to read key from file /var/lib/postgresql/.pgpoolkey\n\ntrying to read key from file /var/lib/postgresql/.pgpoolkey\n\npgpool:AESk9zRx7nGx6QEcIqErXLrKw==\napp_user:AESLVPZCm8M67ty+bYDztJQyA==",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each line holds a user name and an AES-encrypted password. Every user that connects through pgpool-II needs a line here. Use your own key and passwords; anyone with both the key file and pool_passwd can decrypt them."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Next, make pgpool-II's own client authentication match PostgreSQL. In /etc/pgpool2/pool_hba.conf (same format as pg_hba.conf), the package trusts connections from 127.0.0.1; add a scram-sha-256 rule for your network:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\nhost    all         all         127.0.0.1/32          trust\n# after\nhost    all         all         127.0.0.1/32          scram-sha-256\nhost    all         all         10.0.0.0/24           scram-sha-256",
+    "caption": "/etc/pgpool2/pool_hba.conf"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Configure backends and load balancing",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1, as a user with sudo.</b> Keep a copy of the original file, then add these settings at the end of /etc/pgpool2/pgpool.conf. The package already sets <code class=\"inline-code\">backend_clustering_mode = streaming_replication</code>, the mode for a primary with streaming standbys."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo cp /etc/pgpool2/pgpool.conf /etc/pgpool2/pgpool.conf.orig",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "listen_addresses = '*'\nport = 9999\nbackend_hostname0 = '10.0.0.11'\nbackend_port0 = 5432\nbackend_weight0 = 0\nbackend_flag0 = 'ALLOW_TO_FAILOVER'\nbackend_application_name0 = 'db1'\nbackend_hostname1 = '10.0.0.12'\nbackend_port1 = 5432\nbackend_weight1 = 1\nbackend_flag1 = 'ALLOW_TO_FAILOVER'\nbackend_application_name1 = 'db2'\nbackend_hostname2 = '10.0.0.13'\nbackend_port2 = 5432\nbackend_weight2 = 1\nbackend_flag2 = 'ALLOW_TO_FAILOVER'\nbackend_application_name2 = 'db3'\nload_balance_mode = on\nsr_check_user = 'pgpool'\nsr_check_period = 10\ndelay_threshold_by_time = 5000\nhealth_check_period = 5\nhealth_check_user = 'pgpool'\nenable_pool_hba = on",
+    "caption": "/etc/pgpool2/pgpool.conf (added at the end)"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Parameter",
+      "What it does"
+     ],
+     [
+      "port",
+      "Port pgpool-II listens on; default 9999"
+     ],
+     [
+      "backend_hostnameN / backend_portN",
+      "Address of PostgreSQL server number N (0, 1, 2 ...)"
+     ],
+     [
+      "backend_weightN",
+      "Share of read load; weight 0 keeps reads off db1 so the primary only does writes"
+     ],
+     [
+      "backend_application_nameN",
+      "Must match application_name in the standby's primary_conninfo; used to read replay_lag"
+     ],
+     [
+      "load_balance_mode",
+      "Spread SELECTs over the backends; default on; server start only"
+     ],
+     [
+      "sr_check_user / sr_check_period",
+      "Role and interval (seconds, default 10) for finding the primary and measuring lag"
+     ],
+     [
+      "delay_threshold_by_time",
+      "Stop sending reads to a standby whose replay_lag exceeds this (milliseconds here, 5 seconds); default 0, off"
+     ],
+     [
+      "health_check_period / health_check_user",
+      "Check every backend every 5 seconds; default 0, off"
+     ],
+     [
+      "enable_pool_hba",
+      "Use pool_hba.conf for client authentication; default off"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The passwords for <code class=\"inline-code\">sr_check_user</code> and <code class=\"inline-code\">health_check_user</code> are left empty here; pgpool-II then reads them from pool_passwd. Leave <code class=\"inline-code\">failover_command</code> empty: when a backend fails its health check, pgpool-II just stops using it and runs no promotion script."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Start pgpool-II and watch queries spread",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1, as a user with sudo.</b> Restart the service so it reads the new file, and check the log."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart pgpool2\nsudo journalctl -u pgpool2 --no-pager | grep -E \"find_primary_node|successfully started\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "main pid 3460: LOG:  find_primary_node: primary node is 0\nmain pid 3460: LOG:  find_primary_node: standby node is 1\nmain pid 3460: LOG:  find_primary_node: standby node is 2\nmain pid 3460: LOG:  pgpool-II successfully started. version 4.7.4 (tasukiboshi)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgpool-II found db1 (node 0) as primary and the two standbys. <b>Verify from the application server:</b> open 30 connections to port 9999, run a SELECT in each, then one INSERT, and ask pgpool-II for its node table with <code class=\"inline-code\">SHOW pool_nodes</code>, a pgpool-II command that PostgreSQL itself does not have."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "for i in $(seq 30); do\n  psql \"host=10.0.0.20 port=9999 dbname=shop user=app_user\" -Atc \"SELECT inet_server_addr();\"\ndone | sort | uniq -c\npsql \"host=10.0.0.20 port=9999 dbname=shop user=app_user\" \\\n     -c \"INSERT INTO orders (customer_id, amount) VALUES (7, 250.00) RETURNING order_id, inet_server_addr();\"\npsql \"host=10.0.0.20 port=9999 dbname=shop user=app_user\" -c \"SHOW pool_nodes;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     14 10.0.0.12\n     16 10.0.0.13\n order_id | inet_server_addr\n----------+------------------\n   100001 | 10.0.0.11\n(1 row)\n\nINSERT 0 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "node_id",
+      "hostname",
+      "status",
+      "lb_weight",
+      "role",
+      "select_cnt",
+      "replication_delay"
+     ],
+     [
+      "0",
+      "10.0.0.11",
+      "up",
+      "0.000000",
+      "primary",
+      "0",
+      "0"
+     ],
+     [
+      "1",
+      "10.0.0.12",
+      "up",
+      "0.500000",
+      "standby",
+      "14",
+      "0.000000 second"
+     ],
+     [
+      "2",
+      "10.0.0.13",
+      "up",
+      "0.500000",
+      "standby",
+      "16",
+      "0.000000 second"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The table shows some of the columns of <code class=\"inline-code\">SHOW pool_nodes</code> (it also lists port, pg_status, pg_role, load_balance_node, replication_state and more). The 30 SELECTs went 14 and 16 to the standbys, <code class=\"inline-code\">select_cnt</code> counts them, and the INSERT went to db1. Because <code class=\"inline-code\">delay_threshold_by_time</code> is set, <code class=\"inline-code\">replication_delay</code> is shown in seconds."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgpool-II also protects read-your-writes inside a transaction. Connected through port 9999 with the default <code class=\"inline-code\">disable_load_balance_on_write = transaction</code> setting, once a transaction writes, its later reads go to the primary:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nSELECT inet_server_addr() AS read_before_write;\nINSERT INTO orders (customer_id, amount) VALUES (8, 99.00);\nSELECT inet_server_addr() AS read_after_write;\nCOMMIT;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " read_before_write\n-------------------\n 10.0.0.12\n\nINSERT 0 1\n read_after_write\n------------------\n 10.0.0.11",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Reads outside an explicit transaction are not protected by this setting. The stricter values <code class=\"inline-code\">trans_transaction</code> and <code class=\"inline-code\">always</code> keep more reads on the primary, at the cost of less load balancing."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Bring a stopped standby back into rotation",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On lb1.</b> When db3 was stopped in a test, the health check detached it within seconds, and all reads went to db2. The log showed <code class=\"inline-code\">received degenerate backend request for node_id: 2</code> and <code class=\"inline-code\">=== Failover done. shutdown host 10.0.0.13(5432) ===</code>. This is pgpool-II's word for removing a node; nothing was promoted. When db3 is running again, pgpool-II does not take it back by itself; you attach it with the PCP (pgpool control) tool. PCP has its own users in /etc/pgpool2/pcp.conf, with the password stored as an MD5 hash made by <code class=\"inline-code\">pg_md5</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"pgpool:$(pg_md5 Pcp_2026)\" | sudo tee -a /etc/pgpool2/pcp.conf\necho \"localhost:9898:pgpool:Pcp_2026\" > ~/.pcppass && chmod 600 ~/.pcppass\npcp_attach_node -h localhost -p 9898 -U pgpool -w -n 2",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-h localhost -p 9898",
+      "Host and port of the PCP interface (default port 9898)"
+     ],
+     [
+      "-U pgpool",
+      "PCP user name from pcp.conf"
+     ],
+     [
+      "-w",
+      "Never prompt for a password; take it from ~/.pcppass"
+     ],
+     [
+      "-n 2",
+      "Index of the backend node to attach"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pgpool:4c0e8a8459b127a3c162bec8d922cabe\npcp_attach_node -- Command Successful",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Verify:</b> <code class=\"inline-code\">SHOW pool_nodes</code> shows node 2 with status <code class=\"inline-code\">up</code> again. <b>Undo for the whole of Part D:</b> <code class=\"inline-code\">sudo systemctl stop pgpool2</code>, then <code class=\"inline-code\">sudo cp /etc/pgpool2/pgpool.conf.orig /etc/pgpool2/pgpool.conf</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Part E: Keep standby reads correct",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Measure lag before you trust a standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On a standby (db2), as the postgres user.</b> These recovery functions show how far behind the standby is. Monitoring tools, HAProxy's <code class=\"inline-code\">?lag=</code> check and pgpool-II's <code class=\"inline-code\">delay_threshold_by_time</code> all rely on the same information."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -x -c \"SELECT pg_last_wal_receive_lsn(),\n       pg_last_wal_replay_lsn(),\n       pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() AS caught_up,\n       now() - pg_last_xact_replay_timestamp() AS since_last_replayed_commit;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]--------------+----------------\npg_last_wal_receive_lsn    | 0/59BB220\npg_last_wal_replay_lsn     | 0/59BB220\ncaught_up                  | t\nsince_last_replayed_commit | 00:00:03.382347",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The standby has replayed all the WAL it received, so it is caught up. Be careful with <code class=\"inline-code\">since_last_replayed_commit</code>: it keeps growing when the primary is idle, because there are no new commits to replay. For alerting, prefer <code class=\"inline-code\">replay_lag</code> in <code class=\"inline-code\">pg_stat_replication</code> on the primary (Step 1), as covered in Part 34. For pages that must show a user's own fresh data, the safest rule is simple: read them from the primary."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Handle query conflicts with max_standby_streaming_delay and hot_standby_feedback",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When VACUUM on the primary removes old row versions, the standby must replay that cleanup too. If a long query on the standby still needs those rows, there is a <b>conflict</b>. The standby waits up to <code class=\"inline-code\">max_standby_streaming_delay</code> (default 30 seconds) and then cancels the query, so that replay does not fall further behind. Reports on a standby are the usual victims."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db2, as a user with sudo</b>, shorten the delay to 5 seconds to see this quickly in a lab. The setting is reloadable."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\n#max_standby_streaming_delay = 30s\n# after (lab only)\nmax_standby_streaming_delay = 5s",
+    "caption": "/etc/postgresql/18/main/postgresql.conf on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now start a long read on db2 in one terminal, and while it sleeps, delete rows and vacuum on db1 in another:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- terminal 1: db2, as app_user\nBEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT count(*) FROM orders;\nSELECT pg_sleep(15);\nSELECT count(*) FROM orders;\nCOMMIT;\n\n-- terminal 2: db1, as postgres in shop, during the sleep\nDELETE FROM orders WHERE order_id <= 20000;\nVACUUM orders;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " count\n--------\n 100000\n(1 row)\n\nERROR:  canceling statement due to conflict with recovery\nDETAIL:  User query might have needed to see row versions that must be removed.",
+    "caption": "Output (terminal 1)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The repeatable read snapshot still needed the 20,000 deleted rows, VACUUM removed them on the primary, and after 5 seconds the standby cancelled the query. <b>Verify on db2</b> that the cancellation was counted:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"SELECT datname, confl_snapshot, confl_lock, confl_bufferpin\n  FROM pg_stat_database_conflicts WHERE datname = 'shop';\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " datname | confl_snapshot | confl_lock | confl_bufferpin\n---------+----------------+------------+-----------------\n shop    |              1 |          0 |               0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You have two levers. Raising <code class=\"inline-code\">max_standby_streaming_delay</code> lets queries finish but lets replay fall behind, so every reader on that standby sees older data. Turning on <code class=\"inline-code\">hot_standby_feedback</code> (default <code class=\"inline-code\">off</code>, also reloadable) makes the standby tell the primary which rows its queries still need, so VACUUM keeps them:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\n#hot_standby_feedback = off\n# after\nhot_standby_feedback = on",
+    "caption": "/etc/postgresql/18/main/postgresql.conf on db2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT name, setting, unit, context FROM pg_settings\n  WHERE name IN ('hot_standby_feedback', 'max_standby_streaming_delay');\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "            name             | setting | unit | context\n-----------------------------+---------+------+---------\n hot_standby_feedback        | on      |      | sighup\n max_standby_streaming_delay | 5000    | ms   | sighup\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Context <code class=\"inline-code\">sighup</code> means a reload is enough. Running the same test again (deleting the next 20,000 rows) the report finished and returned 80000 twice, and <code class=\"inline-code\">VACUUM (VERBOSE) orders</code> on db1 reported <code class=\"inline-code\">tuples: 0 removed, 83903 remain, 20000 are dead but not yet removable</code>. On db1, the standby's request shows up in its replication slot:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT slot_name, xmin, active FROM pg_replication_slots ORDER BY 1;\" ",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " slot_name | xmin | active\n-----------+------+--------\n db2_slot  |  773 | t\n db3_slot  |      | t\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because db2 uses a physical replication slot, its feedback is stored in the slot's <code class=\"inline-code\">xmin</code> column. Without a slot it appears in <code class=\"inline-code\">pg_stat_replication.backend_xmin</code>. The cost is bloat: dead rows on the primary stay until the standby's queries end, as if those queries ran on the primary (see <a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">Part 12</a>). <b>Undo:</b> put both lines back to their commented defaults and reload. A common production pattern is a short delay and no feedback on the standby used for failover, and feedback on a separate reporting standby."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: cannot execute INSERT in a read-only transaction",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A write reached a standby, usually through the HAProxy read port or a connection string with <code class=\"inline-code\">prefer-standby</code>. Fix the application so writes use the read-write connection (port 5000, or <code class=\"inline-code\">target_session_attrs=read-write</code>). Watch for hidden writes: a SELECT that calls <code class=\"inline-code\">nextval()</code> or a function that inserts audit rows."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "psql: error: ... failed: session is read-only",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You asked for <code class=\"inline-code\">target_session_attrs=read-write</code> but listed only standbys, or the primary is down. Add every server to the host list; libpq then finds whichever one is primary now."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Reads go only to the first standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">load_balance_hosts</code> is missing, so libpq uses its default <code class=\"inline-code\">disable</code> and always tries the hosts in the listed order. Note that a client libpq older than 16 does not know this option at all and refuses the connection string with an invalid connection option error; check the client with <code class=\"inline-code\">psql --version</code> or your driver's libpq version. With HAProxy, check that <code class=\"inline-code\">balance roundrobin</code> is in the read section."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: canceling statement due to conflict with recovery",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A standby query needed rows that replay had to remove (Step 15). Retry the query, raise <code class=\"inline-code\">max_standby_streaming_delay</code> on a reporting standby, or turn on <code class=\"inline-code\">hot_standby_feedback</code> and watch bloat on the primary."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "pgpool-II: SCRAM authentication failed, pool_passwd file does not contain an entry",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"10.0.0.20\", port 9999 failed: FATAL:  SCRAM authentication failed\nDETAIL:  pool_passwd file does not contain an entry for \"report_user\" ",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every user that connects through pgpool-II needs a pool_passwd line. Run <code class=\"inline-code\">sudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u report_user Rep_2026</code> and reload pgpool-II with <code class=\"inline-code\">sudo systemctl reload pgpool2</code>. Repeat this whenever the user's password changes in PostgreSQL."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "pg_enc: failed to open file \"/etc/pgpool2/pool_passwd\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR: pid 3424: initializing pool password, failed to open file:\"/etc/pgpool2/pool_passwd\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The file is owned by root and pg_enc runs as postgres. Run the <code class=\"inline-code\">chown</code> and <code class=\"inline-code\">chmod</code> commands from Step 10."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Using HAProxy pgsql-check to find the primary",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "That check only proves PostgreSQL is accepting connections, which standbys also do, so writes can land on a standby. Use a role-aware check such as the Patroni REST API <code class=\"inline-code\">/primary</code> and <code class=\"inline-code\">/replica</code> endpoints."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Write one libpq connection string for a reporting tool that should use a standby when one is available, fall back to the primary otherwise, spread connections over the standbys, and give up on a dead host after 2 seconds. Test it with db2 and db3 stopped.",
+      "items": []
+     },
+     {
+      "content": "In pgpool-II, give db2 twice the read load of db3. What do you change, and how do you confirm it?",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answers",
+    "text": "1) \"host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=prefer-standby load_balance_hosts=random connect_timeout=2\". With both standbys stopped, SELECT inet_server_addr() returns 10.0.0.11. 2) Set backend_weight1 = 2 (keep backend_weight2 = 1) in /etc/pgpool2/pgpool.conf and run sudo systemctl reload pgpool2; a weight change takes effect on reload, for newly opened sessions. SHOW pool_nodes then shows lb_weight 0.666667 for node 1 and 0.333333 for node 2. In the test run, 60 new connections went 41 to db2 and 19 to db3."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# db1: are the standbys streaming and how far behind?\nsudo -u postgres psql -c \"SELECT application_name, state, replay_lag FROM pg_stat_replication;\"\n\n# any standby: am I a hot standby?\npsql \"host=10.0.0.12 dbname=shop user=app_user\" -c \"SHOW in_hot_standby;\"\n\n# libpq: always reach the current primary\npsql \"host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=read-write\"\n\n# libpq: random standby, primary as fallback (libpq 16+ for load_balance_hosts)\npsql \"host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=prefer-standby load_balance_hosts=random connect_timeout=3\"\n\n# lb1: check Patroni roles, then HAProxy config\ncurl -s -o /dev/null -w '%{http_code}\\n' http://10.0.0.11:8008/primary\nsudo haproxy -c -f /etc/haproxy/haproxy.cfg\nsudo systemctl reload haproxy\n\n# lb1: pgpool-II install, passwords, start\nsudo apt-get install -y pgpool2\nsudo chown postgres:postgres /etc/pgpool2/pool_passwd && sudo chmod 600 /etc/pgpool2/pool_passwd\nsudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u app_user App_2026\nsudo systemctl restart pgpool2\npsql \"host=10.0.0.20 port=9999 dbname=shop user=app_user\" -c \"SHOW pool_nodes;\"\npcp_attach_node -h localhost -p 9898 -U pgpool -w -n 2\n\n# standby: lag and conflicts\nsudo -u postgres psql -c \"SELECT pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() AS caught_up;\"\nsudo -u postgres psql -d shop -c \"SELECT confl_snapshot FROM pg_stat_database_conflicts WHERE datname = 'shop';\"\n\n# standby: after editing hot_standby_feedback / max_standby_streaming_delay\nsudo systemctl reload postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Standbys are read-only and eventually consistent; send them reads that can tolerate a little delay",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "libpq target_session_attrs finds the primary or a standby from one host list; load_balance_hosts=random (libpq 16+) spreads connections",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "HAProxy splits by port and needs a role-aware health check such as Patroni's /primary and /replica",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "pgpool-II splits per query, keeps writes and in-transaction reads after a write on the primary, and needs every user in pool_passwd",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Check lag with pg_stat_replication or the pg_last_wal_* functions before trusting a standby",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Balance max_standby_streaming_delay and hot_standby_feedback against stale data and primary bloat",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 40 we move to security and set up SSL/TLS for client connections."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your primary is busy with reports while two standbys sit idle. They can serve those reads today.\n\nPart 39 of my PostgreSQL DBA series shows three ways to send reads to standbys on PostgreSQL 18, all tested:\n\n→ libpq only: list all hosts and add target_session_attrs=read-write. The client finds the current primary, even after a failover.\n→ For reads, use target_session_attrs=prefer-standby with load_balance_hosts=random. load_balance_hosts needs a libpq 16+ client.\n→ HAProxy: one port for writes, one for reads. Its pgsql-check cannot tell a primary from a standby, so check Patroni's /primary and /replica endpoints instead.\n→ pgpool-II routes per query. Inside a transaction, reads after a write stay on the primary. Every user needs a pool_passwd entry.\n→ Standby reads can be cancelled: \"canceling statement due to conflict with recovery\". hot_standby_feedback stops that, at the cost of bloat on the primary.\n\nWhich do you use for read scaling: the driver, HAProxy, pgpool-II, or something else?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "Read scaling with PostgreSQL standbys",
+    "body": "Part 39 of the PostgreSQL DBA series: libpq, HAProxy and pgpool-II"
+   },
+   {
+    "title": "What a hot standby can do",
+    "points": [
+     "SELECT, COPY TO, cursors, SET and SHOW work",
+     "INSERT, UPDATE, DDL, temp tables and nextval() fail",
+     "Data is eventually consistent: a little behind the primary"
+    ]
+   },
+   {
+    "title": "libpq: find the primary",
+    "points": [
+     "List every server in host=db1,db2,db3",
+     "Add target_session_attrs=read-write",
+     "libpq skips standbys and finds the current primary"
+    ],
+    "code": "-- check where you landed\nSELECT inet_server_addr(),\n       pg_is_in_recovery();",
+    "lang": "postgresql"
+   },
+   {
+    "title": "libpq: spread reads",
+    "points": [
+     "target_session_attrs=prefer-standby falls back to the primary",
+     "load_balance_hosts=random needs a libpq 16+ client",
+     "Balancing happens once per connection"
+    ],
+    "code": "-- on the primary: is each standby current?\nSELECT application_name, replay_lag\nFROM pg_stat_replication;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "HAProxy and pgpool-II",
+    "points": [
+     "HAProxy: port 5000 writes, port 5001 reads",
+     "Health check via Patroni /primary and /replica",
+     "pgpool-II parses SQL and routes each query",
+     "SHOW pool_nodes shows select_cnt per node"
+    ]
+   },
+   {
+    "title": "Avoid cancelled standby queries",
+    "body": "Long reads can fail with a conflict with recovery. Check the counter, then tune the standby.",
+    "code": "SELECT confl_snapshot\nFROM pg_stat_database_conflicts\nWHERE datname = 'shop';\n-- standby: hot_standby_feedback = on",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}
