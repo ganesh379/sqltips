@@ -123,7 +123,7 @@ const CaptionTe: React.FC<{ chunks: Chunk[]; until: number }> = ({ chunks, until
 };
 
 // ---------- the episode frame ----------
-const Lint: React.FC = () => {
+export const Lint: React.FC = () => {
   const f = useCurrentFrame();
   React.useEffect(() => {
     if (!(getInputProps() as any).lint) return;

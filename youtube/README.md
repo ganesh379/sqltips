@@ -50,6 +50,14 @@ python3 studio/listen_te.py ../youtube/epNNN          # voice check: what a list
   `series/studio/README.md`; give each one meaning per episode and keep it.
 - Last line: next topic, then subscribe. Closing card: `OutroTe`.
 
+## Two frames
+
+- `Studio` in `kit.tsx`: scenes at 90% with subtitles. The default, used by the first version of Episode 1
+  (`git show 2335b25:series/src/studio-te/Ep001.tsx` is its example).
+- `StudioFull` in `full.tsx`: no subtitles, scenes in real screen pixels filling the space that YouTube leaves free, black
+  band behind the channel name and title. Ganesh asked for this on 2026-12-15 for Episode 1; the present `Ep001.tsx` uses
+  it. He was asked whether every later episode should use it too. If his answer is written below, follow it.
+
 ## Learned
 
 - Show later parts of the board as dashed empty boxes (`GHOSTS` in Ep001) so the card is never half blank.
