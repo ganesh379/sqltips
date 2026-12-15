@@ -61,7 +61,7 @@ const Title: React.FC = () => {
       {["Database vs", "DBMS vs SQL"].map((s, i) => { const q = p(t, w(1, "DBA") - 0.9 + i * 0.28, 0.6); return <Txt key={s} x={86} y={706 + i * 134 + (1 - q) * 30} size={134} weight={800} ls={-6} o={q}>{s}</Txt>; })}
       <Wire pts={[[90, 1000], [920, 1000]]} draw={p(t, w(1, "series"), 0.7)} color={K.ink} w={9} />
       {KINDS.map(([ic, n, what, tone], i) => { const q = pop(t, w(1, "PostgreSQL") + 0.6 + i * 0.35, 0.5), a = t * 5 + i * 2.1, k = clear ? pop(t, TT.diff - 0.1 + i * 0.22, 0.45) : 0;
-        return <Box key={n} x={84 + shuffle * Math.sin(a) * 30} y={1034 + i * 158 + shuffle * Math.cos(a) * 62} w={836} h={138} q={q} tone={k > 0 ? tone : undefined} size={58} style={{ justifyContent: "flex-start", padding: "0 36px", gap: 28, zIndex: i, background: k > 0 ? tone.bg : "#fff" }}><Ico n={ic} size={72} color={k > 0 ? tone.c : K.ink} sw={2.1} />{n}<span style={{ marginLeft: "auto", fontSize: 46, fontWeight: 680, color: k > 0 ? tone.c : K.faint }}>{k > 0 ? what : "?"}</span></Box>; })}
+        return <Box key={n} x={84 + shuffle * Math.sin(a) * 30} y={1034 + i * 158 + shuffle * Math.cos(a) * 42} w={836} h={138} q={q} tone={k > 0 ? tone : undefined} size={58} style={{ justifyContent: "flex-start", padding: "0 36px", gap: 28, zIndex: i, background: k > 0 ? tone.bg : "#fff" }}><Ico n={ic} size={72} color={k > 0 ? tone.c : K.ink} sw={2.1} />{n}<span style={{ marginLeft: "auto", fontSize: 46, fontWeight: 680, color: k > 0 ? tone.c : K.faint }}>{k > 0 ? what : "?"}</span></Box>; })}
     </World>
   );
 };
@@ -85,7 +85,7 @@ const Trio: React.FC<St> = ({ sql, dbms, db, pg = 0, flow = 0, names = ["SQL", "
         </Abs>
         {a ? <Abs x={0} y={194} w={BW - 10} style={{ textAlign: "center", fontFamily: SANS, fontSize: 42, fontWeight: 680, color: K.ink, lineHeight: 1.2 }}>{i === 1 && pg > 0.5 ? "is a DBMS" : roles[i]}</Abs> : null}
         {!a ? <Txt x={0} y={230} w={BW - 10} size={190} weight={800} color="#e1e5eb" align="center">?</Txt> : null}
-        {a && i === 0 ? <Abs x={18} y={270} w={BW - 46} h={212} style={{ borderRadius: 26, background: K.term, color: "#fff", fontFamily: MONO, fontSize: 35, fontWeight: 640, lineHeight: "58px", padding: "18px 14px", whiteSpace: "pre" }}>{"SELECT *\nFROM\ncustomers;".slice(0, Math.floor(lin(t % 5, 0.3, 1.4) * 28))}</Abs> : null}
+        {a && i === 0 ? <Abs x={18} y={270} w={BW - 46} h={212} style={{ borderRadius: 26, background: K.term, color: "#fff", fontFamily: MONO, fontSize: 35, fontWeight: 640, lineHeight: "58px", padding: "18px 14px", whiteSpace: "pre" }}>{"SELECT *\nFROM\ncustomers;".slice(0, Math.max(8, Math.floor(lin(t % 5, 0.2, 1.2) * 28)))}</Abs> : null}
         {a && i === 1 ? <>{[0, 1, 2].map((k) => { const f = (t * 0.55 + k / 3) % 1; return <Abs key={k} x={22} y={274 + k * 72} w={BW - 54} h={56} style={{ borderRadius: 18, background: "#fff", border: `3px solid ${tone.line}`, overflow: "hidden" }}><Abs x={0} y={0} w={(BW - 60) * f + 5} h={50} style={{ background: tone.line }} /></Abs>; })}</> : null}
         {a && i === 2 ? <>{[0, 1, 2, 3].map((k) => { const hit = flow > 0 && Math.floor(((t * 0.42) % 1) * 4) === k; return <Abs key={k} x={22} y={272 + k * 54} w={BW - 54} h={44} style={{ borderRadius: 13, background: hit ? tone.c : "#fff", border: `3px solid ${tone.line}` }}><Abs x={14} y={12} w={40} h={14} style={{ borderRadius: 9, background: hit ? "#fff" : "#9fbdf7" }} /><Abs x={78} y={12} w={132 - k * 18} h={14} style={{ borderRadius: 9, background: hit ? "#fff" : "#c8d8fb" }} /></Abs>; })}</> : null}
       </Abs>;
@@ -108,7 +108,7 @@ const B = {
 };
 const boardCam = calm(T.board, l(3), l(4), l(5), l(6), l(7), l(8));
 const CELLS: [string, string][] = [["1", "Asha"], ["2", "Ravi"], ["3", "Kiran"]], ORDS: [string, string][] = [["101", "Asha"], ["102", "Kiran"], ["103", "Ravi"]];
-const SCAT: [number, number, number][] = [[60, 190, -14], [520, 330, 12], [250, 470, 8], [620, 150, 10], [80, 400, -9], [440, 520, -12]];
+const SCAT: [number, number, number][] = [[60, 190, -14], [440, 330, 12], [250, 470, 8], [440, 170, 8], [80, 400, -9], [420, 520, -8]];
 const DataStage: React.FC = () => {
   const t = useT(), o = io(t, B.org, 1.1), row = (kind: 0 | 1, i: number) => {
     const [a, b] = (kind ? ORDS : CELLS)[i], sc = SCAT[kind * 3 + i], tx = 26 + kind * 418, ty = 202 + i * 112, x = mix(sc[0], tx, o), y = mix(sc[1], ty, o), hl = t > (kind ? B.orde : B.cus) - 0.1;
@@ -187,6 +187,7 @@ const FromStage: React.FC = () => {
   return <>
     <Panel y={LOW} h={234} q={p(t, a, 0.5)} tone={or ? K.ok : K.ink} bg={or ? K.okBg : "#fff"} dashed={!or}><Txt x={34} y={20} size={42} weight={690} color={K.sub}>PostgreSQL is an</Txt><Txt x={32} y={82} size={84} weight={800} ls={-3.4} color={or ? K.ok : K.faint}>object-relational</Txt><Abs x={664} y={96}><Pill s="DBMS" bg={K.ok} size={52} show={pop(t, B.ordb - 0.1, 0.4)} /></Abs></Panel>
     <Panel y={LOW + 256} h={426} q={p(t, a + 0.15, 0.5)} icon="flag" title="Where it comes from" size={48}>
+      {t < B.berk + 0.2 ? <Box x={26} y={102} w={830} h={130} dashed size={50}><span style={{ color: K.faint }}>which university?</span></Box> : null}
       <Box x={26} y={102} w={830} h={130} dashed={t < B.berk} q={pop(t, B.berk - 0.2, 0.5)} size={50} col gap={2}><span>University of California</span><span style={{ fontSize: 42, fontWeight: 650, color: K.sub }}>Berkeley</span></Box>
       {t < B.post ? <Box x={26} y={292} w={392} h={104} dashed size={50}><span style={{ color: K.faint }}>?</span></Box> : null}
       {t < B.came + 0.2 ? <Box x={464} y={292} w={392} h={104} dashed size={50}><span style={{ color: K.faint }}>?</span></Box> : null}
@@ -228,16 +229,16 @@ const Rel: React.FC = () => {
       <Panel y={TOP} w={WIDE} h={640} icon="db" title="table: customers" size={50} tone={K.page} right={<Pill s="rows" bg={K.page} size={40} show={pop(t, R.rows - 0.1, 0.4)} />}>
         {COLS.map(([n, ty, x, ww], i) => { const q = pop(t, T.rel + 0.35 + i * 0.12, 0.4); return <Abs key={n} x={x} y={98} w={ww} h={92} style={{ borderRadius: 22, background: ci || ti ? K.ink : K.soft, color: ci || ti ? "#fff" : K.ink, fontFamily: MONO, fontSize: 46, fontWeight: 740, lineHeight: "92px", paddingLeft: 24, transform: `scale(${q})`, opacity: Math.min(1, q * 2) }}>{n}</Abs>; })}
         {CUST.map((_, k) => COLS.map(([n, , x, ww]) => <Abs key={`g${k}${n}`} x={x} y={204 + k * 104} w={ww} h={90} style={{ borderRadius: 22, border: `4px dashed ${K.line}` }} />))}
-        {CUST.map((r, k) => { const q = p(t, R.rows - 0.25 + k * 0.2, 0.45); return r.map((v, i) => <Abs key={`${k}${i}`} x={COLS[i][2]} y={204 + k * 104 + (1 - q) * 40} w={COLS[i][3]} h={90} style={{ borderRadius: 22, background: hr === k ? K.page : K.pageBg, border: `4px solid ${hr === k ? K.page : DATA.line}`, color: hr === k ? "#fff" : K.ink, fontFamily: MONO, fontSize: i === 2 ? 44 : 46, fontWeight: 660, lineHeight: "82px", paddingLeft: 22, opacity: q, whiteSpace: "nowrap" }}>{v}</Abs>); })}
+        {CUST.map((r, k) => { const q = p(t, R.rows - 0.25 + k * 0.2, 0.45); return r.map((v, i) => <Abs key={`${k}${i}`} x={COLS[i][2]} y={204 + k * 104 + (1 - q) * 18} w={COLS[i][3]} h={90} style={{ borderRadius: 22, background: hr === k ? K.page : K.pageBg, border: `4px solid ${hr === k ? K.page : DATA.line}`, color: hr === k ? "#fff" : K.ink, fontFamily: MONO, fontSize: i === 2 ? 44 : 46, fontWeight: 660, lineHeight: "82px", paddingLeft: 22, opacity: q, whiteSpace: "nowrap" }}>{v}</Abs>); })}
       </Panel>
       <Panel y={970} h={168} q={p(t, T.rel + 0.5, 0.5)} tone={hr >= 0 || ci ? K.page : K.ink} bg={hr >= 0 || ci ? K.pageBg : "#fff"}><Txt x={34} y={18} size={46} weight={770} color={t > R.row - 0.15 ? K.page : K.ink}>every row</Txt><Txt x={34} y={84} size={46} weight={640} color={t > R.cols - 0.1 ? K.ink : K.faint}>has the same named columns</Txt></Panel>
-      <Panel y={1160} h={BOT - 1160} q={p(t, T.rel + 0.65, 0.5)} icon="index" title="every column has one data type" size={48} tone={ti ? K.wal : K.ink} bg={ti ? K.walBg : "#fff"} dashed={!ti}>
+      <Panel y={1160} h={BOT - 1160} q={p(t, T.rel + 0.65, 0.5)} icon="index" title="every column has one data type" size={48} tone={ti ? K.page : K.ink} bg={ti ? K.pageBg : "#fff"} dashed={!ti}>
         {COLS.map(([n, ty], i) => { const q = pop(t, R.col + i * 0.25, 0.45), g = pop(t, R.dt + i * 0.2, 0.4); return <React.Fragment key={n}>
           {q < 1 ? <Box x={26 + i * 282} y={102} w={266} h={100} dashed size={46} r={26}><span style={{ color: K.faint }}>column</span></Box> : null}
           {g < 1 ? <Box x={26 + i * 282} y={230} w={266} h={100} dashed size={46} r={26}><span style={{ color: K.faint }}>type</span></Box> : null}
           <Box x={26 + i * 282} y={102} w={266} h={100} q={q} size={46} mono r={26} style={{ background: K.ink, color: "#fff", borderColor: K.ink }}>{n}</Box>
-          <Wire pts={[[159 + i * 282, 204], [159 + i * 282, 226]]} draw={p(t, R.dt + i * 0.2 - 0.1, 0.2)} color={K.wal} w={9} />
-          <Box x={26 + i * 282} y={230} w={266} h={100} q={g} size={48} mono r={26} tone={LANG} solid>{ty}</Box>
+          <Wire pts={[[159 + i * 282, 204], [159 + i * 282, 226]]} draw={p(t, R.dt + i * 0.2 - 0.1, 0.2)} color={K.page} w={9} />
+          <Box x={26 + i * 282} y={230} w={266} h={100} q={g} size={48} mono r={26} tone={DATA} solid>{ty}</Box>
         </React.Fragment>; })}
       </Panel>
     </World>
@@ -392,9 +393,9 @@ const Recap: React.FC = () => {
   const t = useT(), hot = t > V.p ? 1 : t > V.s - 0.1 ? 0 : t > V.m - 0.1 ? 1 : 2, big = t > V.p - 0.1;
   return (
     <World a={T.recap} b={T.outro} cam={recCam}>
-      <Trio sql={pop(t, T.recap + 0.5, 0.4)} dbms={pop(t, T.recap + 0.35, 0.4)} db={pop(t, T.recap + 0.2, 0.4)} flow={1} pg={big ? 1 : 0} hot={hot} />
-      {REC.map(([ic, a, b, tone, at, at2], i) => { const h = t > at - 0.1, k = t > at2 - 0.1; return <Box key={a} x={L} y={LOW + 8 + i * 142} w={SAFE} h={128} q={pop(t, T.recap + 0.4 + i * 0.12, 0.45)} tone={h ? tone : undefined} size={60} style={{ justifyContent: "flex-start", padding: "0 34px", gap: 24 }}><Ico n={ic} size={74} color={h ? tone.c : K.faint} sw={2.1} /><span style={{ width: 320 }}>{a}</span><span style={{ color: K.sub }}>=</span><span style={{ marginLeft: 16, color: k ? K.ink : K.faint }}>{k ? b : "?"}</span></Box>; })}
-      <Box x={L} y={LOW + 440} w={SAFE} h={BOT - LOW - 440} tone={big ? SOFT : undefined} solid={big} dashed={!big} q={pop(t, T.recap + 0.8, 0.45)} col gap={4} size={96} style={{ letterSpacing: -3.4 }}>PostgreSQL<span style={{ fontSize: 60, fontWeight: 700, letterSpacing: -1, opacity: p(t, V.ps - 0.1, 0.3) }}>a DBMS that speaks SQL</span></Box>
+      <Trio sql={pop(t, T.recap + 0.16, 0.3)} dbms={pop(t, T.recap + 0.08, 0.3)} db={pop(t, T.recap, 0.3)} flow={1} pg={big ? 1 : 0} hot={hot} />
+      {REC.map(([ic, a, b, tone, at, at2], i) => { const h = t > at - 0.1, k = t > at2 - 0.1; return <Box key={a} x={L} y={LOW + 8 + i * 142} w={SAFE} h={128} q={pop(t, T.recap + 0.1 + i * 0.1, 0.35)} tone={h ? tone : undefined} size={60} style={{ justifyContent: "flex-start", padding: "0 34px", gap: 24 }}><Ico n={ic} size={74} color={h ? tone.c : K.faint} sw={2.1} /><span style={{ width: 320 }}>{a}</span><span style={{ color: K.sub }}>=</span><span style={{ marginLeft: 16, color: k ? K.ink : K.faint }}>{k ? b : "?"}</span></Box>; })}
+      <Box x={L} y={LOW + 440} w={SAFE} h={BOT - LOW - 440} tone={big ? SOFT : undefined} solid={big} dashed={!big} q={pop(t, T.recap + 0.45, 0.35)} col gap={4} size={96} style={{ letterSpacing: -3.4 }}>PostgreSQL<span style={{ fontSize: 60, fontWeight: 700, letterSpacing: -1, opacity: p(t, V.ps - 0.1, 0.3) }}>a DBMS that speaks SQL</span></Box>
     </World>
   );
 };
