@@ -1,0 +1,58 @@
+# PostgreSQL DBA Telugu: how one episode is made
+
+Daily YouTube Shorts for https://www.youtube.com/@PostgresqlDba-Telugu. The scheduled task's prompt has the rules and
+limits; this file has the working setup, so a run only needs this file, the English script and the newest `EpNNN.tsx`.
+The English Instagram series uses other files (`series/src/studio`, `studio.sh`): never change those for Telugu.
+
+## Quick start
+
+```bash
+# small, fast clone: the full branch is many hundred MB and times out
+git clone -q --depth 1 --filter=blob:none --no-checkout -b instagram-media https://github.com/ganesh379/sqltips ~/media
+cd ~/media && git sparse-checkout set --no-cone '/series/' '/pipeline/' '/youtube/' '/README.md' '/.gitignore' '!/series/episodes/*/reel.mp4' '!/youtube/*/reel.mp4'
+git checkout -q instagram-media          # "git add -A ." is safe in this sparse checkout; new reel.mp4 needs: git add --sparse
+cd series && npm ci --no-audit --no-fund && pip install -q --break-system-packages sarvamai faster-whisper
+# 1. write ../youtube/epNNN/episode.json, then (SARVAM_API_KEY exported in the same call; takes about 6 minutes, run it in the background)
+./studio/studio_te.sh epNNN voice
+python3 studio/listen_te.py ../youtube/epNNN          # voice check: what a listener hears, next to the script
+# 2. write src/studio-te/EpNNN.tsx
+./studio/studio_te.sh epNNN stills 1.5 12 30          # while designing
+./studio/studio_te.sh epNNN sheets                    # 2 frames per line, build/sheet_N.jpg: look at each
+./studio/studio_te.sh epNNN render                    # about 10 to 15 minutes, background; writes ../youtube/epNNN/reel.mp4
+```
+
+## Files
+
+| File | What it is |
+|---|---|
+| `youtube/epNNN/` | `episode.json`, `timing.json`, `words.json`, `description.txt`, `reel.mp4` (committed); `voice/`, `build/` (ignored) |
+| `youtube/posted.md` | one line per scheduled video |
+| `series/src/studio-te/kit.tsx` | Telugu kit: re-exports the English kit and adds font, `clock`, `Studio` (header, captions, watermark), `HookTe`, `OutroTe`, `Te`, `Ico`, `Logo` |
+| `series/src/studio-te/EpNNN.tsx` | the episode. `Ep001.tsx` is the worked example |
+| `series/studio/studio_te.sh` | build: voice, stills, sheets, render |
+| `series/studio/align_te.py` | word times (Whisper large-v3-turbo, pauses tied to punctuation, rest by length) |
+| `series/studio/listen_te.py` | voice check with Sarvam speech-to-text. Whisper sometimes loops on Telugu; that is not a voice fault |
+| `series/check_episode_te.py` | script and length gate |
+| `pipeline/pronounce_te.py` | respells the English terms only; add fixes to `EXTRA` |
+
+## Decisions, the same in every episode
+
+- Voice: `tarun_te_narration`, bulbul:v4-flash, te-IN, pace 1.0. Episode 1: 1,750 characters of script gave 159 s, so stay
+  under about 1,800 characters.
+- Script: `say` has Telugu words for numbers, `cap` (only when different) the same sentence with digits. English terms in
+  Latin letters, a space before ని, కి, లో, గా.
+- Font: Noto Sans Telugu joins the families StudioInter and StudioMono for Telugu letters only. Use `Te` for Telugu
+  headlines (line height 1.42, no letter spacing). `Txt` has tight letter spacing: English only.
+- Frame: scenes use the English kit's coordinates (camera centre 540, 800; keep things in screen y 300 to 1410) and
+  `Studio` shrinks them to 90% around x 500. Captions y 1306 to 1496, watermark y 1508. Below that and right of x 960
+  stays free for the Shorts buttons.
+- Yellow `#FFDE59` only for branding (header, spoken word, Subscribe). Meaning colours: blue, orange, green, red as in
+  `series/studio/README.md`; give each one meaning per episode and keep it.
+- Last line: next topic, then subscribe. Closing card: `OutroTe`.
+
+## Learned
+
+- Show later parts of the board as dashed empty boxes (`GHOSTS` in Ep001) so the card is never half blank.
+- Roll the title number early, otherwise a wrong number stands there for seconds.
+- psql on a test server: `CREATE INDEX CONCURRENTLY` waits for a long query that runs at the same time.
+- Plain VACUUM makes space reusable; ANALYZE refreshes planner statistics (the English Ep 1 script mixed the two).

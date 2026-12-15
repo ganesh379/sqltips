@@ -88,15 +88,24 @@ const Watermark: React.FC = () => <div style={{ position: "absolute", left: MID 
 // ---------- captions ----------
 type Chunk = { ws: WordT[]; a: number; b: number };
 const CAP = 56, CAPW = 830, MAXEM = (CAPW / CAP) * 1.72;   // two lines, with room for uneven wrapping
+/** Short words that belong to the word before them: never start a line or a caption with one. */
+const GLUE = /^(ని|కి|లో|గా|కూడా|వరకు|నుంచి|తో|కు|ను)[.,?!]?$/;
 export const chunkTe = (lines: WordT[][]): Chunk[] => {
   const out: WordT[][] = [], len = (x: WordT[]) => x.reduce((a, y) => a + em(y.w) + 0.28, 0);
   for (const l of lines) {
-    let cur: WordT[] = []; const start = out.length;
-    l.forEach((w, i) => {
-      cur.push(w); const nx = l[i + 1];
-      if (!nx || /[.?!]$/.test(w.w) || (/,$/.test(w.w) && len(cur) > 9.5) || len([...cur, nx]) > MAXEM) { out.push(cur); cur = []; }
-    });
-    for (let i = out.length - 1; i > start; i--) { const a = out[i - 1], b = out[i]; if ((b.length === 1 || a.length === 1) && len([...a, ...b]) <= MAXEM) out.splice(i - 1, 2, [...a, ...b]); }
+    const sents: WordT[][] = [[]];
+    l.forEach((w, i) => { sents[sents.length - 1].push(w); if (/[.?!]$/.test(w.w) && l[i + 1]) sents.push([]); });
+    for (let i = sents.length - 1; i > 0; i--) if (len(sents[i - 1]) + len(sents[i]) <= MAXEM && Math.min(sents[i - 1].length, sents[i].length) <= 2) sents.splice(i - 1, 2, [...sents[i - 1], ...sents[i]]);
+    for (const s of sents) {
+      // a long sentence becomes 2 or more captions of similar length, cut after a comma when there is one near
+      let rest = s;
+      while (len(rest) > MAXEM) {
+        const goal = len(rest) / Math.ceil(len(rest) / MAXEM); let best = 1, cost = 1e9;
+        for (let k = 1; k < rest.length; k++) { const a = len(rest.slice(0, k)); if (a > MAXEM) break; const c = Math.abs(a - goal) - (/,$/.test(rest[k - 1].w) ? 5 : 0) + (GLUE.test(rest[k].w) ? 30 : 0); if (c < cost) { cost = c; best = k; } }
+        out.push(rest.slice(0, best)); rest = rest.slice(best);
+      }
+      out.push(rest);
+    }
   }
   return out.map((ws, i) => ({ ws, a: ws[0].t - 0.08, b: out[i + 1] ? out[i + 1][0].t - 0.08 : 1e9 }));
 };
@@ -107,7 +116,7 @@ const CaptionTe: React.FC<{ chunks: Chunk[]; until: number }> = ({ chunks, until
   return (
     <div style={{ position: "absolute", left: MID - 460, top: 1306, width: 920, height: 190, display: "flex", alignItems: "center", justifyContent: "center" }}>
       <div data-box="1" style={{ background: Y.black, borderRadius: 32, padding: "9px 34px 13px", maxWidth: CAPW + 72, boxSizing: "border-box", fontFamily: SANS, fontSize: CAP, fontWeight: 700, lineHeight: 1.44, letterSpacing: 0, textAlign: "center", textWrap: "balance" as any, opacity: 0.4 + 0.6 * q, transform: `translateY(${(1 - q) * 8}px)` }}>
-        {c.ws.map((w, i) => <React.Fragment key={i}><span style={{ color: i === now ? Y.yellow : i < now ? "#ffffff" : "#a6acb8" }}>{w.w}</span>{i < c.ws.length - 1 ? " " : ""}</React.Fragment>)}
+        {c.ws.map((w, i) => <React.Fragment key={i}><span style={{ color: i === now ? Y.yellow : i < now ? "#ffffff" : "#a6acb8" }}>{w.w}</span>{i < c.ws.length - 1 ? (GLUE.test(c.ws[i + 1].w) ? "\u00a0" : " ") : ""}</React.Fragment>)}
       </div>
     </div>
   );

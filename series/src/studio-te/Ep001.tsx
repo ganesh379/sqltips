@@ -21,9 +21,9 @@ const Hook: React.FC = () => (
 // ===== 2. Title =====
 const titleCam: CamKey[] = [{ t: 0, x: 500, y: 440, s: 1.0, ry: 9, rx: 2 }, { t: T.title + 0.5, x: 500, y: 440, s: 1.06, ry: -2, d: 3 }, { t: w(1, "Basics") - 0.2, x: 500, y: 470, s: 1.08, ry: -4, rx: 2, d: 2.4 }];
 const Title: React.FC = () => (
-  <TitleScene a={T.title} b={T.board} cam={titleCam} ep={1} phase="Foundations" rollAt={w(1, "episode") - 0.9}
-    title={["What a DBA", "actually does"]} titleAt={w(1, "episodes") - 0.1} lineAt={w(1, "Basics") - 0.3} travelAt={w(1, "నుంచి")}
-    stops={[{ icon: "bulb", name: "basics", at: w(1, "Basics") }, { icon: "db", name: "internals", at: w(1, "నుంచి") + 0.1, lag: 0.1 }, { icon: "flag", name: "production", at: w(1, "production"), tone: K.page }]} />
+  <TitleScene a={T.title} b={T.board} cam={titleCam} ep={1} phase="Foundations" rollAt={w(1, "140") - 0.3}
+    title={["What a DBA", "actually does"]} titleAt={w(1, "episodes") - 0.1} lineAt={w(1, "series")} travelAt={w(1, "నుంచి")}
+    stops={[{ icon: "bulb", name: "basics", at: w(1, "PostgreSQL") + 0.4, lag: w(1, "Basics") - w(1, "PostgreSQL") - 0.4 }, { icon: "db", name: "internals", at: w(1, "DBA") + 0.3, lag: w(1, "నుంచి") - w(1, "DBA") - 0.2 }, { icon: "flag", name: "production", at: w(1, "మొదటి"), lag: w(1, "production") - w(1, "మొదటి"), tone: K.page }]} />
 );
 
 // ===== 3. The living diagram =====
@@ -46,7 +46,7 @@ const boardCam: CamKey[] = [
   { t: l(5) - 0.3, x: 420, y: 640, s: 1.16, ry: 3 }, { t: B.plans - 0.4, x: 300, y: 720, s: 1.6, ry: -3 }, { t: B.tune - 0.5, x: 380, y: 640, s: 1.28, ry: 2 },
   { t: l(6) - 0.3, x: 620, y: 640, s: 1.2, ry: -3 }, { t: B.cp - 0.4, x: 690, y: 890, s: 1.5, ry: 3 },
   { t: l(7) - 0.3, x: 500, y: 900, s: 1.08, ry: -3 }, { t: B.res - 0.5, x: 440, y: 950, s: 1.18, ry: 3 }, { t: B.prac - 0.6, x: 300, y: 1020, s: 1.5, ry: -2 },
-  { t: l(8) - 0.2, x: 500, y: 1270, s: 1.08, ry: 3 }, { t: B.early - 0.2, x: 500, y: 1300, s: 1.14, ry: -2 }, { t: B.else_ - 0.1, x: 500, y: 716, s: 0.765, rx: 2, d: 1.1 },
+  { t: l(8) - 0.2, x: 500, y: 1110, s: 1.06, ry: 3 }, { t: B.early - 0.2, x: 500, y: 1160, s: 1.1, ry: -2 }, { t: B.else_ - 0.1, x: 500, y: 716, s: 0.765, rx: 2, d: 1.1 },
 ];
 const Tok: React.FC<{ x: number; y: number; w?: number; tone: string; bg: string; s: string; icon?: string; o?: number; sc?: number; solid?: boolean; h?: number; size?: number }> = ({ x, y, w: ww = 190, tone, bg, s, icon, o = 1, sc = 1, solid, h = 58, size = 25 }) => (
   <Abs x={x} y={y} w={ww} h={h} style={{ background: solid ? tone : bg, color: solid ? "#fff" : tone, border: `3px solid ${tone}`, borderRadius: 16, display: "flex", gap: 9, alignItems: "center", justifyContent: "center", fontFamily: MONO, fontWeight: 680, fontSize: size, whiteSpace: "nowrap", opacity: o, transform: `scale(${sc})` }}>{icon ? <Ico n={icon} size={size * 1.15} color={solid ? "#fff" : tone} sw={2.3} /> : null}{s}</Abs>
@@ -66,6 +66,7 @@ const WISH: { s: string; icon: string; x: number; y: number; at: number; tone: s
   { s: "available", icon: "check", x: 36, y: 250, at: w(2, "available"), tone: K.ink }, { s: "secure", icon: "shield", x: 36, y: 370, at: w(2, "secure"), tone: K.ink }, { s: "fast", icon: "gauge", x: 36, y: 490, at: w(2, "fast"), tone: K.ink },
   { s: "recoverable", icon: "loop", x: 726, y: 300, at: w(2, "recover"), tone: K.ink }, { s: "room to grow", icon: "grow", x: 726, y: 430, at: w(2, "పెరిగినా"), tone: K.ink },
 ];
+const GHOSTS: [string, number, number, number, number, number][] = [["performance", 30, 636, 450, 256, B.plans - 0.5], ["backups", 520, 636, 450, 256, l(6)], ["recovery", 30, 920, 450, 188, B.rec], ["safe copies", 520, 920, 450, 188, B.cp], ["capacity", 30, 1140, 940, 256, B.disk - 0.2]];
 const Board: React.FC = () => {
   const t = useT();
   if (t < T.board - 0.05 || t > T.care + 0.5) return null;
@@ -73,7 +74,7 @@ const Board: React.FC = () => {
   const takeover = on(t, B.plan + 0.1, B.back, 0.35), wish = 1 - p(t, l(3) - 0.35, 0.35);
   const gate = p(t, l(4) - 0.1, 0.6), gateIn = t > l(4) - 0.1;
   const repO = p(t, B.rep - 0.2, 0.6), perf = p(t, l(5) - 0.1, 0.6);
-  const bar = mix(mix(0.1, 1, io(t, B.slow - 0.2, 1.4)), 0.2, io(t, B.idx + 0.5, 1.2)), fast = t > B.idx + 1.1;
+  const bar = t > B.out ? 1 : mix(mix(0.1, 1, io(t, B.slow - 0.2, 1.4)), 0.2, io(t, B.idx + 0.5, 1.2)), fast = t > B.idx + 1.1 && !down2;
   const scan = Math.floor((t - B.plans) * 9) % 24, isIdx = t > B.idx + 0.35;
   const store = p(t, l(6) - 0.1, 0.6), loc2 = p(t, B.cp - 0.1, 0.5), test = p(t, B.rec - 0.1, 0.6), gauges = p(t, B.cap - 0.3, 0.6);
   const doing = t < B.mon - 0.1 ? "on duty" : t < B.rep - 0.1 ? "monitoring" : t < B.fail ? "replication" : t < B.back ? "failover plan" : t < l(5) - 0.1 ? "access control" : t < l(6) - 0.1 ? "tuning" : t < l(7) - 0.1 ? "backups" : t < l(8) - 0.1 ? "restore test" : "capacity";
@@ -85,6 +86,8 @@ const Board: React.FC = () => {
   return (
     <World a={T.board} b={T.care} cam={boardCam}>
       <Card x={0} y={0} w={1000} h={1432} />
+      {/* the jobs still to come */}
+      {GHOSTS.map(([s, x, y, gw, gh, at], i) => { const o = p(t, T.board + 1 + i * 0.12, 0.5) * (1 - p(t, at - 0.1, 0.3)); return o < 0.01 ? null : <Abs key={i} x={x} y={y} w={gw} h={gh} style={{ borderRadius: 30, border: `3px dashed ${K.line}`, background: K.soft, opacity: o, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: SANS, fontSize: 32, fontWeight: 660, color: "#8d96a4" }}>{s}</Abs>; })}
       {/* application and DBA */}
       <Wire pts={appWire} draw={p(t, B.app - 0.1, 0.6)} color={wireCol} w={5} flow={down ? 0 : on(t, B.app + 0.5, T.care + 1)} />
       <Node x={30} y={40} w={290} h={130} icon="client" title="application" titleSize={31} sub={takeover > 0.5 ? "still working" : down ? "errors!" : "sending queries"} show={p(t, B.app - 0.5, 0.5)} hot={Math.max(on(t, B.app - 0.1, B.up + 0.2), on(t, B.fail, B.back), on(t, B.out, T.care + 1))} tone={takeover > 0.5 ? K.ok : down ? K.bad : K.ink} />
@@ -96,21 +99,21 @@ const Board: React.FC = () => {
       {/* what everybody wants from the database */}
       {wish > 0.01 ? WISH.map((x, i) => { const q = pop(t, x.at - 0.12, 0.5); return q <= 0 ? null : <React.Fragment key={x.s}>
         <Wire pts={i < 3 ? [[274, x.y + 42], [PX, x.y + 42]] : [[726, x.y + 42], [PX + PW, x.y + 42]]} draw={q * wish} color={K.page} w={4} />
-        <Abs x={x.x} y={x.y} w={238} h={84} style={{ background: "#fff", border: `3px solid ${K.page}`, borderRadius: 22, display: "flex", alignItems: "center", justifyContent: "center", gap: 11, fontFamily: SANS, fontSize: 28, fontWeight: 700, letterSpacing: -0.4, whiteSpace: "nowrap", opacity: Math.min(1, q * 2) * wish, transform: `scale(${mix(0.7, 1, q)})` }}><Ico n={x.icon} size={35} color={K.page} sw={2.2} />{x.s}</Abs>
+        <Abs x={x.x} y={x.y} w={238} h={84} style={{ background: "#fff", border: `3px solid ${K.page}`, borderRadius: 22, display: "flex", alignItems: "center", justifyContent: "center", gap: 11, fontFamily: SANS, fontSize: 27, fontWeight: 700, letterSpacing: -0.6, whiteSpace: "nowrap", opacity: Math.min(1, q * 2) * wish, transform: `scale(${mix(0.7, 1, q)})` }}><Ico n={x.icon} size={35} color={K.page} sw={2.2} />{x.s}</Abs>
       </React.Fragment>; }) : null}
       {/* primary */}
       <Abs x={PX} y={PY} w={PW} h={PH} style={{ background: down ? K.badBg : K.pageBg, border: `4px solid ${down ? K.bad : K.page}`, borderRadius: 34, opacity: p(t, T.board + 0.3, 0.6), boxShadow: `0 30px 50px -26px rgba(33,96,232,${t < l(3) ? 0.5 : 0.25})` }}>
         <Head icon="db" s="PostgreSQL" color={down ? K.bad : K.page} size={35} />
-        <Txt x={22} y={64} size={25} mono color={K.sub}>{t > B.rep - 0.2 ? "primary (live)" : "the live database"}</Txt>
+        <Txt x={22} y={64} size={25} mono color={K.sub}>{t > B.rep - 0.2 ? "primary" : "live database"}</Txt>
         <Beat x={24} y={102} w={PW - 60} flat={down} o={p(t, B.mon - 0.2, 0.5)} />
         {[0, 1, 2].map((i) => <Abs key={i} x={24} y={172 + i * 46} w={PW - 56} h={38} style={{ borderRadius: 11, background: "#fff", border: `2px solid ${down ? "#f0b9bf" : "#b9cffa"}`, opacity: 1 - perf }}><Abs x={12} y={11} w={40 + ((i * 37) % 30)} h={12} style={{ borderRadius: 9, background: down ? "#eaa7ae" : "#9fbdf7" }} /><Abs x={118} y={11} w={130 - i * 22} h={12} style={{ borderRadius: 9, background: down ? "#f3ccd0" : "#cfdffb" }} /></Abs>)}
         <Abs x={22} y={166} w={PW - 52} h={146} style={{ borderRadius: 20, background: "#fff", opacity: perf }}>
           <Txt x={18} y={14} size={24} weight={680}>query time</Txt>
           <Abs x={18} y={56} w={288} h={32} style={{ borderRadius: 99, background: K.soft }} /><Abs x={18} y={56} w={288 * bar} h={32} style={{ borderRadius: 99, background: fast ? K.ok : K.bad }} />
-          <Txt x={18} y={98} size={27} weight={740} color={fast ? K.ok : K.bad} o={p(t, B.slow)}>{fast ? "fast" : "slow query"}</Txt>
+          <Txt x={18} y={98} size={27} weight={740} color={fast ? K.ok : K.bad} o={p(t, B.slow)}>{down2 ? "no answer" : fast ? "fast" : "slow query"}</Txt>
         </Abs>
       </Abs>
-      {t > B.up - 0.1 ? <Badge x={PX + PW - 128} y={PY + 16} show={pop(t, B.up - 0.1, 0.45)} bg={down ? K.bad : K.ok} icon={down ? "x" : "check"} size={27}>{down ? "DOWN" : "UP"}</Badge> : null}
+      {t > B.up - 0.1 ? <Badge x={PX + PW - (down ? 142 : 108)} y={PY + 62} show={pop(t, B.up - 0.1, 0.45)} bg={down ? K.bad : K.ok} icon={down ? "x" : "check"} size={24}>{down ? "DOWN" : "UP"}</Badge> : null}
       {down1 ? <Badge x={PX + 46} y={PY + 190} show={pop(t, B.fail + 0.05, 0.4) * on(t, B.fail, B.back, 0.2)} bg={K.bad} icon="bolt" size={38}>what if?</Badge> : null}
       {/* replica and failover */}
       <Wire pts={[[PX + PW, 410], [RX, 410]]} draw={repO * (down1 ? 0 : 1)} color={K.wal} w={6} flow={down ? 0 : repO} />
@@ -184,8 +187,8 @@ const Board: React.FC = () => {
 // ===== 4. Keeping it healthy: maintenance, minor and major versions =====
 const CX2 = 1120;
 const C = { upd: w(9, "Update"), del: w(9, "delete"), space: w(9, "space"), vac: w(9, "VACUUM"), reuse: w(9, "వాడుకునేలా"), ana: w(9, "ANALYZE"), st: w(9, "statistics"), fresh: w(9, "fresh"), cur: w(10, "current"), rec: w(10, "సూచిస్తుంది"), bug: w(10, "bug"), sec: w(10, "security"), maj: w(11, "major", 0), yr: w(11, "ఏడాదికి"), five: w(11, "5") };
-const careCam: CamKey[] = [{ t: 0, x: 500, y: 490, s: 1.02, ry: -8, rx: 3 }, { t: T.care + 0.5, x: 500, y: 480, s: 1.06, ry: 3, d: 3 }, { t: C.upd - 0.4, x: 470, y: 400, s: 1.2, ry: -2 }, { t: C.ana - 0.4, x: 500, y: 640, s: 1.16, ry: 3 },
-  { t: l(10) - 0.2, x: CX2 + 500, y: 440, s: 1.05, ry: 3, d: 1.2 }, { t: C.cur - 0.2, x: CX2 + 500, y: 330, s: 1.12, ry: -3 }, { t: l(11) - 0.2, x: CX2 + 500, y: 640, s: 1.08, ry: 3 }, { t: C.five - 0.8, x: CX2 + 500, y: 680, s: 1.12, ry: -2 }];
+const careCam: CamKey[] = [{ t: 0, x: 500, y: 490, s: 1.02, ry: -8, rx: 3 }, { t: T.care + 0.5, x: 500, y: 480, s: 1.06, ry: 3, d: 3 }, { t: C.upd - 0.4, x: 470, y: 400, s: 1.2, ry: -2 }, { t: C.ana - 0.4, x: 500, y: 560, s: 1.12, ry: 3 },
+  { t: l(10) - 0.2, x: CX2 + 500, y: 440, s: 1.05, ry: 3, d: 1.2 }, { t: C.cur - 0.2, x: CX2 + 500, y: 420, s: 1.1, ry: -3 }, { t: l(11) - 0.2, x: CX2 + 500, y: 560, s: 1.08, ry: 3 }, { t: C.five - 0.8, x: CX2 + 500, y: 600, s: 1.12, ry: -2 }];
 const ROWS: [string, "live" | "upd" | "del"][] = [["order 1", "live"], ["order 2", "upd"], ["order 3", "live"], ["order 4", "del"], ["order 5", "live"], ["order 6", "del"]];
 // first and final release dates: https://www.postgresql.org/support/versioning/ (read 2026-12-15)
 const VERS: [string, number, number][] = [["16", 2023.7, 2028.86], ["17", 2024.74, 2029.85], ["18", 2025.73, 2030.87], ["19", 2026.88, 2031.88]];
@@ -207,7 +210,7 @@ const Care: React.FC = () => {
           </Abs>;
         })}
         {sweep > 0 && sweep < 1 ? <Abs x={40} y={180 + sweep * 450} w={860} h={10} style={{ borderRadius: 9, background: K.ok, boxShadow: `0 0 26px 8px rgba(13,138,85,.35)` }} /> : null}
-        <Badge x={694} y={118} show={pop(t, C.vac - 0.1, 0.45)} bg={K.ok} icon="check" size={31}>VACUUM</Badge>
+        <Badge x={672} y={118} show={pop(t, C.vac - 0.1, 0.45)} bg={K.ok} icon="check" size={31}>VACUUM</Badge>
         <Abs x={56} y={664} w={828} h={268} style={{ borderRadius: 30, background: K.soft, border: `3px solid ${t > C.fresh ? K.ok : K.line}`, opacity: p(t, C.vac + 0.6) }}>
           <Head icon="bars" s="planner statistics" size={31} color={t > C.fresh ? K.ok : K.ink} right={t > C.ana - 0.05 ? <span style={{ fontFamily: SANS, fontWeight: 720, fontSize: 28, color: "#fff", background: K.ok, borderRadius: 99, padding: "7px 18px" }}>ANALYZE</span> : null} />
           {[0.35, 0.8, 0.55, 0.95, 0.4, 0.65, 0.3].map((h, i) => { const nw = [0.6, 0.45, 0.9, 0.7, 0.85, 0.35, 0.75][i], q = io(t, C.st - 0.2 + i * 0.08, 0.6); return <Abs key={i} x={30 + i * 82} y={238 - 140 * mix(h, nw, q)} w={62} h={140 * mix(h, nw, q)} style={{ borderRadius: 12, background: q > 0.5 ? K.ok : "#c7cdd6" }} />; })}
@@ -222,11 +225,11 @@ const Care: React.FC = () => {
         <Abs x={92 + mk * 108 - 60} y={184} w={120} h={50} style={{ borderRadius: 15, background: mk > 6.9 ? K.ok : K.page, color: "#fff", textAlign: "center", fontFamily: SANS, fontSize: 25, fontWeight: 720, lineHeight: "50px", opacity: p(t, l(10) + 0.7) }}>you</Abs>
         <Txt x={420} y={338} size={26} color={K.sub} weight={600} w={464} align="right" o={p(t, C.cur + 1)}>current minor, December 2026</Txt>
         <Badge x={56} y={392} show={pop(t, C.rec - 0.1, 0.4)} bg={K.okBg} color={K.ok} icon="check" size={28}>recommended</Badge>
-        <Badge x={326} y={392} show={pop(t, C.bug - 0.1, 0.4)} bg={K.pageBg} color={K.page} icon="pen" size={28}>bug fixes</Badge>
-        <Badge x={560} y={392} show={pop(t, C.sec - 0.1, 0.4)} bg={K.pageBg} color={K.page} icon="check" size={28}>security fixes</Badge>
+        <Badge x={342} y={392} show={pop(t, C.bug - 0.1, 0.4)} bg={K.pageBg} color={K.page} icon="pen" size={28}>bug fixes</Badge>
+        <Badge x={576} y={392} show={pop(t, C.sec - 0.1, 0.4)} bg={K.pageBg} color={K.page} icon="check" size={28}>security fixes</Badge>
         <Abs x={56} y={478} w={828} h={3} style={{ background: K.line }} />
-        <Txt x={56} y={506} size={40} weight={750} o={p(t, l(11) - 0.1)}>Major versions: 5 years each</Txt>
-        {[2024, 2026, 2028, 2030, 2032].map((y) => <React.Fragment key={y}><Abs x={yx(y)} y={580} w={2} h={318} style={{ background: K.line, opacity: p(t, l(11)) }} /><Txt x={yx(y) - 34} y={906} size={25} mono color={K.sub} o={p(t, l(11))}>{y}</Txt></React.Fragment>)}
+        <Txt x={56} y={506} size={40} weight={750} o={p(t, l(10) + 1.2)}>{t > C.five - 0.1 ? "Major versions: 5 years each" : "Major versions"}</Txt>
+        {[2024, 2026, 2028, 2030, 2032].map((y) => <React.Fragment key={y}><Abs x={yx(y)} y={580} w={2} h={318} style={{ background: K.line, opacity: p(t, l(10) + 1.4) }} /><Txt x={yx(y) - 34} y={906} size={25} mono color={K.sub} o={p(t, l(10) + 1.4)}>{y}</Txt></React.Fragment>)}
         {VERS.map(([v, a, b], i) => { const at = C.yr - 0.4 + i * 0.42, q = pop(t, at, 0.4), g = io(t, C.five - 0.35 + i * 0.12, 0.9); return q <= 0 ? null : <React.Fragment key={v}>
           <Abs x={yx(a)} y={592 + i * 78} w={mix(74, (b - a) * 89, g)} h={58} style={{ borderRadius: 17, background: K.pageBg, border: `3px solid ${K.page}`, transform: `scale(${q})`, transformOrigin: "0 50%", textAlign: "right", fontFamily: SANS, fontSize: 25, fontWeight: 700, color: K.page, lineHeight: "50px", paddingRight: 18, whiteSpace: "nowrap", overflow: "hidden" }}>{g > 0.7 ? "5 years" : ""}</Abs>
           <Abs x={yx(a)} y={592 + i * 78} w={74} h={58} style={{ borderRadius: 17, background: K.page, color: "#fff", textAlign: "center", fontFamily: MONO, fontSize: 30, fontWeight: 740, lineHeight: "58px", transform: `scale(${q})` }}>{v}</Abs>
@@ -254,7 +257,7 @@ const pages: TermPage[] = [
   { from: M.long - 0.05, to: l(15) - 0.15, lines: [
     { t: M.long, pr: DB, s: "SELECT pid, now() - query_start AS", cps: 160 }, { t: M.long + 0.2, pr: D2, s: " running FROM pg_stat_activity", cps: 160 }, { t: M.long + 0.4, pr: D2, s: " WHERE state = 'active'", cps: 160 }, { t: M.long + 0.55, pr: D2, s: "   AND backend_type = 'client backend'", cps: 160 }, { t: M.long + 0.8, pr: D2, s: " ORDER BY running DESC LIMIT 1;", cps: 160 },
     { t: M.long + 1.1, k: "out", s: " pid  |     running" }, { t: M.long + 1.1, k: "out", s: "------+-----------------" }, { t: M.long + 1.15, k: "out", s: " 1444 | 00:01:35.023783" }, { t: M.long + 1.15, k: "out", s: "(1 row)" },
-  ], marks: [{ t: M.long + 1.35, line: 7, col: 8, len: 15, color: K.bad }] },
+  ], marks: [{ t: M.long + 1.35, line: 7, col: 8, len: 15, color: K.page }] },
   { from: l(15) - 0.15, to: l(16) - 0.15, lines: [
     { t: l(15) - 0.05, k: "note", s: "# 3  last night's backup" }, { t: M.bk, pr: SH, s: "pg_verifybackup backup/last_night", cps: 34 }, { t: w(15, "success") - 0.25, k: "out", s: "backup successfully verified" },
   ], marks: [{ t: w(15, "success"), line: 2, col: 0, len: 28, color: K.ok }] },
@@ -313,7 +316,7 @@ const Outro: React.FC = () => {
   return (
     <OutroTe a={T.outro} b={END} cam={outCam} next={2} title={[{ s: "Database vs DBMS", at: w(18, "database") }, { s: "vs SQL", at: w(18, "SQL") }]} subAt={w(18, "subscribe") + 0.1}>
       {N.map(([ic, n, at], i) => { const q = pop(t, at - 0.1, 0.5); return <React.Fragment key={n}>
-        {i ? <Txt x={i * 290 + 18} y={428} size={34} weight={760} color={K.faint} o={p(t, w(18, "తేడా") - 0.2)}>≠</Txt> : null}
+        {i ? <Txt x={i * 290 + 14} y={436} size={34} weight={760} color={K.sub} o={p(t, w(18, "ఈ"))}>vs</Txt> : null}
         {q > 0 ? <Abs x={60 + i * 290} y={364} w={240} h={190} style={{ borderRadius: 30, background: K.pageBg, border: `4px solid ${K.page}`, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, fontFamily: SANS, fontSize: 38, fontWeight: 750, transform: `scale(${q})` }}><Icon n={ic} size={66} color={K.page} sw={2} />{n}</Abs> : null}
       </React.Fragment>; })}
     </OutroTe>
@@ -340,7 +343,7 @@ const cur: CurKey[] = [
 const CAMS = { title: titleCam, board: boardCam, care: careCam, check: checkCam, tip: tipCam, outro: outCam };
 const CHAPTERS = [
   { t: 0, name: "What a DBA does" }, { t: l(3) - 0.2, name: "1. Availability" }, { t: l(4) - 0.2, name: "2. Security" }, { t: l(5) - 0.2, name: "3. Performance" }, { t: l(6) - 0.2, name: "4. Backups" }, { t: l(7) - 0.2, name: "5. Recovery" }, { t: l(8) - 0.2, name: "6. Capacity" },
-  { t: T.care, name: "Maintenance" }, { t: l(10) - 0.2, name: "Upgrades" }, { t: T.check, name: "The morning check" }, { t: T.tip, name: "Why this series" },
+  { t: T.care, name: "Maintenance" }, { t: l(10) - 0.2, name: "Upgrades" }, { t: T.check, name: "The morning check" }, { t: T.tip, name: "Why this series" }, { t: T.outro, name: "Next episode" },
 ];
 
 // ===== sounds =====
