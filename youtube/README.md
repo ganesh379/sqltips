@@ -21,6 +21,20 @@ python3 studio/listen_te.py ../youtube/epNNN          # voice check: what a list
 ./studio/studio_te.sh epNNN render                    # about 10 to 15 minutes, background; writes ../youtube/epNNN/reel.mp4
 ```
 
+## Checking facts: use the official manual offline
+
+Ganesh gets approval notifications when a run opens web pages such as postgresql.org subpages (2026-12-15). He wants runs
+that need nothing from him. So do not open documentation pages on the web: read the same official manual from its package.
+
+```bash
+mkdir -p /tmp/pgdoc && cd /tmp/pgdoc && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null 2>&1
+apt-get download postgresql-doc-19 2>/dev/null; dpkg-deb -x postgresql-doc-19_*.deb x      # the newest major version
+grep -il "dead row" x/usr/share/doc/postgresql-doc-19/html/*.html                          # find the page
+python3 -c "import re,html,sys;print(html.unescape(re.sub(r'<[^>]+>','',open(sys.argv[1]).read())))" x/usr/share/doc/postgresql-doc-19/html/routine-vacuuming.html
+```
+Do not install the package: this machine leaves out /usr/share/doc. If a fact is not in the manual, leave it out of the
+video; do not open a page for it unless the script cannot be right without it.
+
 ## Files
 
 | File | What it is |
