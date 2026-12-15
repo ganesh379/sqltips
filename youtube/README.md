@@ -37,8 +37,8 @@ python3 studio/listen_te.py ../youtube/epNNN          # voice check: what a list
 
 ## Decisions, the same in every episode
 
-- Voice: `tarun_te_narration`, bulbul:v4-flash, te-IN, pace 1.0. Episode 1: 1,750 characters of script gave 159 s, so stay
-  under about 1,800 characters.
+- Voice: `tarun_te_narration`, bulbul:v4-flash, te-IN, pace 1.0. Episode 1: 2,020 characters of `say` gave 159 s, so stay
+  under about 2,100 characters.
 - Script: `say` has Telugu words for numbers, `cap` (only when different) the same sentence with digits. English terms in
   Latin letters, a space before ని, కి, లో, గా.
 - Font: Noto Sans Telugu joins the families StudioInter and StudioMono for Telugu letters only. Use `Te` for Telugu
