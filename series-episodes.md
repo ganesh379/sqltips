@@ -185,7 +185,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain WAL-before-data rule, WAL records, durability and crash recovery at a high level.
   - Format: Cinematic data flow · Level: Intermediate
   - Hook: How can PostgreSQL recover data after a crash?
-- [ ] Ep 043 | 2026-12-16 | What Happens During an INSERT?
+- [x] Ep 043 | 2026-12-16 | What Happens During an INSERT? (posted 2026-12-16 13:00, Buffer 6b20d2cdeb329bc9ebc8d12f)
   - Objective: Trace tuple creation, WAL generation, commit record and eventual data-page write; distinguish commit durability from checkpoint writes.
   - Format: Step-by-step animation · Level: Intermediate
   - Hook: An INSERT is much more than writing a row.
