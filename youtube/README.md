@@ -27,7 +27,8 @@ python3 studio/listen_te.py ../youtube/epNNN          # voice check: what a list
 |---|---|
 | `youtube/epNNN/` | `episode.json`, `timing.json`, `words.json`, `description.txt`, `reel.mp4` (committed); `voice/`, `build/` (ignored) |
 | `youtube/posted.md` | one line per scheduled video |
-| `series/src/studio-te/kit.tsx` | Telugu kit: re-exports the English kit and adds font, `clock`, `Studio` (header, captions, watermark), `HookTe`, `OutroTe`, `Te`, `Ico`, `Logo` |
+| `series/src/studio-te/kit.tsx` | Telugu kit: re-exports the English kit and adds font, `clock`, `Te`, `Ico`, `Logo` |
+| `series/src/studio-te/full.tsx` | the approved full-screen frame: `StudioFull`, `Panel`, `Pill`, zone constants |
 | `series/src/studio-te/EpNNN.tsx` | the episode. `Ep001.tsx` is the worked example |
 | `series/studio/studio_te.sh` | build: voice, stills, sheets, render |
 | `series/studio/align_te.py` | word times (Whisper large-v3-turbo, pauses tied to punctuation, rest by length) |
@@ -43,24 +44,32 @@ python3 studio/listen_te.py ../youtube/epNNN          # voice check: what a list
   Latin letters, a space before ని, కి, లో, గా.
 - Font: Noto Sans Telugu joins the families StudioInter and StudioMono for Telugu letters only. Use `Te` for Telugu
   headlines (line height 1.42, no letter spacing). `Txt` has tight letter spacing: English only.
-- Frame: scenes use the English kit's coordinates (camera centre 540, 800; keep things in screen y 300 to 1410) and
-  `Studio` shrinks them to 90% around x 500. Captions y 1306 to 1496, watermark y 1508. Below that and right of x 960
-  stays free for the Shorts buttons.
-- Yellow `#FFDE59` only for branding (header, spoken word, Subscribe). Meaning colours: blue, orange, green, red as in
+- Yellow `#FFDE59` only for branding (header, Subscribe). Meaning colours: blue, orange, green, red as in
   `series/studio/README.md`; give each one meaning per episode and keep it.
-- Last line: next topic, then subscribe. Closing card: `OutroTe`.
+- Last line: next topic, then subscribe. Closing card: `Outro` in Ep001.
 
-## Two frames
+## The design for every episode: full screen, no subtitles
 
-- `Studio` in `kit.tsx`: scenes at 90% with subtitles. The default, used by the first version of Episode 1
-  (`git show 2335b25:series/src/studio-te/Ep001.tsx` is its example).
-- `StudioFull` in `full.tsx`: no subtitles, scenes in real screen pixels filling the space that YouTube leaves free, black
-  band behind the channel name and title. Ganesh asked for this on 2026-12-15 for Episode 1; the present `Ep001.tsx` uses
-  it. He was asked whether every later episode should use it too. If his answer is written below, follow it.
+Ganesh approved this on 2026-12-15 for all Telugu episodes. `src/studio-te/Ep001.tsx` is the worked example: start from it,
+with `StudioFull`, `Panel` and `Pill` from `src/studio-te/full.tsx`. Never show subtitles.
+
+Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breathes, see `calm` in Ep001):
+
+| Zone | Use |
+|---|---|
+| y 92 to 296 | brand header, then the section name (from `chapters`) |
+| y 306 to 830 | full width, x 40 to 1040: the main object of the episode, always visible, changing state |
+| y 840 to 1522 | x 40 to 930 only, the like, comment and share buttons are to the right: the panels for the step being explained |
+| y 1548 to 1920 | black band with the handle. YouTube writes the channel name and title here. Nothing important |
+
+- Fill both zones all the time. Parts that come later stand there as dashed, grey boxes. No empty half cards.
+- Text: titles 42 px or more, main words 44 to 56, small labels 31 or more, headlines 110 to 140.
+- Because there are no subtitles, every key point must be readable on screen as it is spoken. Hook in large Telugu.
+- Terminal: 940 wide, scaled to 1000. Its lower right corner may be covered, so keep output to the left.
+- `Studio` in `kit.tsx` (90%, with subtitles) is the old frame. Do not use it.
 
 ## Learned
 
-- Show later parts of the board as dashed empty boxes (`GHOSTS` in Ep001) so the card is never half blank.
 - Roll the title number early, otherwise a wrong number stands there for seconds.
 - psql on a test server: `CREATE INDEX CONCURRENTLY` waits for a long query that runs at the same time.
 - Plain VACUUM makes space reusable; ANALYZE refreshes planner statistics (the English Ep 1 script mixed the two).
