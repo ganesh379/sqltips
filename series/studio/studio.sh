@@ -41,7 +41,7 @@ PY
   render)
     python3 studio/sfx.py "$D/voice.wav" "$B/meta.json" "$B/mix.wav"
     npx remotion render src/index.ts Studio "$B/video.tmp.mp4" --concurrency="${CONCURRENCY:-2}" --log=error --muted
-    ffmpeg -v error -y -i "$B/video.tmp.mp4" -i "$B/mix.wav" -map 0:v -map 1:a -c:v copy -af loudnorm=I=-14:TP=-1.5:LRA=11 -c:a aac -b:a 192k -ar 48000 -ac 2 -movflags +faststart "$D/final.mp4"
+    ffmpeg -v error -y -i "$B/video.tmp.mp4" -i "$B/mix.wav" -map 0:v -map 1:a -c:v copy -af aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11 -c:a aac -b:a 192k -ar 48000 -movflags +faststart "$D/final.mp4"
     python3 studio/verify.py "$D/final.mp4" "$B/meta.json" ;;
   *) echo "unknown step $MODE"; exit 1 ;;
 esac
