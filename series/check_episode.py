@@ -21,9 +21,10 @@ SAFE_CAPS = {"OK", "I", "A", "AM", "PM", "TV", "US", "UK", "AI"}
 
 d = Path(sys.argv[1])
 e = json.loads((d / "episode.json").read_text())
+STUDIO = "--studio" in sys.argv   # Studio look (src/studio): script and voice checks only, scenes are code
 STATIC = "--static" in sys.argv   # before the voice exists: skip the pacing check
 timing = None if STATIC or not (d / "timing.json").exists() else json.loads((d / "timing.json").read_text())
-lines, scenes, ep = e["lines"], e["scenes"], e["ep"]
+lines, scenes, ep = e["lines"], e.get("scenes", []), e["ep"]
 n = len(lines)
 errors, warns = [], []
 err = errors.append
@@ -44,7 +45,12 @@ for i, l in enumerate(lines):
     if "—" in l["say"] or "—" in l["cap"]:
         err(f"line {i}: em dash; rewrite without it")
     w = len(l["cap"].replace("*", "").split())
-    if not 3 <= w <= 13:
+    if STUDIO:
+        from difflib import SequenceMatcher
+        same = SequenceMatcher(None, re.sub(r"[^a-z]", "", l["say"].lower()), re.sub(r"[^a-z]", "", l["cap"].lower()), autojunk=False).ratio()
+        if same < 0.8:
+            err(f"line {i}: 'cap' must be the full spoken sentence (only numbers and symbols written differently)")
+    elif not 3 <= w <= 13:
         warn(f"line {i}: caption has {w} words; aim for 4 to 12")
     if l.get("cue") and l["cue"] not in l["say"]:
         err(f"line {i}: cue {l['cue']!r} is not in say")
@@ -67,6 +73,16 @@ for i, l in enumerate(lines):
     if bad:
         err(f"line {i}: the voice may misread {sorted(bad)}. Add them to WORDS in pipeline/pronounce.py "
             f"(spell acronyms with hyphens, e.g. \"L-S-N\") or write them as words. Voice gets: {spoken!r}")
+
+if STUDIO:
+    if timing and not 85 <= timing["total"] <= 185:
+        err(f"voice is {timing['total']:.1f} s; keep 85 to 185 s")
+    for m in warns:
+        print("WARN ", m)
+    for m in errors:
+        print("ERROR", m)
+    print(f"check_episode ep{ep:03d} (studio): {len(errors)} errors, {len(warns)} warnings")
+    sys.exit(1 if errors else 0)
 
 # ---- scenes cover every line in order -----------------------------------------------------------
 pos = 0

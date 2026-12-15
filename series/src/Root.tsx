@@ -1,6 +1,7 @@
 import React from "react";
 import { CalculateMetadataFunction, Composition } from "remotion";
 import { EpisodeVideo } from "./Episode";
+import { Episode as StudioEpisode, META } from "./studio/current";
 import type { Props } from "./types";
 import { FPS, H, W } from "./theme";
 
@@ -15,6 +16,7 @@ const defaultProps: Props = {
 };
 
 export const RemotionRoot: React.FC = () => (
+  <>
   <Composition
     id="Episode"
     component={EpisodeVideo}
@@ -25,4 +27,6 @@ export const RemotionRoot: React.FC = () => (
     defaultProps={defaultProps}
     calculateMetadata={calculateMetadata}
   />
+  <Composition id="Studio" component={StudioEpisode} durationInFrames={Math.round(META.end * FPS)} fps={FPS} width={W} height={H} />
+  </>
 );

@@ -1,5 +1,8 @@
 # PostgreSQL DBA Series: video template
 
+> **From Episode 44 on, episodes use the "Studio" look: read [studio/README.md](studio/README.md) and
+> [studio/DAILY.md](studio/DAILY.md).** The JSON scene template described below made Episodes 1 to 43.
+
 Remotion 4 + React + TypeScript + SVG/CSS. Every episode is data, not code:
 `episodes/epNNN/episode.json` holds the voiced script (`lines`) and the `scenes`,
 which reference line indexes so the visuals change exactly when the voice moves on.
