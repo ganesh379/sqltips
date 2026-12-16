@@ -189,7 +189,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Trace tuple creation, WAL generation, commit record and eventual data-page write; distinguish commit durability from checkpoint writes.
   - Format: Step-by-step animation · Level: Intermediate
   - Hook: An INSERT is much more than writing a row.
-- [ ] Ep 044 | 2026-12-17 | WAL Segments, LSN and pg_wal
+- [x] Ep 044 | 2026-12-17 | WAL Segments, LSN and pg_wal (posted 2026-12-17 13:00, Buffer 6b22243c3bd148c2c9af3cab)
   - Objective: Explain segment files, log sequence numbers and safe inspection commands.
   - Format: Terminal + animation · Level: Intermediate
   - Hook: How PostgreSQL tracks every change with an LSN.
