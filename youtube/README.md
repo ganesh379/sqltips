@@ -93,3 +93,5 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   prints "weak match", compare the word times with the real pauses in voice.wav and correct words.json by hand.
 - Ep002.tsx has reusable pieces: `Box` (centred box with a tone), `Stage`, dashed grey placeholders for parts that come later.
 - Look at stills about 1 s after each scene starts: that is where empty panels show up.
+- Ep 3: 2,080 characters gave 164 s. Ep003.tsx has a map of the whole server (`Map_`: client, postmaster, backends, shared buffers, helpers,
+  files) that fills up part by part, and `Later` (a box that stands dashed and grey until its moment, then pops in). Reuse both.
