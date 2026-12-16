@@ -1,0 +1,1474 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 40: SSL/TLS for Client Connections",
+ "slug": "postgresql-dba-part-40-ssl-tls-client-connections",
+ "category": "postgresql",
+ "description": "PostgreSQL 18 SSL configuration on Ubuntu: your own CA, server certificates, sslmode verify-full, hostssl rules, client certificates and renewal.",
+ "focusKeyword": "postgresql ssl configuration",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "ssl",
+  "security",
+  "pg-hba-conf"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/",
+  "/posts/postgresql/postgresql-dba-part-10-connections-sessions/",
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 18.9 Secure TCP/IP Connections with SSL",
+   "url": "https://www.postgresql.org/docs/18/ssl-tcp.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 19.3 Connections and Authentication (19.3.4 SSL parameters)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 32.19 libpq SSL Support (sslmode table, client files)",
+   "url": "https://www.postgresql.org/docs/18/libpq-ssl.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 32.1 libpq connection parameters (sslmode, sslnegotiation, sslrootcert, ssl_min_protocol_version)",
+   "url": "https://www.postgresql.org/docs/18/libpq-connect.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 20.1 The pg_hba.conf File (hostssl, hostnossl, clientcert)",
+   "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 20.12 Certificate Authentication",
+   "url": "https://www.postgresql.org/docs/18/auth-cert.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 27.2 Cumulative Statistics System (pg_stat_ssl)",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  },
+  {
+   "title": "PostgreSQL 18 release notes (ssl_groups rename, ssl_tls13_ciphers)",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  }
+ ],
+ "reviewNotes": "Series part 40. Publish Part 39 first (Part 39 is linked in the intro but is still a draft; the latest live part is 31, so Parts 32-39 must go live before this one, or remove the Part 39 link). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5 from apt.postgresql.org) on Ubuntu 24.04.5 LTS, OpenSSL 3.0.13. Client was psql 18.7 with libpq5 19.0-2.pgdg24.04+1 (PGDG ships libpq5 from the newest major; client error texts come from that libpq). Documentation followed: PostgreSQL 18 (/docs/18/ pages: ssl-tcp, runtime-config-connection 19.3.4, libpq-ssl, libpq-connect, auth-pg-hba-conf, auth-cert, monitoring-stats pg_stat_ssl, release-18). The CA and certificate commands follow ssl-tcp.html 18.9.5 exactly, plus a subjectAltName extfile (my addition, tested). Sandbox notes: Ubuntu archive was blocked, so postgresql-18 was installed from the PGDG .debs with dpkg and a stub liburing.so.2 (same as earlier parts). Everything ran on ONE machine: db1.example.com was an /etc/hosts entry for 127.0.0.1, the 'app1' commands ran as the ubuntu OS user on the same host, and scp was replaced by cp. EDITORIAL SUBSTITUTIONS in outputs: client addresses 127.0.0.1 -> 10.0.0.21, server address in client errors (127.0.0.1) -> (10.0.0.11), pg_hba address 127.0.0.1/32 -> 10.0.0.0/24 (the pg_hba_file_rules output in Step 7 was re-run with 10.0.0.0/24 so it is real). The SAN IP 10.0.0.11 was really in the test certificate. The interactive 'Password for user' line in Step 2 was added (test used PGPASSWORD). Step 1 output was taken from a fresh 18 cluster with Ubuntu defaults. The snakeoil certificate CN was 'localhost' in the sandbox; on a real server it is normally the machine's host name. REAL findings worth checking: with clientcert=verify-full and the wrong CN, the client sees only 'password authentication failed' while the server log says 'CN mismatch'; a key with 0644 at reload logs 'SSL configuration was not reloaded' and keeps the old certificate. Not tested: the cert-only answer in the practice exercise (pg_hba 'cert' line for report_user) and a server START with a bad key (documentation says it refuses to start). Uses a CA named 'SQLTips Lab Root CA'; rename if you prefer a neutral name. Ubuntu 26.04 LTS question from Part 39 still applies. There is no systemd in the sandbox: every 'sudo systemctl reload postgresql@18-main' in the article was run as SELECT pg_reload_conf() (same effect and same log lines); please confirm the reload commands on a real Ubuntu server.",
+ "generatedAt": "2026-12-16T12:45:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 40 of the PostgreSQL DBA series, and the first part on security. Every connection from an application to PostgreSQL carries a user name, a password and your data across the network. Without encryption, anyone who can see that traffic can read it. By the end of this part you will have a working <b>PostgreSQL SSL configuration</b> on Ubuntu: your own certificate authority, a server certificate that clients can verify, <code class=\"inline-code\">pg_hba.conf</code> rules that refuse unencrypted remote logins, and optional client certificates."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In <a href=\"/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/\">Part 39</a> we spread read queries over standby servers. More servers means more network paths to protect, so now we lock those paths down."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "What SSL/TLS does for a PostgreSQL connection and what the six <code class=\"inline-code\">sslmode</code> values really protect against",
+      "items": []
+     },
+     {
+      "content": "Why the certificate Ubuntu installs by default encrypts traffic but cannot prove the server's identity",
+      "items": []
+     },
+     {
+      "content": "How to create a small certificate authority and a server certificate, install them and reload PostgreSQL",
+      "items": []
+     },
+     {
+      "content": "How to force SSL with <code class=\"inline-code\">hostssl</code> and <code class=\"inline-code\">hostnossl</code> rules in pg_hba.conf",
+      "items": []
+     },
+     {
+      "content": "How to require client certificates with <code class=\"inline-code\">clientcert=verify-full</code>",
+      "items": []
+     },
+     {
+      "content": "How to see which sessions are encrypted with <code class=\"inline-code\">pg_stat_ssl</code> and how to renew a certificate without a restart",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 5 and 6 of this series: editing postgresql.conf, reloading, and <a href=\"/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/\">pg_hba.conf with scram-sha-256</a>. Part 7 for creating roles.",
+      "items": []
+     },
+     {
+      "content": "A database server <b>db1</b> (10.0.0.11) running Ubuntu 24.04 LTS with PostgreSQL 18 from the PGDG repository, cluster 18 main on port 5432, with <code class=\"inline-code\">listen_addresses</code> set so that clients on 10.0.0.0/24 can connect (Part 6).",
+      "items": []
+     },
+     {
+      "content": "A client machine <b>app1</b> (10.0.0.21) with the <code class=\"inline-code\">postgresql-client-18</code> package. A second terminal on db1 also works for a lab.",
+      "items": []
+     },
+     {
+      "content": "A DNS name or /etc/hosts entry on app1 so that <code class=\"inline-code\">db1.example.com</code> points to 10.0.0.11.",
+      "items": []
+     },
+     {
+      "content": "A login role <code class=\"inline-code\">app_user</code> with a password and a database <code class=\"inline-code\">shop</code> owned by it.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>TLS</b> (Transport Layer Security) is the protocol that encrypts a network connection. Its older name is <b>SSL</b> (Secure Sockets Layer). The old SSL protocols are no longer supported, but PostgreSQL still uses the word SSL in its parameter names, so in this article SSL and TLS mean the same thing. It is the same technology that puts the padlock next to an https address in your browser."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "TLS gives you two separate protections. The first is <b>encryption</b>: nobody between the client and the server can read the traffic. The second is <b>identity</b>: the client can prove it is talking to the real db1 and not to an attacker who copied db1's IP address. Many setups get the first and forget the second."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Identity works through <b>certificates</b>. A certificate is a small file that says \"this public key belongs to db1.example.com\" and is signed by a <b>certificate authority</b> (CA). Each certificate has a matching <b>private key</b> that stays secret on its own machine. Think of the CA as a passport office: the client trusts the office, so it trusts any passport the office stamped. The client keeps a copy of the CA's own certificate, called the <b>root certificate</b>, and checks every server certificate against it."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL listens for SSL and non-SSL connections on the same port, 5432. When a client connects, it asks the server whether SSL is available, and the two sides agree. Whether SSL is used, and how strictly the server is checked, is decided by the client's <code class=\"inline-code\">sslmode</code> setting:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "sslmode",
+      "Encrypts?",
+      "Checks server identity?",
+      "What it means"
+     ],
+     [
+      "disable",
+      "No",
+      "No",
+      "Never use SSL"
+     ],
+     [
+      "allow",
+      "Maybe",
+      "No",
+      "Try without SSL first, use SSL only if the server insists"
+     ],
+     [
+      "prefer (default)",
+      "Maybe",
+      "No",
+      "Try SSL first, fall back to no SSL"
+     ],
+     [
+      "require",
+      "Yes",
+      "No",
+      "SSL or fail, but any certificate is accepted"
+     ],
+     [
+      "verify-ca",
+      "Yes",
+      "Partly",
+      "SSL, and the certificate must be signed by a CA the client trusts"
+     ],
+     [
+      "verify-full",
+      "Yes",
+      "Yes",
+      "As verify-ca, and the host name must match the certificate"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation is blunt about the default: <code class=\"inline-code\">prefer</code> makes no sense from a security point of view and exists only for backward compatibility. For anything that matters, use <code class=\"inline-code\">verify-full</code>. The client must insist on SSL. If only the server is configured, a client could send its password before it knows whether it reached the real server."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On the server side, four parameters in postgresql.conf name the files, and pg_hba.conf decides which connections must use SSL:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Parameter",
+      "Default",
+      "What the file holds"
+     ],
+     [
+      "ssl",
+      "off (Ubuntu sets on)",
+      "Turns SSL support on"
+     ],
+     [
+      "ssl_cert_file",
+      "server.crt",
+      "The server certificate, sent to every client"
+     ],
+     [
+      "ssl_key_file",
+      "server.key",
+      "The server's private key, proves it owns the certificate"
+     ],
+     [
+      "ssl_ca_file",
+      "empty",
+      "CA certificates used to check client certificates"
+     ],
+     [
+      "ssl_min_protocol_version",
+      "TLSv1.2",
+      "Oldest TLS version accepted"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All SSL parameters can be changed with a <b>reload</b>; none needs a restart. PostgreSQL re-reads the certificate files at every reload. If a file is broken at reload time, the server keeps the old SSL setup and writes the error to the log. If it is broken at server start, the server refuses to start."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Here is the lab for this part:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " app1 (10.0.0.21)                         db1 (10.0.0.11:5432)\n psql / application                       PostgreSQL 18, cluster 18 main\n ~/.postgresql/root.crt   --TLS 1.3-->    ssl/server.crt + ssl/server.key\n ~/.postgresql/postgresql.crt (Step 9)    ssl/root.crt as ssl_ca_file (Step 10)\n\n CA files (root.key, root.crt) are created in ~/pg-ca on db1 for the lab.\n In production keep root.key on a separate, protected admin machine.",
+    "caption": "Lab layout"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Check the SSL setup Ubuntu gives you",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Look at the current SSL settings",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> Ubuntu's <code class=\"inline-code\">pg_createcluster</code> turns SSL on for every new cluster when the <code class=\"inline-code\">ssl-cert</code> package has created its \"snakeoil\" certificate. The file <code class=\"inline-code\">/etc/postgresql-common/createcluster.conf</code> controls this with the line <code class=\"inline-code\">ssl = on</code>. Check what your cluster is using:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT name, setting, context FROM pg_settings WHERE name IN ('ssl','ssl_cert_file','ssl_key_file','ssl_ca_file','ssl_min_protocol_version') ORDER BY name;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "           name           |                setting                 | context \n--------------------------+----------------------------------------+---------\n ssl                      | on                                     | sighup\n ssl_ca_file              |                                        | sighup\n ssl_cert_file            | /etc/ssl/certs/ssl-cert-snakeoil.pem   | sighup\n ssl_key_file             | /etc/ssl/private/ssl-cert-snakeoil.key | sighup\n ssl_min_protocol_version | TLSv1.2                                | sighup\n(5 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "SSL is already on, using the snakeoil files. The context <code class=\"inline-code\">sighup</code> means a reload is enough to change these settings. Now look at the certificate itself:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo openssl x509 -in /etc/ssl/certs/ssl-cert-snakeoil.pem -noout -subject -issuer -enddate",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "subject=CN = localhost\nissuer=CN = localhost\nnotAfter=Nov 19 11:45:54 2036 GMT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The subject and the issuer are the same, so this is a <b>self-signed</b> certificate: it vouches for itself. The CN (Common Name) is the host name the ssl-cert package found when it was installed. No client can verify this certificate in a meaningful way, which is why we replace it below. The private key works because <code class=\"inline-code\">/etc/ssl/private/ssl-cert-snakeoil.key</code> is owned by root with mode 0640 and group ssl-cert, and the postgres user is a member of that group. The documentation allows exactly this pattern."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: See that connections are encrypted but not verified",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On app1, as your normal login user (ubuntu).</b> Connect over TCP with the default sslmode:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1.example.com dbname=shop user=app_user\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Password for user app_user: \npsql (18.7 (Ubuntu 18.7-1.pgdg24.04+5))\nSSL connection (protocol: TLSv1.3, cipher: TLS_AES_256_GCM_SHA384, compression: off, ALPN: postgresql)\nType \"help\" for help.\n\nshop=>",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The line starting with \"SSL connection\" tells you the session is encrypted with TLS 1.3. You can confirm it from SQL with the <code class=\"inline-code\">pg_stat_ssl</code> view, which has one row per connection:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT ssl, version, cipher, bits\n  FROM pg_stat_ssl\n WHERE pid = pg_backend_pid();",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " ssl | version |         cipher         | bits \n-----+---------+------------------------+------\n t   | TLSv1.3 | TLS_AES_256_GCM_SHA384 |  256\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now ask the client to verify the server. Quit psql and run:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1.example.com dbname=shop user=app_user sslmode=verify-full\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"db1.example.com\" (10.0.0.11), port 5432 failed: root certificate file \"/home/ubuntu/.postgresql/root.crt\" does not exist\nEither provide the file, use the system's trusted roots with sslrootcert=system, or change sslmode to disable server certificate verification.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The client has no root certificate to check the server against, so it refuses. With the default <code class=\"inline-code\">prefer</code> your traffic was encrypted, but the client would have happily talked to any server that answered on that address. The next steps fix this."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Create your own certificate authority and server certificate",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For servers inside a company network, the usual choice is a <b>private CA</b>: your own passport office that only your database clients trust. A public CA (the kind that signs website certificates) also works, but then you must use <code class=\"inline-code\">verify-full</code>, because anyone can get a public certificate for a name they control. The commands below follow the documentation's \"Creating Certificates\" procedure, with one addition: a Subject Alternative Name."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Create the root CA",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1 (lab) or your admin machine (production), as the ubuntu user, in a private folder.</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "mkdir -p ~/pg-ca && cd ~/pg-ca\nopenssl req -new -nodes -text -out root.csr \\\n  -keyout root.key -subj \"/CN=SQLTips Lab Root CA\"\nchmod og-rwx root.key\nopenssl x509 -req -in root.csr -text -days 3650 \\\n  -extfile /etc/ssl/openssl.cnf -extensions v3_ca \\\n  -signkey root.key -out root.crt",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "req -new",
+      "Create a new certificate signing request (CSR), the form you send to a CA"
+     ],
+     [
+      "-nodes",
+      "Do not encrypt the private key with a passphrase"
+     ],
+     [
+      "-text",
+      "Also write the request in readable text form"
+     ],
+     [
+      "-out / -keyout",
+      "File for the request / file for the new private key"
+     ],
+     [
+      "-subj \"/CN=...\"",
+      "The name inside the certificate, given on the command line instead of prompts"
+     ],
+     [
+      "x509 -req -in",
+      "Turn a CSR into a certificate"
+     ],
+     [
+      "-days 3650",
+      "Valid for 10 years (the CA lives longer than server certificates)"
+     ],
+     [
+      "-extfile ... -extensions v3_ca",
+      "Mark the certificate as a CA (basic constraint CA:TRUE), using Ubuntu's OpenSSL config"
+     ],
+     [
+      "-signkey root.key",
+      "Sign with its own key, so the root is self-signed"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Certificate request self-signature ok\nsubject=CN = SQLTips Lab Root CA",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">root.crt</code> is the public root certificate that every client will trust. <code class=\"inline-code\">root.key</code> signs all future certificates. Verify the files exist with the right permissions:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "ls -l ~/pg-ca",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw-rw-r-- 1 ubuntu ubuntu 4180 Dec 16 12:37 root.crt\n-rw-rw-r-- 1 ubuntu ubuntu 3381 Dec 16 12:37 root.csr\n-rw------- 1 ubuntu ubuntu 1704 Dec 16 12:37 root.key",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Protect root.key",
+    "text": "Anyone who has root.key can create a certificate your clients will trust for any server name. The documentation says to store it offline. In production, create the CA on a separate, locked-down machine and never copy root.key to a database server."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Create and sign the server certificate",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Same machine and user, in ~/pg-ca.</b> The certificate must carry the names clients use to connect. Modern clients look at the <b>Subject Alternative Name</b> (SAN) list first and only fall back to the CN when there is no DNS name in the SAN. We put both the DNS name and the IP address in the SAN through a small extension file."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "cd ~/pg-ca\nopenssl req -new -nodes -text -out server.csr \\\n  -keyout server.key -subj \"/CN=db1.example.com\"\nchmod og-rwx server.key\nprintf \"subjectAltName = DNS:db1.example.com, IP:10.0.0.11\\n\" > server.ext\nopenssl x509 -req -in server.csr -text -days 365 \\\n  -CA root.crt -CAkey root.key -CAcreateserial \\\n  -extfile server.ext -out server.crt",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-CA root.crt -CAkey root.key",
+      "Sign with your root CA instead of self-signing"
+     ],
+     [
+      "-CAcreateserial",
+      "Create root.srl to give each new certificate a unique serial number"
+     ],
+     [
+      "-extfile server.ext",
+      "Add the subjectAltName extension with the DNS name and IP address"
+     ],
+     [
+      "-days 365",
+      "Server certificate valid for one year"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check the result and confirm it chains to your CA:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "openssl x509 -in server.crt -noout -subject -issuer -dates -ext subjectAltName\nopenssl verify -CAfile root.crt server.crt",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "subject=CN = db1.example.com\nissuer=CN = SQLTips Lab Root CA\nnotBefore=Dec 16 12:37:51 2026 GMT\nnotAfter=Dec 16 12:37:51 2027 GMT\nX509v3 Subject Alternative Name: \n    DNS:db1.example.com, IP Address:10.0.0.11\nserver.crt: OK",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The issuer is now your CA, not the server itself, and <code class=\"inline-code\">openssl verify</code> confirms the chain. If you use an intermediate CA, append the intermediate certificate after the server certificate in server.crt; the server's own certificate must come first."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Install the certificate on db1 and reload",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as a sudo user.</b> Keep the files next to the cluster configuration, owned by postgres. The private key must not be readable by group or others: the server rejects a key with permissions looser than 0600 (or 0640 when the file is owned by root)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "cd ~/pg-ca\nsudo install -d -o postgres -g postgres -m 0700 /etc/postgresql/18/main/ssl\nsudo install -o postgres -g postgres -m 0644 server.crt root.crt /etc/postgresql/18/main/ssl/\nsudo install -o postgres -g postgres -m 0600 server.key /etc/postgresql/18/main/ssl/\nsudo ls -l /etc/postgresql/18/main/ssl/",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw-r--r-- 1 postgres postgres 4180 Dec 16 12:37 root.crt\n-rw-r--r-- 1 postgres postgres 4229 Dec 16 12:37 server.crt\n-rw------- 1 postgres postgres 1704 Dec 16 12:37 server.key",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Edit <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code> and point the two file settings at the new files:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\nssl = on\nssl_cert_file = '/etc/ssl/certs/ssl-cert-snakeoil.pem'\nssl_key_file = '/etc/ssl/private/ssl-cert-snakeoil.key'\n\n# after\nssl = on\nssl_cert_file = '/etc/postgresql/18/main/ssl/server.crt'\nssl_key_file = '/etc/postgresql/18/main/ssl/server.key'",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both settings are reloadable, so no restart is needed:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo tail -3 /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-16 12:37:59.046 UTC [2459] LOG:  received SIGHUP, reloading configuration files\n2026-12-16 12:37:59.047 UTC [2459] LOG:  parameter \"ssl_cert_file\" changed to \"/etc/postgresql/18/main/ssl/server.crt\"\n2026-12-16 12:37:59.047 UTC [2459] LOG:  parameter \"ssl_key_file\" changed to \"/etc/postgresql/18/main/ssl/server.key\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> the log shows both parameters changed and no SSL error. If you see \"SSL configuration was not reloaded\" instead, the old certificate is still in use; read the line above it for the reason. <b>Undo:</b> put the two snakeoil paths back and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Make clients verify the server",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Give the client the root certificate and use verify-full",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On app1, as the ubuntu user.</b> libpq, the client library behind psql and most drivers, looks for trusted CA certificates in <code class=\"inline-code\">~/.postgresql/root.crt</code> by default. Copy only the public root.crt, never a key:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "mkdir -p ~/.postgresql && chmod 0700 ~/.postgresql\nscp ubuntu@db1.example.com:pg-ca/root.crt ~/.postgresql/root.crt",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Before involving PostgreSQL, you can check the server certificate with OpenSSL itself. <code class=\"inline-code\">-starttls postgres</code> makes openssl speak PostgreSQL's SSL request first:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo | openssl s_client -starttls postgres -connect db1.example.com:5432 \\\n  -CAfile ~/.postgresql/root.crt -verify_hostname db1.example.com 2>&1 \\\n  | grep -E 'subject=|issuer=|Verification|Cipher is|Verify return'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "subject=CN = db1.example.com\nissuer=CN = SQLTips Lab Root CA\nVerification: OK\nNew, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384\nVerify return code: 0 (ok)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now connect with full verification:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1.example.com dbname=shop user=app_user sslmode=verify-full\" \\\n  -c \"SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " ssl | version |         cipher         \n-----+---------+------------------------\n t   | TLSv1.3 | TLS_AES_256_GCM_SHA384\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This connection is encrypted <i>and</i> the client has proved it reached the real db1. To see the name check in action, connect with a short name that is not in the certificate:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1 dbname=shop user=app_user sslmode=verify-full\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"db1\" (10.0.0.11), port 5432 failed: server certificate for \"db1.example.com\" (and 1 other name) does not match host name \"db1\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This error is the protection working. The same command with <code class=\"inline-code\">sslmode=verify-ca</code> succeeds, because verify-ca checks only the signature, not the name. Applications set the same options in their connection string, or through the environment variables <code class=\"inline-code\">PGSSLMODE</code> and <code class=\"inline-code\">PGSSLROOTCERT</code>. The option <code class=\"inline-code\">sslrootcert=/path/root.crt</code> points to a root file in another place, and <code class=\"inline-code\">sslrootcert=system</code> uses the operating system's public CA list, which forces verify-full."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Require SSL for every remote connection",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Use hostssl and hostnossl in pg_hba.conf",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "So far a client can still choose <code class=\"inline-code\">sslmode=disable</code> and send everything in clear text. The server stops that in pg_hba.conf. A <code class=\"inline-code\">hostssl</code> line matches only TCP connections that use SSL. A <code class=\"inline-code\">hostnossl</code> line matches only TCP connections without SSL. A plain <code class=\"inline-code\">host</code> line matches both. Rules are read from top to bottom and the first match wins."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as a sudo user,</b> edit <code class=\"inline-code\">/etc/postgresql/18/main/pg_hba.conf</code>. Take a backup first:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo cp /etc/postgresql/18/main/pg_hba.conf /etc/postgresql/18/main/pg_hba.conf.before-ssl",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before (from Part 6)\nhost      all    all       10.0.0.0/24   scram-sha-256\n\n# after\nhostnossl all    all       0.0.0.0/0     reject\nhostnossl all    all       ::/0          reject\nhostssl   shop   app_user  10.0.0.0/24   scram-sha-256",
+    "caption": "/etc/postgresql/18/main/pg_hba.conf"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The two <code class=\"inline-code\">hostnossl ... reject</code> lines refuse every unencrypted TCP connection from any IPv4 or IPv6 address, with a clear message. The <code class=\"inline-code\">hostssl</code> line then allows app_user to reach shop from the application subnet, over SSL only, with a password. Local socket connections (<code class=\"inline-code\">local</code> lines) are not affected, because sslmode does not apply to Unix sockets."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Check other clients before you reload",
+    "text": "The hostnossl reject lines also apply to replication and backup connections over TCP. Standbys from Part 33 use the default sslmode=prefer, so they switch to SSL by themselves. If any primary_conninfo, pg_basebackup command or monitoring tool sets sslmode=disable, it will be locked out after this reload. Because these lines sit above Ubuntu's default host lines for 127.0.0.1 and ::1, local scripts that connect with host=localhost and sslmode=disable are refused too. Check them first."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules WHERE type IN ('hostssl','hostnossl') ORDER BY rule_number;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " line_number |   type    | database | user_name  | address  |  auth_method  | error \n-------------+-----------+----------+------------+----------+---------------+-------\n         125 | hostnossl | {all}    | {all}      | 0.0.0.0  | reject        | \n         126 | hostnossl | {all}    | {all}      | ::       | reject        | \n         127 | hostssl   | {shop}   | {app_user} | 10.0.0.0 | scram-sha-256 | \n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">error</code> column is empty for every line, so the file parsed cleanly. <b>Check it worked, on app1:</b> a client that refuses SSL is now rejected."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1.example.com dbname=shop user=app_user sslmode=disable\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"db1.example.com\" (10.0.0.11), port 5432 failed: FATAL:  pg_hba.conf rejects connection for host \"10.0.0.21\", user \"app_user\", database \"shop\", no encryption",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The same command with <code class=\"inline-code\">sslmode=verify-full</code> still works. <b>Undo:</b> copy pg_hba.conf.before-ssl back and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8 (optional): Accept only TLS 1.3",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The default minimum, <code class=\"inline-code\">TLSv1.2</code>, is what the documentation calls industry best practice. Raise it to TLS 1.3 only when you know every client library supports it. <b>On db1</b>, in postgresql.conf:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\n#ssl_min_protocol_version = 'TLSv1.2'\n\n# after\nssl_min_protocol_version = 'TLSv1.3'",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SHOW ssl_min_protocol_version;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " ssl_min_protocol_version \n--------------------------\n TLSv1.3\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked, on app1:</b> pretend to be an old client by capping its maximum version at TLS 1.2."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1.example.com dbname=shop user=app_user sslmode=verify-full ssl_max_protocol_version=TLSv1.2\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"db1.example.com\" (10.0.0.11), port 5432 failed: SSL error: tlsv1 alert protocol version\nThis may indicate that the server does not support any SSL protocol version between TLSv1.2 and TLSv1.2.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The server log on db1 shows the other side: <code class=\"inline-code\">could not accept SSL connection: unsupported protocol</code>. <b>Undo:</b> comment the line out again and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Require client certificates",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A password proves the user knows a secret. A <b>client certificate</b> proves the connection comes from a machine that holds a private key your CA signed. You can require both. PostgreSQL offers two ways: the <code class=\"inline-code\">cert</code> authentication method, where the certificate replaces the password, and the <code class=\"inline-code\">clientcert</code> option, which adds a certificate check to another method such as scram-sha-256. With <code class=\"inline-code\">clientcert=verify-ca</code> the certificate must be signed by a trusted CA. With <code class=\"inline-code\">clientcert=verify-full</code> its CN must also equal the database user name (or match a user name map)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Create a client certificate for app_user",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the CA machine (db1 in the lab), as the ubuntu user, in ~/pg-ca.</b> The CN must be the database role name:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "cd ~/pg-ca\nopenssl req -new -nodes -text -out app_user.csr \\\n  -keyout app_user.key -subj \"/CN=app_user\"\nchmod og-rwx app_user.key\nopenssl x509 -req -in app_user.csr -text -days 365 \\\n  -CA root.crt -CAkey root.key -CAcreateserial -out app_user.crt\nopenssl x509 -in app_user.crt -noout -subject -issuer",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Certificate request self-signature ok\nsubject=CN = app_user\nsubject=CN = app_user\nissuer=CN = SQLTips Lab Root CA",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On app1, as the ubuntu user,</b> install the pair under the default names libpq looks for, and lock down the key:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "scp ubuntu@db1.example.com:pg-ca/app_user.crt ~/.postgresql/postgresql.crt\nscp ubuntu@db1.example.com:pg-ca/app_user.key ~/.postgresql/postgresql.key\nchmod 0600 ~/.postgresql/postgresql.key\nls -l ~/.postgresql",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw-rw-r-- 1 ubuntu ubuntu 3695 Dec 16 12:38 postgresql.crt\n-rw------- 1 ubuntu ubuntu 1704 Dec 16 12:38 postgresql.key\n-rw-rw-r-- 1 ubuntu ubuntu 4180 Dec 16 12:38 root.crt",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Other locations can be given with the <code class=\"inline-code\">sslcert</code> and <code class=\"inline-code\">sslkey</code> connection options."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Tell the server to check client certificates",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as a sudo user.</b> The server needs to know which CA signs client certificates. Set <code class=\"inline-code\">ssl_ca_file</code> in postgresql.conf and add <code class=\"inline-code\">clientcert=verify-full</code> to the hostssl line:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# postgresql.conf, before\n#ssl_ca_file = ''\n# after\nssl_ca_file = '/etc/postgresql/18/main/ssl/root.crt'\n\n# pg_hba.conf, before\nhostssl   shop   app_user  10.0.0.0/24   scram-sha-256\n# after\nhostssl   shop   app_user  10.0.0.0/24   scram-sha-256 clientcert=verify-full",
+    "caption": "/etc/postgresql/18/main/postgresql.conf and pg_hba.conf"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT line_number, type, user_name, auth_method, options, error FROM pg_hba_file_rules WHERE type = 'hostssl';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " line_number |  type   | user_name  |  auth_method  |         options          | error \n-------------+---------+------------+---------------+--------------------------+-------\n         127 | hostssl | {app_user} | scram-sha-256 | {clientcert=verify-full} | \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked, on app1.</b> Without the certificate files (for example from another user's account) the login is now refused:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"db1.example.com\" (10.0.0.11), port 5432 failed: FATAL:  connection requires a valid client certificate",
+    "caption": "Output (client without a certificate)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With the files in place, the password and the certificate are both checked, and <code class=\"inline-code\">pg_stat_ssl</code> shows which certificate was used:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql \"host=db1.example.com dbname=shop user=app_user sslmode=verify-full\" -x \\\n  -c \"SELECT ssl, version, client_dn, client_serial, issuer_dn FROM pg_stat_ssl WHERE pid = pg_backend_pid();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]-+-------------------------------------------------\nssl           | t\nversion       | TLSv1.3\nclient_dn     | /CN=app_user\nclient_serial | 697336020770204513870271999100085218381974367705\nissuer_dn     | /CN=SQLTips Lab Root CA",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Undo:</b> remove <code class=\"inline-code\">clientcert=verify-full</code> from the line, comment out ssl_ca_file, and reload. To log in with the certificate alone, replace <code class=\"inline-code\">scram-sha-256 clientcert=verify-full</code> with <code class=\"inline-code\">cert</code>; the documentation describes cert as trust authentication combined with clientcert=verify-full."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Monitor and renew certificates",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: See which sessions use SSL",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> Join <code class=\"inline-code\">pg_stat_ssl</code> to <code class=\"inline-code\">pg_stat_activity</code> on <code class=\"inline-code\">pid</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT a.pid, a.usename, a.datname, a.client_addr,\n       s.ssl, s.version, s.cipher, s.client_dn\n  FROM pg_stat_activity a\n  JOIN pg_stat_ssl s ON s.pid = a.pid\n WHERE a.backend_type = 'client backend'\n ORDER BY a.pid;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pid  | usename  | datname  | client_addr | ssl | version |         cipher         |  client_dn   \n------+----------+----------+-------------+-----+---------+------------------------+--------------\n 2920 | app_user | shop     | 10.0.0.21   | t   | TLSv1.3 | TLS_AES_256_GCM_SHA384 | /CN=app_user\n 2923 | postgres | postgres |             | f   |         |                        | \n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The remote application session is encrypted and used a client certificate. The postgres session has no client_addr because it came through the local Unix socket, where SSL is not used and not needed. Any row with a client_addr and <code class=\"inline-code\">ssl = f</code> is a remote session sending data in clear text."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Check expiry and renew without a restart",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An expired server certificate makes every verify-ca and verify-full client fail at once, so check the end date as part of your routine. <b>On db1, as a sudo user:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo openssl x509 -in /etc/postgresql/18/main/ssl/server.crt -noout -enddate\nsudo openssl x509 -in /etc/postgresql/18/main/ssl/server.crt -noout -checkend 2592000",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "notAfter=Dec 16 12:37:51 2027 GMT\nCertificate will not expire",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">-checkend 2592000</code> asks whether the certificate expires in the next 30 days (2,592,000 seconds). It exits with code 0 when it does not and 1 when it does, which makes it easy to use in a monitoring script. To renew, sign a new certificate (on the CA machine, reusing the existing CSR) and copy it over the old one:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# on the CA machine, as ubuntu, in ~/pg-ca\nopenssl x509 -req -in server.csr -days 365 -CA root.crt -CAkey root.key \\\n  -CAcreateserial -extfile server.ext -out server-new.crt\n\n# on db1, as a sudo user\nsudo install -o postgres -g postgres -m 0644 server-new.crt /etc/postgresql/18/main/ssl/server.crt\nsudo systemctl reload postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked, from app1:</b> the serial number and end date the server presents are the new ones."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo | openssl s_client -starttls postgres -connect db1.example.com:5432 \\\n  -CAfile ~/.postgresql/root.crt 2>/dev/null | openssl x509 -noout -serial -enddate",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "serial=7A25A0EE99C5A1EC69D8A434687F5C0BFE5A6DDA\nnotAfter=Dec 16 12:38:50 2027 GMT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Existing sessions keep their encrypted connection; new connections get the new certificate. If a private key is protected with a passphrase, a reload cannot read it unless <code class=\"inline-code\">ssl_passphrase_command</code> is set together with <code class=\"inline-code\">ssl_passphrase_command_supports_reload = on</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Error or symptom",
+      "Cause and fix"
+     ],
+     [
+      "Log: private key file \"/etc/postgresql/18/main/ssl/server.key\" has group or world access, then SSL configuration was not reloaded",
+      "The key is readable by others. Run sudo chown postgres:postgres on it and sudo chmod 0600, then reload. At server start the same error stops the server from starting."
+     ],
+     [
+      "Client: private key file \"/home/ubuntu/.postgresql/postgresql.key\" has group or world access",
+      "Same rule on the client side: chmod 0600 ~/.postgresql/postgresql.key."
+     ],
+     [
+      "root certificate file \"/home/ubuntu/.postgresql/root.crt\" does not exist",
+      "verify-ca or verify-full needs the CA certificate. Copy root.crt to ~/.postgresql/ or point sslrootcert at it."
+     ],
+     [
+      "server certificate for \"db1.example.com\" (and 1 other name) does not match host name \"db1\"",
+      "The name in host= is not in the certificate. Connect with a listed name, or issue a new certificate whose subjectAltName includes every name and IP clients use."
+     ],
+     [
+      "FATAL: pg_hba.conf rejects connection for host \"10.0.0.21\", user \"app_user\", database \"shop\", no encryption",
+      "A hostnossl reject line matched because the client used sslmode=disable. Change the client to verify-full."
+     ],
+     [
+      "FATAL: no pg_hba.conf entry for host \"10.0.0.21\", user \"app_user\", database \"postgres\", SSL encryption",
+      "The connection was encrypted, but no hostssl line covers that database and user. Add a matching line or connect to the right database."
+     ],
+     [
+      "FATAL: connection requires a valid client certificate",
+      "clientcert or cert is set in pg_hba.conf and the client sent no certificate. Install postgresql.crt and postgresql.key, or set sslcert and sslkey."
+     ],
+     [
+      "Client: password authentication failed for user \"report_user\", but the password is right",
+      "With clientcert=verify-full the client only sees the password error. The server log shows the real reason: certificate validation (clientcert=verify-full) failed for user \"report_user\": CN mismatch. Issue a certificate whose CN is that user, or use a user name map."
+     ],
+     [
+      "SSL error: tlsv1 alert protocol version",
+      "Client and server share no TLS version, usually after raising ssl_min_protocol_version. Upgrade the client library or lower the minimum."
+     ],
+     [
+      "invalid sslmode value: \"no-verify\"",
+      "no-verify belongs to some non-libpq drivers. libpq accepts only disable, allow, prefer, require, verify-ca and verify-full."
+     ],
+     [
+      "weak sslmode \"prefer\" may not be used with sslnegotiation=direct",
+      "Direct SSL negotiation (PostgreSQL 17 and later) needs sslmode=require or stronger."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "sslmode=require can verify more than its name says",
+    "text": "If a file named root.crt exists, sslmode=require behaves like verify-ca for backward compatibility. The documentation says not to rely on this: write verify-ca or verify-full explicitly when you want the certificate checked."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Create a second role, <b>report_user</b>, that can connect to shop from 10.0.0.0/24 using only a client certificate, with no password.",
+      "items": []
+     },
+     {
+      "content": "Write a query that lists every remote session that is <b>not</b> encrypted.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "1) On the CA machine create report_user.crt with -subj \"/CN=report_user\" signed by root.crt, copy it to the client and pass sslcert= and sslkey= in the connection string. In pg_hba.conf add, above any other line for that user: hostssl shop report_user 10.0.0.0/24 cert. Reload and connect with sslmode=verify-full. 2) SELECT a.pid, a.usename, a.client_addr FROM pg_stat_activity a JOIN pg_stat_ssl s ON s.pid = a.pid WHERE a.client_addr IS NOT NULL AND NOT s.ssl;"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Step 1: current SSL settings (db1, postgres)\nsudo -u postgres psql -c \"SELECT name, setting FROM pg_settings WHERE name LIKE 'ssl%';\"\n\n# Step 2: is my session encrypted? (app1)\npsql \"host=db1.example.com dbname=shop user=app_user\" -c \"SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid();\"\n\n# Step 3: root CA (CA machine, ~/pg-ca)\nopenssl req -new -nodes -text -out root.csr -keyout root.key -subj \"/CN=SQLTips Lab Root CA\"\nchmod og-rwx root.key\nopenssl x509 -req -in root.csr -text -days 3650 -extfile /etc/ssl/openssl.cnf -extensions v3_ca -signkey root.key -out root.crt\n\n# Step 4: server certificate with SAN\nopenssl req -new -nodes -text -out server.csr -keyout server.key -subj \"/CN=db1.example.com\"\nchmod og-rwx server.key\nprintf \"subjectAltName = DNS:db1.example.com, IP:10.0.0.11\\n\" > server.ext\nopenssl x509 -req -in server.csr -text -days 365 -CA root.crt -CAkey root.key -CAcreateserial -extfile server.ext -out server.crt\n\n# Step 5: install on db1, set ssl_cert_file and ssl_key_file, reload\nsudo install -d -o postgres -g postgres -m 0700 /etc/postgresql/18/main/ssl\nsudo install -o postgres -g postgres -m 0644 server.crt root.crt /etc/postgresql/18/main/ssl/\nsudo install -o postgres -g postgres -m 0600 server.key /etc/postgresql/18/main/ssl/\nsudo systemctl reload postgresql@18-main\n\n# Step 6: client trusts the CA and verifies the server (app1)\nmkdir -p ~/.postgresql && chmod 0700 ~/.postgresql\nscp ubuntu@db1.example.com:pg-ca/root.crt ~/.postgresql/root.crt\npsql \"host=db1.example.com dbname=shop user=app_user sslmode=verify-full\"\n\n# Step 7: hostnossl reject + hostssl in pg_hba.conf, then reload and check\nsudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT line_number, type, auth_method, error FROM pg_hba_file_rules;\"\n\n# Step 8 (optional): ssl_min_protocol_version = 'TLSv1.3', reload\n\n# Steps 9-10: client certificate, ssl_ca_file, clientcert=verify-full\nopenssl req -new -nodes -text -out app_user.csr -keyout app_user.key -subj \"/CN=app_user\"\nopenssl x509 -req -in app_user.csr -text -days 365 -CA root.crt -CAkey root.key -CAcreateserial -out app_user.crt\nchmod 0600 ~/.postgresql/postgresql.key\nsudo systemctl reload postgresql@18-main\n\n# Step 11: who is encrypted (db1, postgres)\nsudo -u postgres psql -c \"SELECT a.pid, a.usename, a.client_addr, s.ssl, s.version, s.client_dn FROM pg_stat_activity a JOIN pg_stat_ssl s ON s.pid = a.pid WHERE a.backend_type = 'client backend';\"\n\n# Step 12: expiry check and renewal\nsudo openssl x509 -in /etc/postgresql/18/main/ssl/server.crt -noout -enddate -checkend 2592000\nsudo install -o postgres -g postgres -m 0644 server-new.crt /etc/postgresql/18/main/ssl/server.crt\nsudo systemctl reload postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Ubuntu turns SSL on with a self-signed snakeoil certificate: traffic is encrypted, but clients cannot verify the server",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "A private CA signs a server certificate whose subjectAltName lists every name and IP clients use",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "ssl_cert_file, ssl_key_file and ssl_ca_file point to the files; every SSL setting changes with a reload",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The server key must be 0600 and owned by postgres (or 0640 and owned by root)",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Clients use sslmode=verify-full with root.crt in ~/.postgresql or sslrootcert",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "hostnossl ... reject plus hostssl lines force SSL for every remote login",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "clientcert=verify-full or the cert method adds client certificates; pg_stat_ssl shows who used what",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Certificate end dates are monitored, and renewal is a file copy plus a reload",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 41 we move from protecting the connection to protecting individual rows, with row-level security."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your PostgreSQL connections on Ubuntu are probably encrypted already. They are probably not verified.\n\nPart 40 of my PostgreSQL DBA series covers SSL/TLS for client connections on PostgreSQL 18, every step tested:\n\n→ Ubuntu turns ssl = on with a self-signed \"snakeoil\" certificate. Traffic is encrypted, but no client can check it is talking to the real server.\n→ The default sslmode is prefer. The docs say it makes no sense from a security point of view. Use sslmode=verify-full with your CA's root.crt.\n→ Put every name clients use in the certificate's subjectAltName, or verify-full fails with \"does not match host name\".\n→ In pg_hba.conf, hostnossl ... reject plus hostssl lines refuse every unencrypted remote login.\n→ clientcert=verify-full adds a client certificate check on top of scram-sha-256. pg_stat_ssl shows who connected with what.\n\nBonus: every SSL setting, including the certificate files, changes with a reload. No restart needed to renew a certificate.\n\nWhich sslmode do your applications use today?\n\nFollow the series for Part 41: row-level security.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #Security",
+  "slides": [
+   {
+    "title": "PostgreSQL SSL/TLS, step by step",
+    "body": "Part 40 of the PostgreSQL DBA series: encrypt and verify every connection"
+   },
+   {
+    "title": "Encrypted is not verified",
+    "points": [
+     "Ubuntu enables ssl = on with a self-signed certificate",
+     "Default sslmode=prefer never checks the server",
+     "Use sslmode=verify-full with your CA's root.crt"
+    ]
+   },
+   {
+    "title": "Is my session encrypted?",
+    "body": "pg_stat_ssl has one row per connection.",
+    "code": "SELECT ssl, version, cipher\nFROM pg_stat_ssl\nWHERE pid = pg_backend_pid();",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Your own CA and server certificate",
+    "points": [
+     "Create a root CA once and keep root.key offline",
+     "Sign server.crt with DNS and IP in subjectAltName",
+     "Key file mode 0600, owned by postgres",
+     "Set ssl_cert_file and ssl_key_file, then reload"
+    ]
+   },
+   {
+    "title": "Force SSL in pg_hba.conf",
+    "points": [
+     "hostnossl all all 0.0.0.0/0 reject (and ::/0)",
+     "hostssl shop app_user 10.0.0.0/24 scram-sha-256",
+     "Add clientcert=verify-full to require a client certificate",
+     "Reload, then check the error column of pg_hba_file_rules"
+    ]
+   },
+   {
+    "title": "Find unencrypted remote sessions",
+    "code": "SELECT a.pid, a.usename, a.client_addr\nFROM pg_stat_activity a\nJOIN pg_stat_ssl s ON s.pid = a.pid\nWHERE a.client_addr IS NOT NULL\n  AND NOT s.ssl;",
+    "lang": "postgresql",
+    "body": "Any row here is a remote session sending data in clear text."
+   }
+  ]
+ }
+}

@@ -91,3 +91,4 @@
 - 2026-12-13 [PostgreSQL] postgresql rank vs dense_rank -> _drafts/2026-12-13-postgresql-postgresql-rank-vs-dense-rank-vs-row-number.json
 - 2026-12-14 [PostgreSQL] patroni postgresql setup -> _drafts/2026-12-14-postgresql-postgresql-dba-part-38-patroni-high-availability.json
 - 2026-12-15 [PostgreSQL] postgresql load balancing -> _drafts/2026-12-15-postgresql-postgresql-dba-part-39-read-scaling-load-balancing.json
+- 2026-12-16 [PostgreSQL] postgresql ssl configuration -> _drafts/2026-12-16-postgresql-postgresql-dba-part-40-ssl-tls-client-connections.json
