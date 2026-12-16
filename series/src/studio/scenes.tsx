@@ -29,7 +29,7 @@ export const HookScene: React.FC<{ b: number; cam: CamKey[]; lines: { s: string;
 };
 
 /** Episode card: rolling number, the title in two lines, and three stops that preview the journey. */
-export const TitleScene: React.FC<{ a: number; b: number; cam: CamKey[]; ep: number; total?: number; phase: string; rollAt: number; title: [string, string]; titleAt: number; lineAt: number; stops: { icon: string; name: string; at: number; lag?: number; tone?: string }[]; travelAt: number }> = ({ a, b, cam, ep, total = 140, phase, rollAt, title, titleAt, lineAt, stops, travelAt }) => {
+export const TitleScene: React.FC<{ a: number; b: number; cam: CamKey[]; ep: number; total?: number; phase: string; rollAt: number; title: [string, string]; titleAt: number; lineAt: number; lineY?: number; stops: { icon: string; name: string; at: number; lag?: number; tone?: string }[]; travelAt: number }> = ({ a, b, cam, ep, total = 140, phase, rollAt, title, titleAt, lineAt, lineY = 572, stops, travelAt }) => {
   const t = useT(), roll = io(t, rollAt, 0.9), pk = lin(t, travelAt, 1.1);
   const ds = String(ep).split(""), last = Number(ds[ds.length - 1]), head = ds.slice(0, -1), size = Math.min(fit(title[0], 815, 97), fit(title[1], 825, 97));
   return (
@@ -42,7 +42,7 @@ export const TitleScene: React.FC<{ a: number; b: number; cam: CamKey[]; ep: num
         </Abs>
         <Txt x={96 + ds.length * 112} y={236} size={40} color={K.faint} weight={560}>of {total}</Txt>
         {title.map((s, i) => { const q = p(t, titleAt + i * 0.28, 0.6); return <Txt key={s} x={62} y={356 + i * 104 + (1 - q) * 30} size={size} weight={780} o={q} ls={-size * 0.0433}>{s}</Txt>; })}
-        <Wire pts={[[62, 572], [62 + 792, 572]]} draw={p(t, lineAt, 0.7)} color={K.wal} w={7} />
+        <Wire pts={[[62, lineY], [62 + 792, lineY]]} draw={p(t, lineAt, 0.7)} color={K.wal} w={7} />
         {stops.map(({ icon, name, at, lag = 0, tone }, i) => { const q = pop(t, at - 0.45, 0.5), hot = t > at + lag ? 1 : 0; return <React.Fragment key={name}>
           {i < stops.length - 1 ? <Wire pts={[[224 + i * 300, 724], [366 + i * 300, 724]]} draw={p(t, at - 0.1, 0.4)} w={4} /> : null}
           <Node x={64 + i * 300} y={650} w={164} h={150} title="" show={q} hot={hot} tone={tone ?? K.ink}><Abs x={0} y={22} w={158} style={{ textAlign: "center" }}><Icon n={icon} size={52} color={hot && tone ? tone : K.ink} /><div style={{ fontFamily: SANS, fontSize: fit(name, 150, 31), fontWeight: 660 }}>{name}</div></Abs></Node>
