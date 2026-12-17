@@ -1,0 +1,1533 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies",
+ "slug": "postgresql-dba-part-41-row-level-security",
+ "category": "postgresql",
+ "description": "PostgreSQL row level security step by step on PostgreSQL 18: enable RLS, write USING and WITH CHECK policies, restrictive rules, and safe backups.",
+ "focusKeyword": "postgresql row level security",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "row-level-security",
+  "security",
+  "create-policy"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/",
+  "/posts/postgresql/postgresql-dba-part-30-pgbouncer-connection-pooling/",
+  "/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 5.9 Row Security Policies",
+   "url": "https://www.postgresql.org/docs/18/ddl-rowsecurity.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE POLICY",
+   "url": "https://www.postgresql.org/docs/18/sql-createpolicy.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER POLICY",
+   "url": "https://www.postgresql.org/docs/18/sql-alterpolicy.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER TABLE (ENABLE/FORCE ROW LEVEL SECURITY)",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Client Connection Defaults (row_security)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-client.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_policies view",
+   "url": "https://www.postgresql.org/docs/18/view-pg-policies.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE ROLE (BYPASSRLS)",
+   "url": "https://www.postgresql.org/docs/18/sql-createrole.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_dump (--enable-row-security)",
+   "url": "https://www.postgresql.org/docs/18/app-pgdump.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE VIEW (security_invoker)",
+   "url": "https://www.postgresql.org/docs/18/sql-createview.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: DROP POLICY",
+   "url": "https://www.postgresql.org/docs/18/sql-droppolicy.html"
+  }
+ ],
+ "reviewNotes": "Series part 41. Publish Part 40 first (Part 40 is named in the intro without a link; Parts 35-40 are still drafts, the latest live part is 34). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5 from apt.postgresql.org) on Ubuntu 24.04.5 LTS; documentation followed: PostgreSQL 18 (/docs/18/: ddl-rowsecurity, sql-createpolicy, sql-alterpolicy, sql-altertable, runtime-config-client row_security, view-pg-policies, sql-createrole BYPASSRLS, app-pgdump --enable-row-security, sql-createview security_invoker). Every SQL statement and output in the article was run exactly as written in one clean session (outputs are real, including order_id 8 for Salem Steel because the failed INSERT in Step 4 consumed identity value 7). Sandbox notes: Ubuntu archive was blocked, so postgresql-18 was installed from the PGDG .debs with dpkg and a stub liburing.so.2 (io_method = worker), as in earlier parts; no systemd, but this part needs no reload or restart. Editorial notes: (1) psql/pg_dump over TCP were run with PGPASSWORD, so the interactive 'Password for user ...' prompt is not shown in outputs. (2) pg_dump output files were written to /tmp/stub/ in the test; the article says /tmp/. (3) For the anita pg_dump test, anita (via managers) was temporarily granted SELECT on orders_order_id_seq; without it pg_dump fails first with 'failed to get data for sequence \"orders_order_id_seq\"'. The article says this. Real finding worth noting: a RESTRICTIVE FOR UPDATE policy with only USING (status <> 'closed') also blocks closing an order, because USING is reused as WITH CHECK; the article teaches this and fixes it with ALTER POLICY ... WITH CHECK (true). Not in the docs and therefore not claimed: no benchmark numbers on RLS performance. The FAQ answer 'no CREATE POLICY IF NOT EXISTS / OR REPLACE' is based on the PostgreSQL 18 CREATE POLICY synopsis. Ubuntu 26.04 LTS question from earlier parts still applies.",
+ "generatedAt": "2026-12-17T12:34:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 41 of the PostgreSQL DBA series. <b>PostgreSQL row level security</b> (RLS) lets the database decide, row by row, which rows each user can see or change. You switch it on per table with <code class=\"inline-code\">ALTER TABLE ... ENABLE ROW LEVEL SECURITY</code> and describe the rules with <code class=\"inline-code\">CREATE POLICY</code>. By the end of this part you will be able to build per-user and per-region access rules, combine permissive and restrictive policies, use a session setting for applications that share one login, and keep your backups complete when RLS is on."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Part 40 covered SSL/TLS for client connections: it protects data on its way to the server. Row-level security protects data inside the server, after the user has logged in. Both parts together answer the two questions an auditor asks: can someone read the traffic, and can a logged-in user read rows that are not theirs?"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "What row-level security is and how it differs from GRANT and REVOKE",
+      "items": []
+     },
+     {
+      "content": "How to enable RLS and why a table with no policies shows zero rows",
+      "items": []
+     },
+     {
+      "content": "How to write policies with <code class=\"inline-code\">USING</code> and <code class=\"inline-code\">WITH CHECK</code>, for all commands or for one command",
+      "items": []
+     },
+     {
+      "content": "How permissive and restrictive policies combine (OR and AND)",
+      "items": []
+     },
+     {
+      "content": "How to drive a policy from a session setting when an application uses one shared login",
+      "items": []
+     },
+     {
+      "content": "How table owners, superusers, <code class=\"inline-code\">FORCE ROW LEVEL SECURITY</code>, <code class=\"inline-code\">BYPASSRLS</code> and <code class=\"inline-code\">pg_dump</code> interact with RLS",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Part 7 (roles, users, groups and privileges). RLS works on top of GRANT, so you need to be comfortable with roles and table privileges.",
+      "items": []
+     },
+     {
+      "content": "Part 8 (databases, schemas and search_path) and Part 17 (pg_dump), which this part refers back to.",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server with PostgreSQL 18 from the PGDG repository, cluster 18 main running on port 5432 (Part 2). Everything in this part runs on that one server, called db1.",
+      "items": []
+     },
+     {
+      "content": "Shell access as a sudo user, so you can open <code class=\"inline-code\">psql</code> as the postgres operating system user.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Normal privileges work at the table level. If you <code class=\"inline-code\">GRANT SELECT ON orders TO ravi</code>, Ravi can read every row in <code class=\"inline-code\">orders</code>. There is no way to say \"only his own rows\" with GRANT alone. Row-level security adds that second filter."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A simple comparison: GRANT is the key to the office building. Row-level security is the rule inside the building that says which filing cabinets you may open. You need both. Without the key you cannot get in, and once you are in, the policy decides which rows you see."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Here is what PostgreSQL does when RLS is enabled on a table:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Every normal query on the table must be allowed by a <b>policy</b>. A policy is a named rule, attached to one table, with a true/false expression. PostgreSQL adds that expression to the user's query automatically.",
+      "items": []
+     },
+     {
+      "content": "The <code class=\"inline-code\">USING</code> expression filters <b>existing</b> rows: rows where it is not true are silently skipped by SELECT, UPDATE and DELETE.",
+      "items": []
+     },
+     {
+      "content": "The <code class=\"inline-code\">WITH CHECK</code> expression checks <b>new</b> rows written by INSERT and UPDATE. If it is not true, the statement fails with an error.",
+      "items": []
+     },
+     {
+      "content": "If RLS is enabled but no policy applies to the user, PostgreSQL uses <b>default deny</b>: no rows are visible and nothing can be changed.",
+      "items": []
+     },
+     {
+      "content": "Several <b>permissive</b> policies (the default) are combined with OR. <b>Restrictive</b> policies are combined with AND, and a row must also pass at least one permissive policy.",
+      "items": []
+     },
+     {
+      "content": "Superusers and roles with the <code class=\"inline-code\">BYPASSRLS</code> attribute always skip RLS. The table owner normally skips it too, unless the table has <code class=\"inline-code\">FORCE ROW LEVEL SECURITY</code>.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Operations on the whole table, such as <code class=\"inline-code\">TRUNCATE</code>, are not subject to row security. Only the table owner (or a superuser) can enable RLS and create, change or drop policies."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "session: ravi  --SELECT * FROM orders-->  PostgreSQL adds: WHERE sales_rep = current_user\n                                          |\n                                          v\n                        orders: only Ravi's rows come back",
+    "caption": "How a policy is added to a query"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Build the sample database",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "We will use a small sales system. Sales reps should see only their own orders, a regional manager should read every order in her regions, and a reporting application should see one region at a time."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Create the roles and the database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user</b> (run <code class=\"inline-code\">sudo -u postgres psql</code>). <code class=\"inline-code\">app_owner</code> will own the tables and cannot log in. <code class=\"inline-code\">sales_reps</code> and <code class=\"inline-code\">managers</code> are group roles; ravi, priya and anita are login roles that belong to them."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE app_owner NOLOGIN;\nCREATE ROLE sales_reps NOLOGIN;\nCREATE ROLE managers NOLOGIN;\nCREATE ROLE ravi  LOGIN PASSWORD 'Ravi#2026'  IN ROLE sales_reps;\nCREATE ROLE priya LOGIN PASSWORD 'Priya#2026' IN ROLE sales_reps;\nCREATE ROLE anita LOGIN PASSWORD 'Anita#2026' IN ROLE managers;\nCREATE DATABASE salesdb OWNER app_owner;",
+    "caption": "Create roles and the salesdb database"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "NOLOGIN",
+      "The role cannot connect. Good for owners and groups."
+     ],
+     [
+      "LOGIN PASSWORD",
+      "The role can connect and authenticates with this password (stored as scram-sha-256, Part 6)."
+     ],
+     [
+      "IN ROLE",
+      "Makes the new role a member of the listed group role, so it inherits that group's privileges and policies."
+     ],
+     [
+      "OWNER app_owner",
+      "The new database belongs to app_owner."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nCREATE ROLE\nCREATE ROLE\nCREATE ROLE\nCREATE ROLE\nCREATE ROLE\nCREATE DATABASE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check it worked with <code class=\"inline-code\">\\du</code> in psql: you should see the six roles, with \"Cannot login\" next to app_owner, sales_reps and managers."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Create the orders table and grant privileges",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, connected to salesdb</b> (<code class=\"inline-code\">sudo -u postgres psql -d salesdb</code>). Because app_owner cannot log in, we use <code class=\"inline-code\">SET ROLE app_owner</code> so the table is created with app_owner as its owner. Ownership matters: the owner is the only one who can manage the table's policies."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\n\nCREATE TABLE orders (\n    order_id   int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    region     text          NOT NULL,\n    sales_rep  text          NOT NULL,\n    customer   text          NOT NULL,\n    amount     numeric(10,2) NOT NULL,\n    status     text          NOT NULL DEFAULT 'open'\n);\n\nINSERT INTO orders (region, sales_rep, customer, amount, status) VALUES\n  ('South', 'ravi',  'Chennai Traders', 45000.00, 'open'),\n  ('South', 'ravi',  'Madurai Mills',   12500.00, 'closed'),\n  ('South', 'priya', 'Kochi Exports',   30000.00, 'open'),\n  ('North', 'priya', 'Delhi Retail',    22000.00, 'open'),\n  ('North', 'arjun', 'Lucknow Foods',   18000.00, 'open'),\n  ('West',  'arjun', 'Pune Auto Parts', 51000.00, 'closed');\n\nGRANT SELECT, INSERT, UPDATE, DELETE ON orders TO sales_reps, managers;\nRESET ROLE;",
+    "caption": "Sample table, data and table privileges"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SET\nCREATE TABLE\nINSERT 0 6\nGRANT\nRESET",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">sales_rep</code> column holds the PostgreSQL role name of the rep who owns the order. Our first policy will compare it with <code class=\"inline-code\">current_user</code>, the name of the role running the query."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Turn on row-level security",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: See the problem before RLS",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in salesdb.</b> <code class=\"inline-code\">SET ROLE ravi</code> lets the superuser act as Ravi, so you can test without logging in again. RLS uses the current role, so the test is real."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE ravi;\nSELECT count(*) FROM orders;\nRESET ROLE;",
+    "caption": "Ravi before RLS"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " count \n-------\n     6\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Ravi can read all six orders, including Priya's and Arjun's customers and amounts. GRANT gave him the whole table."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Enable RLS and see default deny",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in salesdb.</b> Enable RLS as the table owner, then check the flags in <code class=\"inline-code\">pg_class</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nALTER TABLE orders ENABLE ROW LEVEL SECURITY;\nRESET ROLE;\n\nSELECT relname, relrowsecurity, relforcerowsecurity\n  FROM pg_class WHERE relname = 'orders';",
+    "caption": "Enable row-level security"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER TABLE\n relname | relrowsecurity | relforcerowsecurity \n---------+----------------+---------------------\n orders  | t              | f\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">relrowsecurity = t</code> means RLS is on. <code class=\"inline-code\">relforcerowsecurity = f</code> means the owner is still exempt (Step 10 changes that). Now try the table as Ravi:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE ravi;\nSELECT * FROM orders;\nUPDATE orders SET amount = 0;\nINSERT INTO orders (region, sales_rep, customer, amount)\nVALUES ('South', 'ravi', 'Salem Steel', 9000.00);\nRESET ROLE;",
+    "caption": "Default deny in action"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | region | sales_rep | customer | amount | status \n----------+--------+-----------+----------+--------+--------\n(0 rows)\n\nUPDATE 0\nERROR:  new row violates row-level security policy for table \"orders\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "There are no policies yet, so default deny applies. SELECT returns nothing, UPDATE touches nothing and gives no error, and INSERT fails. This is safe: turning RLS on never exposes extra rows. It can, however, break an application instantly, so in production create the policies in the same transaction as the ENABLE (DDL is transactional in PostgreSQL)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The owner is not affected, and other users cannot turn RLS off:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nSELECT count(*) FROM orders;\nRESET ROLE;\n\nSET ROLE anita;\nALTER TABLE orders DISABLE ROW LEVEL SECURITY;\nRESET ROLE;",
+    "caption": "Owner bypass, and only the owner can change RLS"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " count \n-------\n     6\n(1 row)\n\nERROR:  must be owner of table orders",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Undo for this step: <code class=\"inline-code\">ALTER TABLE orders DISABLE ROW LEVEL SECURITY;</code> as the owner. Disabling keeps any policies you created; they are simply ignored until you enable RLS again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Write your first policies",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Each sales rep sees and changes only their own orders",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in salesdb.</b> Create the policy as the owner."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nCREATE POLICY rep_own_orders ON orders\n    FOR ALL\n    TO sales_reps\n    USING (sales_rep = current_user);\nRESET ROLE;",
+    "caption": "A policy for all commands"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Clause",
+      "What it does"
+     ],
+     [
+      "rep_own_orders",
+      "Policy name. It must be unique for this table; other tables can reuse the name."
+     ],
+     [
+      "ON orders",
+      "The table the policy belongs to."
+     ],
+     [
+      "FOR ALL",
+      "The policy applies to SELECT, INSERT, UPDATE and DELETE. ALL is the default. Other choices: SELECT, INSERT, UPDATE, DELETE."
+     ],
+     [
+      "TO sales_reps",
+      "The roles the policy applies to. Members of sales_reps are included. The default is PUBLIC (every role)."
+     ],
+     [
+      "USING (...)",
+      "Filter for existing rows. Rows where it is false or null are not visible and cannot be updated or deleted."
+     ],
+     [
+      "WITH CHECK (...)",
+      "Check for new rows from INSERT and UPDATE. Not given here, so for an ALL policy PostgreSQL uses the USING expression for both."
+     ],
+     [
+      "AS PERMISSIVE / RESTRICTIVE",
+      "How it combines with other policies. PERMISSIVE is the default (Step 7 uses RESTRICTIVE)."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE POLICY",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now test it as Ravi:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE ravi;\nSELECT * FROM orders ORDER BY order_id;\nUPDATE orders SET amount = 47000.00 WHERE customer = 'Chennai Traders';\nUPDATE orders SET amount = 1.00 WHERE customer = 'Kochi Exports';\nINSERT INTO orders (region, sales_rep, customer, amount)\nVALUES ('South', 'ravi', 'Salem Steel', 9000.00);\nINSERT INTO orders (region, sales_rep, customer, amount)\nVALUES ('South', 'priya', 'Fake Customer', 1.00);\nUPDATE orders SET sales_rep = 'priya' WHERE customer = 'Salem Steel';\nRESET ROLE;",
+    "caption": "Testing the policy as ravi"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | region | sales_rep |    customer     |  amount  | status \n----------+--------+-----------+-----------------+----------+--------\n        1 | South  | ravi      | Chennai Traders | 45000.00 | open\n        2 | South  | ravi      | Madurai Mills   | 12500.00 | closed\n(2 rows)\n\nUPDATE 1\nUPDATE 0\nINSERT 0 1\nERROR:  new row violates row-level security policy for table \"orders\"\nERROR:  new row violates row-level security policy for table \"orders\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Read the results line by line:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "SELECT returns only Ravi's two orders.",
+      "items": []
+     },
+     {
+      "content": "Updating his own order works (UPDATE 1). Updating Priya's order silently does nothing (UPDATE 0): the row is invisible to him, so it is not an error.",
+      "items": []
+     },
+     {
+      "content": "Inserting an order for himself works. Inserting an order in Priya's name fails, because the new row does not pass the check.",
+      "items": []
+     },
+     {
+      "content": "Moving his order to Priya also fails. The check runs on the new version of the row, so a user cannot \"give away\" a row out of their own view.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify for another rep: <code class=\"inline-code\">SET ROLE priya; SELECT order_id, region, sales_rep, customer, amount FROM orders ORDER BY order_id; RESET ROLE;</code>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | region | sales_rep |   customer    |  amount  \n----------+--------+-----------+---------------+----------\n        3 | South  | priya     | Kochi Exports | 30000.00\n        4 | North  | priya     | Delhi Retail  | 22000.00\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "One policy covers every rep in the group. When a new rep joins, you create the login role in sales_reps and the policy already applies."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: A read-only policy for regional managers",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in salesdb.</b> Anita manages the South and West regions. She should read every order there but not change them. The mapping lives in a small lookup table, and the policy uses a subquery. <code class=\"inline-code\">FOR SELECT</code> means the policy applies only to reading."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nCREATE TABLE region_managers (\n    manager text NOT NULL,\n    region  text NOT NULL,\n    PRIMARY KEY (manager, region)\n);\nINSERT INTO region_managers VALUES ('anita', 'South'), ('anita', 'West');\n\nCREATE POLICY manager_read_region ON orders\n    FOR SELECT\n    TO managers\n    USING (region IN (SELECT region FROM region_managers\n                      WHERE manager = current_user));\nRESET ROLE;\n\nSET ROLE anita;\nSELECT order_id, region, sales_rep, customer FROM orders ORDER BY order_id;\nRESET ROLE;",
+    "caption": "Policy with a lookup table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 2\nCREATE POLICY\nERROR:  permission denied for table region_managers",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The policy expression runs with the privileges of the user running the query, not the owner. Anita has no SELECT on region_managers, so her query fails. Grant read access to the group and try again:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nGRANT SELECT ON region_managers TO managers;\nRESET ROLE;\n\nSET ROLE anita;\nSELECT order_id, region, sales_rep, customer FROM orders ORDER BY order_id;\nUPDATE orders SET status = 'closed' WHERE order_id = 1;\nRESET ROLE;",
+    "caption": "Grant the lookup table, then test"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | region | sales_rep |    customer     \n----------+--------+-----------+-----------------\n        1 | South  | ravi      | Chennai Traders\n        2 | South  | ravi      | Madurai Mills\n        3 | South  | priya     | Kochi Exports\n        6 | West   | arjun     | Pune Auto Parts\n        8 | South  | ravi      | Salem Steel\n(5 rows)\n\nUPDATE 0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Anita sees every South and West order, including the one Ravi added in Step 5 (order 8; number 7 was used up by the failed INSERT in Step 4, because identity values are not reused). Her UPDATE returns 0: she has the UPDATE privilege from GRANT, but no UPDATE policy applies to her, so default deny wins for that command."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Protect the lookup table",
+    "text": "A user who can change region_managers can change their own access. Keep write access on lookup tables used by policies with the owner only. The documentation also warns that policies which read other tables can race with concurrent changes to those tables; if you change someone's access, let running transactions finish before you rely on the new rule."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Restrictive policies",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Closed orders are final for reps",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Permissive policies only ever add access. To take some away, use a restrictive policy: a row must pass every restrictive policy as well as at least one permissive one. Here, reps must not edit orders that are already closed. <b>On db1, as the postgres user, in salesdb:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nCREATE POLICY rep_closed_is_final ON orders\n    AS RESTRICTIVE\n    FOR UPDATE\n    TO sales_reps\n    USING (status <> 'closed');\nRESET ROLE;\n\nSET ROLE ravi;\nUPDATE orders SET amount = 13000.00 WHERE customer = 'Madurai Mills';\nUPDATE orders SET status = 'closed' WHERE customer = 'Salem Steel';\nRESET ROLE;",
+    "caption": "A restrictive UPDATE policy"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE POLICY\nUPDATE 0\nERROR:  new row violates row-level security policy \"rep_closed_is_final\" for table \"orders\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first UPDATE is blocked as intended: Madurai Mills is closed. The second one is a surprise. Ravi wanted to close an open order, and it failed. The reason: for an UPDATE policy with only <code class=\"inline-code\">USING</code>, PostgreSQL uses the same expression as <code class=\"inline-code\">WITH CHECK</code>. The new row has <code class=\"inline-code\">status = 'closed'</code>, so it fails the check. Notice that for restrictive policies the error names the policy, which helps debugging."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "We only want to stop edits <i>to</i> closed rows, not closing a row. <code class=\"inline-code\">ALTER POLICY</code> can replace the check without dropping the policy:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nALTER POLICY rep_closed_is_final ON orders WITH CHECK (true);\nRESET ROLE;\n\nSET ROLE ravi;\nUPDATE orders SET status = 'closed' WHERE customer = 'Salem Steel';\nUPDATE orders SET amount = 9500.00 WHERE customer = 'Salem Steel';\nSELECT order_id, customer, amount, status FROM orders ORDER BY order_id;\nRESET ROLE;",
+    "caption": "Separate the check from the filter"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER POLICY\nUPDATE 1\nUPDATE 0\n order_id |    customer     |  amount  | status \n----------+-----------------+----------+--------\n        1 | Chennai Traders | 47000.00 | open\n        2 | Madurai Mills   | 12500.00 | closed\n        8 | Salem Steel     |  9000.00 | closed\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now Ravi can close an order, and once it is closed he cannot change its amount. The permissive <code class=\"inline-code\">rep_own_orders</code> still checks that the new row belongs to him. <code class=\"inline-code\">ALTER POLICY</code> can change the roles, USING and WITH CHECK; to change the command or switch between permissive and restrictive you must drop and recreate the policy."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Combination",
+      "Rule"
+     ],
+     [
+      "Several PERMISSIVE policies",
+      "Combined with OR. Any one of them is enough."
+     ],
+     [
+      "Several RESTRICTIVE policies",
+      "Combined with AND. All must pass."
+     ],
+     [
+      "Only RESTRICTIVE policies",
+      "No rows. There must be at least one permissive policy."
+     ],
+     [
+      "Different commands (e.g. UPDATE needs SELECT too)",
+      "The SELECT and UPDATE results are combined with AND."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "One application login: policies with a session setting",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Filter by a value the application sets",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Many applications connect with a single database user for everyone, so <code class=\"inline-code\">current_user</code> does not identify the end user or the tenant. A common pattern is a custom setting with a dotted name, such as <code class=\"inline-code\">app.region</code>, that the application sets at the start of each transaction. The policy reads it with <code class=\"inline-code\">current_setting('app.region', true)</code>. The second argument, <code class=\"inline-code\">true</code>, means \"return NULL instead of an error if the setting does not exist\", so a missing value matches no rows. <b>On db1, as the postgres user, in salesdb:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE app_user LOGIN PASSWORD 'App#2026';\n\nSET ROLE app_owner;\nGRANT SELECT ON orders TO app_user;\nCREATE POLICY app_region ON orders\n    FOR SELECT\n    TO app_user\n    USING (region = current_setting('app.region', true));\nRESET ROLE;",
+    "caption": "Policy driven by a session setting"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nSET\nGRANT\nCREATE POLICY\nRESET",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as any OS user</b>, connect as the application over TCP (the Ubuntu default <code class=\"inline-code\">pg_hba.conf</code> allows scram-sha-256 on 127.0.0.1, Part 6):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h localhost -U app_user -d salesdb",
+    "caption": "Connect as the application user"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT current_user, count(*) FROM orders;\n\nBEGIN;\nSET LOCAL app.region = 'North';\nSELECT order_id, region, customer FROM orders ORDER BY order_id;\nCOMMIT;\n\nSELECT count(*) FROM orders;",
+    "caption": "The value only lives inside the transaction"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " current_user | count \n--------------+-------\n app_user     |     0\n(1 row)\n\nBEGIN\nSET\n order_id | region |   customer    \n----------+--------+---------------\n        4 | North  | Delhi Retail\n        5 | North  | Lucknow Foods\n(2 rows)\n\nCOMMIT\n count \n-------\n     0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Without the setting, nothing is visible. Inside the transaction, <code class=\"inline-code\">SET LOCAL</code> makes the North orders visible, and after COMMIT the value is gone. <code class=\"inline-code\">SET LOCAL</code> is the right choice behind PgBouncer in transaction mode (Part 30), where the next transaction may run on a different server connection; a plain <code class=\"inline-code\">SET</code> would stay on the server connection and leak into another client's work."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "The setting is not a security boundary on its own",
+    "text": "The user can set <code class=\"inline-code\">app.region</code> to anything. This pattern is only safe when the database login is used solely by your application code and end users never run their own SQL with it. If users connect directly, base the policy on <code class=\"inline-code\">current_user</code> or on role membership instead."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Owners, superusers, FORCE and backups",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Check who bypasses RLS",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in salesdb.</b> Three kinds of role skip policies: superusers, roles with <code class=\"inline-code\">BYPASSRLS</code>, and the table owner. Check the role attributes:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT rolname, rolsuper, rolbypassrls\n  FROM pg_roles\n WHERE rolname IN ('postgres', 'app_owner', 'ravi', 'anita')\n ORDER BY rolname;",
+    "caption": "Which roles bypass RLS"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  rolname  | rolsuper | rolbypassrls \n-----------+----------+--------------\n anita     | f        | f\n app_owner | f        | f\n postgres  | t        | t\n ravi      | f        | f\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the most common testing mistake: a DBA checks the policy while connected as postgres, sees every row, and decides RLS is broken. Always test as the real user, or with SET ROLE to a role that is not a superuser."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Make the owner obey the policies with FORCE",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If your application connects as the table owner, RLS does nothing for it. <code class=\"inline-code\">FORCE ROW LEVEL SECURITY</code> applies policies to the owner too. <b>On db1, as the postgres user, in salesdb:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nALTER TABLE orders FORCE ROW LEVEL SECURITY;\nSELECT count(*) FROM orders;\nALTER TABLE orders NO FORCE ROW LEVEL SECURITY;\nSELECT count(*) FROM orders;\nRESET ROLE;",
+    "caption": "FORCE and NO FORCE"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER TABLE\n count \n-------\n     0\n(1 row)\n\nALTER TABLE\n count \n-------\n     7\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With FORCE, the owner saw 0 rows because no policy is written for app_owner. With <code class=\"inline-code\">NO FORCE</code> (the default) the owner sees all seven rows again. The better design is to keep the owner separate from the application login, as we did here, so you do not need FORCE. Note that FORCE does not affect superusers or BYPASSRLS roles."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Inspect the policies",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in salesdb.</b> The <code class=\"inline-code\">pg_policies</code> view lists every policy. In psql, <code class=\"inline-code\">\\d orders</code> shows them too, under \"Policies\"."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT policyname, permissive, roles, cmd, qual, with_check\n  FROM pg_policies\n WHERE tablename = 'orders'\n ORDER BY policyname;",
+    "caption": "List policies on a table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     policyname      | permissive  |    roles     |  cmd   |                         qual                         | with_check \n---------------------+-------------+--------------+--------+------------------------------------------------------+------------\n app_region          | PERMISSIVE  | {app_user}   | SELECT | (region = current_setting('app.region'::text, true)) | \n manager_read_region | PERMISSIVE  | {managers}   | SELECT | (region IN ( SELECT region_managers.region          +| \n                     |             |              |        |    FROM region_managers                             +| \n                     |             |              |        |   WHERE (region_managers.manager = CURRENT_USER)))   | \n rep_closed_is_final | RESTRICTIVE | {sales_reps} | UPDATE | (status <> 'closed'::text)                           | true\n rep_own_orders      | PERMISSIVE  | {sales_reps} | ALL    | (sales_rep = CURRENT_USER)                           | \n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">qual</code> is the USING expression and <code class=\"inline-code\">with_check</code> is the WITH CHECK expression (empty when the USING expression is reused). To see how a policy changes a real query, run EXPLAIN as the user:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE ravi;\nEXPLAIN (COSTS OFF) SELECT * FROM orders WHERE amount > 10000;\nRESET ROLE;",
+    "caption": "The policy appears in the plan"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                               QUERY PLAN                               \n------------------------------------------------------------------------\n Seq Scan on orders\n   Filter: ((sales_rep = CURRENT_USER) AND (amount > '10000'::numeric))\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The policy condition is simply added to the query's filter. That is also the performance story: a policy costs what its expression costs. On a large table, index the columns the policy uses (here <code class=\"inline-code\">CREATE INDEX ON orders (sales_rep);</code>), and prefer expressions on the row's own columns. The documentation calls that the simplest and best-performing case; subqueries and functions in policies run as part of every query."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Make sure backups are complete",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A backup that silently misses rows is worse than no backup. PostgreSQL protects you with the <code class=\"inline-code\">row_security</code> setting (default <code class=\"inline-code\">on</code>). When it is <code class=\"inline-code\">off</code>, any query that a policy would filter fails with an error instead of returning fewer rows. <code class=\"inline-code\">pg_dump</code> sets it to off by default. <b>On db1, as the postgres user, in salesdb:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE ravi;\nSET row_security = off;\nSELECT count(*) FROM orders;\nRESET row_security;\nRESET ROLE;",
+    "caption": "row_security = off raises an error instead of filtering"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  query would be affected by row-level security policy for table \"orders\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "So if you run pg_dump as an ordinary user, the dump fails rather than being incomplete. To see it, give the managers group read access to the identity sequence first (otherwise pg_dump stops earlier with \"failed to get data for sequence\"). <b>On db1, as the postgres user, in salesdb:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nGRANT SELECT ON SEQUENCE orders_order_id_seq TO managers;\nRESET ROLE;",
+    "caption": "Let anita read the sequence for this test"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "GRANT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as any OS user</b>, dump the orders table as anita:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "pg_dump -h localhost -U anita -d salesdb -t orders -f /tmp/orders_anita.sql",
+    "caption": "pg_dump as a user subject to RLS"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pg_dump: error: query failed: ERROR:  query would be affected by row-level security policy for table \"orders\"\npg_dump: detail: Query was: COPY public.orders (order_id, region, sales_rep, customer, amount, status) TO stdout;",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The fix is a dedicated backup role that bypasses RLS. <b>On db1, as the postgres user</b>, create it with read access to all data (<code class=\"inline-code\">pg_read_all_data</code> is a predefined role):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE backup_user LOGIN PASSWORD 'Backup#2026' BYPASSRLS IN ROLE pg_read_all_data;",
+    "caption": "A backup role that bypasses RLS"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "BYPASSRLS",
+      "The role bypasses every row-level security policy. Only a superuser or a role that already has BYPASSRLS can grant it. The default is NOBYPASSRLS."
+     ],
+     [
+      "IN ROLE pg_read_all_data",
+      "Membership in the predefined role that can read all tables, views and sequences."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "pg_dump -h localhost -U backup_user -d salesdb -t orders -f /tmp/orders_full.sql\ngrep -E \"ROW LEVEL|^CREATE POLICY\" /tmp/orders_full.sql | cut -c1-90",
+    "caption": "Dump and check the policies are included"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE POLICY app_region ON public.orders FOR SELECT TO app_user USING ((region = current_\nCREATE POLICY manager_read_region ON public.orders FOR SELECT TO managers USING ((region I\nALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;\nCREATE POLICY rep_closed_is_final ON public.orders AS RESTRICTIVE FOR UPDATE TO sales_reps\nCREATE POLICY rep_own_orders ON public.orders TO sales_reps USING ((sales_rep = CURRENT_US",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The dump ran without error, contains all seven rows, and carries the ENABLE and every policy, so a restore recreates the security rules too. pg_dump also has <code class=\"inline-code\">--enable-row-security</code>, which dumps only the rows the user may see; the documentation recommends combining it with <code class=\"inline-code\">--inserts</code>, because COPY FROM during restore does not support row security. Use it for partial extracts, never for backups."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Views and row-level security",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Make views respect RLS",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Views need care. By default a view reads its tables with the privileges and policies of the <b>view owner</b>. If the table owner creates a view, the view bypasses RLS for everyone who can query it. Try it in salesdb:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nCREATE VIEW open_orders AS\n  SELECT order_id, sales_rep, customer, amount\n    FROM orders\n   WHERE status = 'open';\nGRANT SELECT ON open_orders TO sales_reps;\nRESET ROLE;\n\nSET ROLE ravi;\nSELECT * FROM open_orders ORDER BY order_id;\nRESET ROLE;",
+    "caption": "A view owned by the table owner"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | sales_rep |    customer     |  amount  \n----------+-----------+-----------------+----------\n        1 | ravi      | Chennai Traders | 47000.00\n        3 | priya     | Kochi Exports   | 30000.00\n        4 | priya     | Delhi Retail    | 22000.00\n        5 | arjun     | Lucknow Foods   | 18000.00\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Ravi now sees other reps' orders through the view. The fix is the <code class=\"inline-code\">security_invoker</code> option (available since PostgreSQL 15), which checks the tables with the privileges and policies of the user querying the view:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET ROLE app_owner;\nALTER VIEW open_orders SET (security_invoker = true);\nRESET ROLE;\n\nSET ROLE ravi;\nSELECT * FROM open_orders ORDER BY order_id;\nRESET ROLE;",
+    "caption": "security_invoker makes the view respect RLS"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | sales_rep |    customer     |  amount  \n----------+-----------+-----------------+----------\n        1 | ravi      | Chennai Traders | 47000.00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Clean up the lab",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Remove the lab objects",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "Destructive",
+    "text": "These commands delete the salesdb database and the lab roles. Run them only on your practice server, never on a production server where these names might be real."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user</b>, connected to the postgres database (you cannot drop the database you are connected to):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP DATABASE salesdb;\nDROP ROLE ravi, priya, anita, app_user, backup_user,\n          managers, sales_reps, app_owner;",
+    "caption": "Remove the lab objects"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DROP DATABASE\nDROP ROLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To remove a single policy on a real system, use <code class=\"inline-code\">DROP POLICY policy_name ON table_name;</code>. To stop enforcing all policies while keeping them, use <code class=\"inline-code\">ALTER TABLE table_name DISABLE ROW LEVEL SECURITY;</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Symptom or error",
+      "Cause",
+      "Fix"
+     ],
+     [
+      "Policies exist but every user still sees all rows",
+      "RLS was never enabled; policies on a table with RLS disabled are ignored",
+      "ALTER TABLE t ENABLE ROW LEVEL SECURITY; check pg_class.relrowsecurity"
+     ],
+     [
+      "\"Testing as postgres shows all rows\"",
+      "Superusers and BYPASSRLS roles always bypass RLS; owners bypass it without FORCE",
+      "Test with SET ROLE to a normal role, or log in as the real user"
+     ],
+     [
+      "Users suddenly see 0 rows after ENABLE",
+      "Default deny: no policy applies to their role",
+      "Create the policies in the same transaction as ENABLE"
+     ],
+     [
+      "ERROR: new row violates row-level security policy for table \"orders\"",
+      "The new row fails WITH CHECK (or USING, when no WITH CHECK is given)",
+      "Fix the data, or give the policy a separate WITH CHECK expression"
+     ],
+     [
+      "ERROR: new row violates row-level security policy \"rep_closed_is_final\" ...",
+      "A restrictive policy's check failed",
+      "Add WITH CHECK to the restrictive policy if only the old row should be tested (Step 7)"
+     ],
+     [
+      "ERROR: permission denied for table region_managers",
+      "Policy expressions run with the querying user's privileges",
+      "GRANT SELECT on the lookup table, or move the lookup into a SECURITY DEFINER function"
+     ],
+     [
+      "ERROR: must be owner of table orders",
+      "Only the table owner can enable RLS or manage its policies",
+      "Run as the owner (SET ROLE app_owner) or a superuser"
+     ],
+     [
+      "pg_dump: ... query would be affected by row-level security policy",
+      "pg_dump sets row_security = off and the user does not bypass RLS",
+      "Run backups as a superuser, the owner, or a BYPASSRLS role"
+     ],
+     [
+      "Users see other users' rows through a view",
+      "The view runs as its owner, who bypasses RLS",
+      "ALTER VIEW v SET (security_invoker = true)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two quieter risks from the documentation. First, unique and foreign key checks always bypass RLS: if a user may insert rows they cannot see, a \"duplicate key\" error tells them a value exists. Use surrogate keys, and do not let users insert into ranges they cannot read. Second, operations on the whole table such as TRUNCATE are not filtered, so do not grant TRUNCATE to users you are restricting with RLS."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Using the lab from this part (recreate it if you already cleaned up):"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Add a policy so that reps can delete only their own orders that are still open. Closed orders must never be deleted by a rep.",
+      "items": []
+     },
+     {
+      "content": "Test it inside a transaction you roll back: as priya, delete Delhi Retail (hers, open) and Lucknow Foods (Arjun's); as ravi, delete Madurai Mills (his, closed).",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "Answer: rep_own_orders already limits DELETE to the rep's own rows, so add a restrictive DELETE policy as the owner: <code class=\"inline-code\">CREATE POLICY rep_delete_open_only ON orders AS RESTRICTIVE FOR DELETE TO sales_reps USING (status = 'open');</code> Then <code class=\"inline-code\">BEGIN; SET ROLE priya; DELETE FROM orders WHERE customer = 'Delhi Retail'; DELETE FROM orders WHERE customer = 'Lucknow Foods'; RESET ROLE; ROLLBACK;</code> returns DELETE 1 and DELETE 0, and the same test as ravi on Madurai Mills returns DELETE 0. A DELETE policy has no WITH CHECK, because there is no new row."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between USING and WITH CHECK?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "USING decides which existing rows a user can see, update or delete; failing rows are skipped silently. WITH CHECK decides which new or updated rows may be written; a failing row raises an error. For ALL and UPDATE policies without WITH CHECK, the USING expression is used for both."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Is there CREATE POLICY IF NOT EXISTS or CREATE OR REPLACE POLICY?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. PostgreSQL 18 has neither. Use <code class=\"inline-code\">DROP POLICY IF EXISTS name ON table;</code> followed by CREATE POLICY in one transaction, or <code class=\"inline-code\">ALTER POLICY</code> to change the roles, USING or WITH CHECK of an existing policy."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does row level security slow PostgreSQL down?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A policy is an extra condition added to each query, so its cost is the cost of that condition. Simple comparisons on indexed columns cost very little. Subqueries or functions in a policy run as part of every query on the table and are where slowdowns come from."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Open psql as the postgres OS user on db1\nsudo -u postgres psql -d salesdb\n\n# Enable (and later disable) RLS as the table owner\n#   ALTER TABLE orders ENABLE ROW LEVEL SECURITY;\n#   ALTER TABLE orders DISABLE ROW LEVEL SECURITY;\n\n# Permissive policy for all commands\n#   CREATE POLICY rep_own_orders ON orders FOR ALL TO sales_reps\n#     USING (sales_rep = current_user);\n\n# Read-only policy with a lookup table (grant SELECT on the lookup table too)\n#   CREATE POLICY manager_read_region ON orders FOR SELECT TO managers\n#     USING (region IN (SELECT region FROM region_managers WHERE manager = current_user));\n\n# Restrictive policy, with a separate check\n#   CREATE POLICY rep_closed_is_final ON orders AS RESTRICTIVE FOR UPDATE\n#     TO sales_reps USING (status <> 'closed');\n#   ALTER POLICY rep_closed_is_final ON orders WITH CHECK (true);\n\n# Policy driven by a session setting; the app runs SET LOCAL app.region = 'North'\n#   CREATE POLICY app_region ON orders FOR SELECT TO app_user\n#     USING (region = current_setting('app.region', true));\n\n# Apply policies to the owner too, and undo\n#   ALTER TABLE orders FORCE ROW LEVEL SECURITY;\n#   ALTER TABLE orders NO FORCE ROW LEVEL SECURITY;\n\n# Inspect\n#   SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'orders';\n#   SELECT policyname, permissive, roles, cmd, qual, with_check FROM pg_policies WHERE tablename = 'orders';\n#   SELECT rolname, rolsuper, rolbypassrls FROM pg_roles;\n\n# Backup role that bypasses RLS, then a full dump\n#   CREATE ROLE backup_user LOGIN PASSWORD '...' BYPASSRLS IN ROLE pg_read_all_data;\npg_dump -h localhost -U backup_user -d salesdb -t orders -f /tmp/orders_full.sql\n\n# Remove one policy\n#   DROP POLICY rep_own_orders ON orders;",
+    "caption": "Every command from this part, in order"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "RLS filters rows per user on top of GRANT; enable it per table with ALTER TABLE ... ENABLE ROW LEVEL SECURITY",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "With RLS on and no matching policy, users see nothing (default deny); create policies in the same transaction",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "USING filters existing rows silently; WITH CHECK rejects bad new rows with an error",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Permissive policies combine with OR, restrictive with AND, and at least one permissive policy is needed",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Policy expressions run with the querying user's privileges, so grant access to any lookup tables",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Superusers, BYPASSRLS roles and (without FORCE) table owners bypass RLS; test as the real user",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use SET LOCAL for session-setting policies, especially behind PgBouncer",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Back up with a superuser or BYPASSRLS role; row_security = off turns silent filtering into an error",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Create views on RLS tables with security_invoker = true",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 42 we will add auditing with pgaudit, so you can record who read or changed which data."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your PostgreSQL user has SELECT on orders. Should they see every row? GRANT cannot say no. Row-level security can.\n\nPart 41 of my PostgreSQL DBA series covers row-level security on PostgreSQL 18, every step tested:\n\n→ ALTER TABLE orders ENABLE ROW LEVEL SECURITY turns it on. With no policy, users see 0 rows (default deny).\n→ USING filters existing rows silently. WITH CHECK rejects bad new rows with an error.\n→ Permissive policies combine with OR, restrictive ones with AND. A restrictive UPDATE policy with only USING also checks the new row, which can block changes you meant to allow.\n→ Superusers, BYPASSRLS roles and the table owner skip RLS. Testing as postgres proves nothing.\n→ pg_dump sets row_security = off, so a dump fails instead of silently missing rows. Back up with a BYPASSRLS role.\n\nDo your applications enforce tenant or user access in the database, or only in application code?\n\nFollow the series for Part 42: auditing with pgaudit.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #Security",
+  "slides": [
+   {
+    "title": "PostgreSQL row-level security",
+    "body": "Part 41 of the PostgreSQL DBA series: each user sees only their rows"
+   },
+   {
+    "title": "GRANT is not enough",
+    "points": [
+     "GRANT SELECT gives every row of the table",
+     "RLS adds a per-row filter on top of GRANT",
+     "Enable it per table, then write policies"
+    ],
+    "code": "ALTER TABLE orders\n  ENABLE ROW LEVEL SECURITY;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Your first policy",
+    "points": [
+     "USING filters rows the user can see or change",
+     "No WITH CHECK: USING also checks new rows",
+     "Other reps' rows: UPDATE 0, no error"
+    ],
+    "code": "CREATE POLICY rep_own_orders ON orders\n  FOR ALL\n  TO sales_reps\n  USING (sales_rep = current_user);",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Restrictive policies take access away",
+    "points": [
+     "Permissive policies: OR. Restrictive: AND",
+     "Restrictive needs at least one permissive",
+     "Add WITH CHECK to test only the old row"
+    ],
+    "code": "CREATE POLICY rep_closed_is_final\n  ON orders AS RESTRICTIVE\n  FOR UPDATE TO sales_reps\n  USING (status <> 'closed')\n  WITH CHECK (true);",
+    "lang": "postgresql"
+   },
+   {
+    "title": "One app login? Use a setting",
+    "body": "The policy reads current_setting('app.region', true). The app runs SET LOCAL app.region inside each transaction. SET LOCAL is safe behind PgBouncer transaction mode."
+   },
+   {
+    "title": "Who bypasses RLS",
+    "points": [
+     "Superusers and roles with BYPASSRLS",
+     "The table owner, unless FORCE ROW LEVEL SECURITY",
+     "Views run as their owner: use security_invoker"
+    ]
+   },
+   {
+    "title": "Keep backups complete",
+    "points": [
+     "pg_dump sets row_security = off",
+     "A filtered user gets an error, not a partial dump",
+     "Back up as a BYPASSRLS role"
+    ],
+    "code": "CREATE ROLE backup_user LOGIN\n  BYPASSRLS IN ROLE pg_read_all_data;",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}

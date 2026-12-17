@@ -39,3 +39,4 @@
 - Part 38 | postgresql-dba-part-38-patroni-high-availability | 2026-12-14
 - Part 39 | postgresql-dba-part-39-read-scaling-load-balancing | 2026-12-15
 - Part 40 | postgresql-dba-part-40-ssl-tls-client-connections | 2026-12-16
+- Part 41 | postgresql-dba-part-41-row-level-security | 2026-12-17
