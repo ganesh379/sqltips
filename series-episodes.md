@@ -193,7 +193,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain segment files, log sequence numbers and safe inspection commands.
   - Format: Terminal + animation · Level: Intermediate
   - Hook: How PostgreSQL tracks every change with an LSN.
-- [ ] Ep 045 | 2026-12-18 | Checkpoints: Purpose and Behavior
+- [x] Ep 045 | 2026-12-18 | Checkpoints: Purpose and Behavior (posted 2026-12-18 13:00, Buffer 6b2377ecb22d0a9fb24d679c)
   - Objective: Explain checkpoint triggers, dirty buffers, checkpoint completion and tuning trade-offs.
   - Format: Timeline animation · Level: Intermediate
   - Hook: Why does PostgreSQL periodically flush data pages?
