@@ -3,8 +3,8 @@
 // Green = your backend process and things that work. Blue = data pages. Orange = a page that had to be read. Red = errors.
 import React from "react";
 import words from "../../../youtube/ep004/words.json";
-import { Abs, CamKey, CurKey, Ico, Icon, K, MONO, Meta, SANS, Sfx, Te, Term, TermPage, Txt, Wire, WordT, World, clickSfx, clock, fly, io, lin, mix, on, p, pop, typingSfx, useT } from "./kit";
-import { BOT, L, LOW, Panel, Pill, SAFE, StudioFull, TOP, WIDE } from "./full";
+import { Abs, CurKey, Ico, Icon, K, MONO, Meta, SANS, Sfx, Te, Term, TermPage, Txt, Wire, WordT, World, clickSfx, clock, fly, io, lin, mix, on, p, pop, typingSfx, useT } from "./kit";
+import { L, LOW, Panel, Pill, SAFE, StudioFull, TOP, WIDE } from "./full";
 import { BAD, Box, Closing, DATA, Dark, Dot, GREY, INK, Later, PROC, Stage, TitlePage, WAL as READ, calm } from "./parts";
 
 const W = words as WordT[][];
@@ -63,11 +63,12 @@ const Map_: React.FC<{ all?: boolean; hot?: string }> = ({ all, hot = "" }) => {
     <Box x={L} y={TOP} w={206} h={524} col gap={10} size={46} tone={INK} solid={cl} q={1}><Ico n="client" size={120} color={cl ? "#fff" : K.ink} sw={1.9} />client<span style={{ fontFamily: MONO, fontSize: 40, opacity: 0.7 }}>psql</span>
       <div style={{ marginTop: 34, width: 176, height: 150, borderRadius: 26, border: `4px ${got ? "solid" : "dashed"} ${got ? K.ok : GREY}`, background: got ? K.okBg : "transparent", color: got ? K.ok : GREY, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", fontSize: 40 }}>{got ? <><span style={{ fontSize: 34 }}>amount</span><span style={{ fontFamily: MONO }}>574.00</span></> : "rows?"}</div></Box>
     <Abs x={286} y={TOP} w={754} h={390} style={{ borderRadius: 40, border: `5px ${be ? "solid" : "dashed"} ${be ? K.ok : GREY}`, background: be ? "#fff" : K.soft, boxShadow: be ? "0 34px 54px -28px rgba(24,32,48,.45)" : "none", transform: `scale(${all || !be ? 1 : mix(0.97, 1, pop(t, E.be, 0.45))})` }} />
-    <Txt x={316} y={315} size={42} weight={770} color={be ? K.ok : K.faint}>{be ? "backend process" : "who runs the query?"}</Txt>
-    <Txt x={690} y={322} w={330} size={33} weight={660} align="right" color={K.sub} o={all ? 1 : p(t, E.be + 0.5, 0.4)}>just for you</Txt>
+    <Txt x={320} y={309} size={42} weight={770} color={be ? K.ok : K.faint}>{be ? "backend process" : "who runs the query?"}</Txt>
+    <Txt x={690} y={316} w={330} size={33} weight={660} align="right" color={K.sub} o={all ? 1 : p(t, E.be + 0.5, 0.4)}>just for you</Txt>
     {ST.map((s) => { const u = up(s.s), o = up(s.o), h = hot === s.id, b = bad(s.id), fg = !u ? K.faint : h || b ? "#fff" : K.ok, wide = s.w > 300; return <Box key={s.id} x={s.x} y={s.y} w={s.w} h={136} r={26} dashed={!u} tone={u ? (b ? BAD : PROC) : undefined} solid={h || b} q={q(s.s)} size={wide ? 46 : 41} col gap={2}>
-      <span>{wide || !u ? <span style={{ fontFamily: MONO, opacity: 0.75, marginRight: 14 }}>{s.n}</span> : null}{u ? s.name : "?"}</span>
-      <span style={{ fontSize: 35, fontWeight: 660, color: fg, opacity: u ? (b || o ? 1 : 0.5) : 0 }}>{b ? "error" : o ? s.out : "..."}</span></Box>; })}
+      <span>{u ? s.name : "?"}</span>
+      <span style={{ position: "absolute", left: -16, top: -12, width: 50, height: 50, borderRadius: 99, boxSizing: "border-box", background: u ? "#fff" : K.soft, border: `4px solid ${u ? (b ? K.bad : K.ok) : GREY}`, color: u ? (b ? K.bad : K.ok) : K.faint, fontFamily: MONO, fontSize: 32, lineHeight: "42px", textAlign: "center", letterSpacing: 0 }}>{s.n}</span>
+      <span style={{ fontSize: 35, fontWeight: 660, color: fg, display: u ? undefined : "none", opacity: b || o ? 1 : 0.5 }}>{b ? "error" : o ? s.out : "..."}</span></Box>; })}
     <Wire pts={[[248, 438], [298, 438]]} draw={all ? 1 : p(t, E.be + 0.4, 0.4)} color={K.ink} w={9} arrow />
     <Wire pts={[[514, 438], [554, 438]]} draw={all ? 1 : p(t, E.s3 - 0.3, 0.4)} color={K.ok} w={9} arrow /><Wire pts={[[770, 438], [810, 438]]} draw={all ? 1 : p(t, E.s4 - 0.3, 0.4)} color={K.ok} w={9} arrow />
     <Wire pts={[[919, 508], [919, 540]]} draw={all ? 1 : p(t, E.s5 - 0.3, 0.4)} color={K.ok} w={9} arrow /><Wire pts={[[705, 610], [622, 610]]} draw={all ? 1 : p(t, E.s6 - 0.3, 0.4)} color={K.ok} w={9} arrow />
@@ -75,7 +76,7 @@ const Map_: React.FC<{ all?: boolean; hot?: string }> = ({ all, hot = "" }) => {
     <Wire pts={[[430, 682], [430, 712]]} draw={all ? 1 : p(t, E.buf, 0.4)} color={K.page} w={9} arrow />
     <Wire pts={[[298, 610], [252, 610]]} draw={all ? 1 : p(t, E.rows, 0.4)} color={K.ok} w={10} arrow />
     {!all ? <>{t > E.text && t < E.s2 ? <Dot a={[236, 438]} b={[306, 438]} at={E.text} loop={0.9} c={K.ink} s={32} /> : null}
-      {t > E.buf && t < l(14) ? <Dot a={[530, 716]} b={[530, 660]} at={E.buf} loop={1} c={K.page} s={30} /> : null}
+      {t > E.buf && t < l(14) ? <Dot a={[430, 720]} b={[430, 664]} at={E.buf} loop={1} c={K.page} s={30} /> : null}
       {t > E.rows ? <Dot a={[310, 610]} b={[236, 610]} at={E.rows} loop={0.8} c={K.ok} s={32} /> : null}</> : null}
   </>;
 };
@@ -110,7 +111,7 @@ const ParStage: React.FC = () => {
     <Panel y={LOW} h={176} q={p(t, a, 0.5)} icon="check" title="syntax" size={50} tone={t > ck ? K.ok : K.ink} right={<Pill s="correct" bg={K.ok} size={42} show={pop(t, ck, 0.4)} />}>
       <Abs x={24} y={96} w={848 * scan} h={58} style={{ background: K.okBg, borderRadius: 12 }} /><Abs x={28} y={100} style={{ fontFamily: MONO, fontSize: 35, fontWeight: 700, whiteSpace: "pre" }}>SELECT amount FROM orders WHERE id = 42</Abs>
     </Panel>
-    <Panel y={LOW + 196} h={336} q={p(t, a + 0.15, 0.5)} dashed={t < tr} icon="index" title={t > tr ? "parse tree" : "what does it build?"} size={50} tone={t > tr ? K.ok : K.ink}>
+    <Panel y={LOW + 196} h={336} q={p(t, a + 0.15, 0.5)} dashed={t < tr} icon="index" title={t > tr ? "parse tree" : "builds what?"} size={50} tone={t > tr ? K.ok : K.ink}>
       <Later at={tr} x={452} y={24} w={400} h={94} tone={PROC} solid size={54} mono>SELECT</Later>
       {kids.map(([k, v], i) => { const at = tr + 0.35 + i * 0.28, x = 24 + i * 282; return <React.Fragment key={k}><Wire pts={[[652, 120], [652, 144], [x + 132, 144], [x + 132, 176]]} draw={p(t, at - 0.15, 0.35)} color={K.ok} w={8} /><Later at={at} x={x} y={178} w={264} h={132} tone={PROC} col gap={0} size={48} mono><span style={{ fontFamily: SANS, fontSize: 36, color: K.ink }}>{k}</span>{v}</Later></React.Fragment>; })}
     </Panel>
@@ -135,13 +136,13 @@ const AnStage: React.FC = () => {
   </>;
 };
 const RwStage: React.FC = () => {
-  const t = useT(), a = l(8) - 0.1, ru = w(8, "rules") - 0.1, v = w(8, "View") - 0.1, q0 = w(8, "query") - 0.1, sw = w(8, "స్థానంలో") - 0.1, b = E.o4;
-  const line = (n: string, tone: typeof DATA, show: number) => <Abs x={26} y={108} style={{ display: "flex", alignItems: "center", gap: 18, fontFamily: MONO, fontSize: 48, fontWeight: 700, whiteSpace: "pre" }}>SELECT * FROM <span style={{ background: tone.c, color: "#fff", borderRadius: 20, padding: "10px 20px", transform: `scale(${mix(0.7, 1, show)})`, opacity: Math.min(1, show * 2) }}>{n}</span></Abs>;
+  const t = useT(), a = l(8) - 0.1, ru = w(8, "rules") - 0.1, v = w(8, "View") - 0.1, sw = w(8, "స్థానంలో") - 0.1, b = E.o4;
+  const line = (n: string, tone: typeof DATA, show: number, on_ = true) => <Abs x={26} y={98} style={{ display: "flex", alignItems: "center", gap: 18, fontFamily: MONO, fontSize: 48, fontWeight: 700, whiteSpace: "pre" }}><span style={{ color: on_ ? K.ink : K.faint }}>SELECT * FROM </span>{on_ ? <span style={{ background: tone.c, color: "#fff", borderRadius: 20, padding: "10px 20px", transform: `scale(${mix(0.7, 1, show)})`, opacity: Math.min(1, show * 2) }}>{n}</span> : <span style={{ border: `4px dashed ${GREY}`, color: K.faint, borderRadius: 20, padding: "6px 60px" }}>?</span>}</Abs>;
   return <>
     <Box x={L} y={LOW} w={SAFE} h={130} q={pop(t, a, 0.45)} dashed={t < ru} tone={t > ru ? PROC : undefined} size={56}>{t > ru ? <><Ico n="log" size={72} color={K.ok} sw={2} />applies rules</> : "what does it change?"}</Box>
-    <Panel y={LOW + 150} h={216} q={p(t, a + 0.15, 0.5)} dashed={t < v} icon="client" title="you wrote" size={48} right={<Pill s="a view" bg={K.ink} size={42} show={pop(t, v, 0.4)} />}>{t > q0 ? line("recent_orders", INK, pop(t, q0, 0.4)) : null}</Panel>
+    <Panel y={LOW + 150} h={216} q={p(t, a + 0.15, 0.5)} dashed={t < v} icon="client" title="you wrote" size={48} right={<Pill s="a view" bg={K.ink} size={42} show={pop(t, v, 0.4)} />}>{line("recent_orders", INK, pop(t, v, 0.4), t > v)}</Panel>
     <Wire pts={[[485, LOW + 374], [485, LOW + 430]]} draw={p(t, sw, 0.4)} color={K.ok} w={13} arrow />
-    <Panel y={LOW + 440} h={242} q={p(t, a + 0.3, 0.5)} dashed={t < sw} icon="pen" title="after the rewriter" size={48} tone={t > sw ? K.ok : K.ink} right={<Pill s="base table" bg={K.page} size={42} show={pop(t, b, 0.4)} />}>{t > b ? line("orders", DATA, pop(t, b, 0.4)) : null}<Txt x={28} y={186} size={35} weight={650} color={K.sub} o={p(t, b + 0.6, 0.4)}>plus the WHERE condition of the view</Txt></Panel>
+    <Panel y={LOW + 440} h={242} q={p(t, a + 0.3, 0.5)} dashed={t < sw} icon="pen" title="after the rewriter" size={48} tone={t > sw ? K.ok : K.ink} right={<Pill s="base table" bg={K.page} size={42} show={pop(t, b, 0.4)} />}>{line("orders", DATA, pop(t, b, 0.4), t > b)}<Txt x={28} y={184} size={36} weight={650} color={K.sub} o={p(t, b + 0.6, 0.4)}>plus the WHERE condition of the view</Txt></Panel>
   </>;
 };
 const PlStage: React.FC = () => {
@@ -150,7 +151,7 @@ const PlStage: React.FC = () => {
   const s = Math.floor((t - sq) * 9) % 18;
   const card = (x: number, name: string, sub: string, at: number, cost: number, good: boolean, body: React.ReactNode) => { const u = t > at, dim = win && !good, g = win && good; return <Panel x={x} y={LOW} w={434} h={500} q={p(t, a + (good ? 0.15 : 0), 0.5)} dashed={!u} tone={g ? K.ok : K.ink} bg={g ? K.okBg : "#fff"} title={u ? name : good ? "path 2?" : "path 1?"} size={60}>
     <Abs x={0} y={0} w={426} h={492} style={{ opacity: u ? (dim ? 0.45 : 1) : 0 }}><Txt x={28} y={92} size={39} weight={650} color={K.sub}>{sub}</Txt>{body}
-      <Txt x={28} y={330} size={40} weight={700} color={K.sub} o={p(t, co, 0.3)}>estimated cost</Txt><Txt x={26} y={374} size={88} weight={760} mono color={g ? K.ok : K.ink} o={p(t, co, 0.3)}>{(cost * n).toFixed(2)}</Txt></Abs></Panel>; };
+      <Txt x={28} y={330} size={40} weight={700} color={t > co ? K.sub : K.faint}>estimated cost</Txt><Txt x={26} y={374} size={88} weight={760} mono color={g ? K.ok : t > co ? K.ink : K.faint}>{t > co ? (cost * n).toFixed(2) : "?"}</Txt></Abs>{!u ? <Abs x={26} y={110} w={374} h={350} style={{ border: `4px dashed ${GREY}`, borderRadius: 28, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: SANS, fontSize: 120, fontWeight: 740, color: K.faint, background: K.soft }}>?</Abs> : null}</Panel>; };
   return <>
     {card(L, "Seq Scan", "reads every page", sq, 1887, false, <div style={{ position: "absolute", left: 28, top: 148, width: 380, display: "flex", flexWrap: "wrap", gap: 9 }}>{Array.from({ length: 18 }, (_, i) => cell(i, i <= s ? K.page : "#fff"))}</div>)}
     {card(L + 456, "Index Scan", "goes by the index", ix, 8.31, true, <><Abs x={150} y={150} w={120} h={58} style={{ borderRadius: 16, background: K.ink, color: "#fff", fontFamily: SANS, fontSize: 36, fontWeight: 720, display: "flex", alignItems: "center", justifyContent: "center" }}>index</Abs><Wire pts={[[210, 212], [210, 232], [245, 232], [245, 256]]} draw={p(t, ix + 0.4, 0.5)} color={K.ink} w={9} arrow /><div style={{ position: "absolute", left: 28, top: 262, display: "flex", gap: 9 }}>{[0, 1, 2, 3, 4, 5].map((i) => cell(i, i === 3 && t > ix + 0.8 ? K.page : "#fff"))}</div></>)}
@@ -160,7 +161,7 @@ const PlStage: React.FC = () => {
 const ExStage: React.FC = () => {
   const t = useT(), a = l(11) - 0.1, tr = w(11, "tree") - 0.1, nd = w(11, "node") - 0.1, ask = w(11, "అడిగినప్పుడల్లా") - 0.1, one = w(11, "ఒక్కో") - 0.1, n = t < one ? 0 : Math.min(5, 1 + Math.floor((t - one) / 0.6));
   return <>
-    <Panel y={LOW} w={540} h={500} q={p(t, a, 0.5)} dashed={t < tr} icon="index" title="plan tree" size={52} tone={t > tr ? K.ok : K.ink}>
+    <Panel y={LOW} w={540} h={500} q={p(t, a, 0.5)} dashed={t < tr} icon="index" title="plan tree (example)" size={46} tone={t > tr ? K.ok : K.ink}>
       <Later at={tr} x={26} y={102} w={480} h={112} tone={PROC} solid={t > nd && t < ask} size={56} ghost="node">Limit</Later><Later at={tr + 0.3} x={26} y={362} w={480} h={112} tone={PROC} solid={t > nd} size={56} ghost="node">Index Scan</Later>
       <Wire pts={[[130, 220], [130, 354]]} draw={p(t, ask, 0.4)} color={K.ink} w={11} arrow /><Txt x={152} y={258} size={40} weight={720} o={p(t, ask, 0.3)}>next?</Txt>
       <Wire pts={[[400, 356], [400, 222]]} draw={p(t, one, 0.4)} color={K.ok} w={11} arrow /><Txt x={278} y={258} w={104} size={40} weight={720} align="right" color={K.ok} o={p(t, one, 0.3)}>1 row</Txt>
@@ -247,8 +248,8 @@ const Tip: React.FC = () => {
   return (
     <World a={T.tip} b={T.warn} cam={calm(T.tip, G.ex, G.hit)} from="right">
       <Panel y={TOP} w={WIDE} h={524}>
-        <Box x={28} y={28} w={452} h={190} size={62} tone={t > G.slow ? BAD : undefined} dashed={t < G.slow} q={pop(t, T.tip + 0.15, 0.4)}><Ico n="clock" size={100} color={t > G.slow ? K.bad : K.faint} sw={2} />{t > G.slow ? "slow query" : "query"}</Box>
-        <Box x={510} y={28} w={452} h={190} size={62} tone={no ? INK : undefined} dashed={!no} q={pop(t, T.tip + 0.3, 0.4)}>{no ? <><Icon n="x" size={96} color={K.bad} sw={3.2} />don't guess</> : "guess?"}</Box>
+        <Box x={28} y={28} w={452} h={190} size={57} tone={t > G.slow ? BAD : undefined} dashed={t < G.slow} q={pop(t, T.tip + 0.15, 0.4)}><Ico n="clock" size={100} color={t > G.slow ? K.bad : K.faint} sw={2} />{t > G.slow ? "slow query" : "query"}</Box>
+        <Box x={510} y={28} w={452} h={190} size={62} tone={no ? INK : undefined} dashed={!no} q={pop(t, T.tip + 0.3, 0.4)} style={{ fontSize: 57 }}>{no ? <><Icon n="x" size={84} color={K.bad} sw={3.2} />don't guess</> : "guess?"}</Box>
         <Abs x={28} y={246} w={934} h={242} style={{ background: e ? K.term : K.soft, border: `4px ${e ? "solid" : "dashed"} ${e ? K.term : GREY}`, borderRadius: 34, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6, fontFamily: e ? MONO : SANS, fontWeight: 700, color: e ? "#fff" : K.faint, whiteSpace: "pre", transform: `scale(${e ? mix(0.9, 1, pop(t, G.ex, 0.45)) : 1})` }}><span style={{ fontSize: 58 }}>{e ? "EXPLAIN (ANALYZE, BUFFERS)" : "measure with what?"}</span>{e ? <span style={{ fontSize: 50, color: "#9aa6b5" }}>SELECT ...;</span> : null}</Abs>
       </Panel>
       <Panel y={LOW + 8} h={318} q={p(t, T.tip + 0.3, 0.5)} dashed={t < G.plan} icon="bulb" title={t > G.plan ? "1. the plan" : "look at what?"} size={60} tone={t > G.plan ? K.ok : K.ink}>
@@ -272,11 +273,11 @@ const Warn: React.FC = () => {
         <Abs x={0} y={186} w={992} h={120} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 22, fontFamily: SANS, fontSize: 70, fontWeight: 790, letterSpacing: -2, color: r ? K.bad : K.faint }}><Ico n="bolt" size={94} color={r ? K.bad : K.faint} sw={2.2} />{r ? "it really runs!" : "does it really run?"}</Abs>
         {([["UPDATE", V.up], ["DELETE", V.de]] as [string, number][]).map(([s, at], i) => <Later key={s} at={at} x={30 + i * 476} y={322} w={456} h={166} tone={BAD} solid col gap={0} size={66} mono ghost="which are risky?">{s}<span style={{ fontFamily: SANS, fontSize: 42, fontWeight: 660 }}>changes real data</span></Later>)}
       </Panel>
-      {row(LOW + 8, V.be, "BEGIN;", INK, "open a transaction", "how to stay safe?")}
+      {row(LOW + 8, V.be, "BEGIN;", INK, "open a transaction", "what goes before it?")}
       <Wire pts={[[485, LOW + 162], [485, LOW + 188]]} draw={p(t, V.be + 0.3, 0.3)} color={K.ink} w={11} />
-      <Later at={V.be + 0.45} x={L} y={LOW + 194} w={SAFE} h={290} tone={BAD} mono col gap={10} size={50} ghost="?"><span>EXPLAIN (ANALYZE, BUFFERS)</span><span>DELETE FROM orders</span><span>WHERE id = 42;</span></Later>
+      <Later at={V.real + 0.45} x={L} y={LOW + 194} w={SAFE} h={290} tone={BAD} mono col gap={10} size={50} ghost="which statement?"><span>EXPLAIN (ANALYZE, BUFFERS)</span><span>DELETE FROM orders</span><span>WHERE id = 42;</span></Later>
       <Wire pts={[[485, LOW + 488], [485, LOW + 514]]} draw={p(t, V.ro - 0.1, 0.3)} color={K.ink} w={11} />
-      {row(LOW + 520, V.ro, "ROLLBACK;", PROC, "undo the change", "?")}
+      {row(LOW + 520, V.ro, "ROLLBACK;", PROC, "undo the change", "and after it?")}
     </World>
   );
 };

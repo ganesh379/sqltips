@@ -95,3 +95,7 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Look at stills about 1 s after each scene starts: that is where empty panels show up.
 - Ep 3: 2,080 characters gave 164 s. Ep003.tsx has a map of the whole server (`Map_`: client, postmaster, backends, shared buffers, helpers,
   files) that fills up part by part, and `Later` (a box that stands dashed and grey until its moment, then pops in). Reuse both.
+- Ep 4: 2,150 characters gave 169 s. `src/studio-te/parts.tsx` now holds the shared pieces (`Box`, `Later`, `Stage`, `Dot`, `Dark`, `calm`, tones,
+  `TitlePage`, `Closing`): import them instead of copying. Ep004.tsx has `ErrStage` (a word loses a letter, then the real psql error) and a map of the
+  query steps (`Map_`). Give every lower panel a grey "?" version from its first second. `tsc` stops on unused imports.
+- First clone in a run: use the Quick start lines above, never the plain clone in the prompt (it times out after 2 minutes).
