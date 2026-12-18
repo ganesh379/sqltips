@@ -197,7 +197,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain checkpoint triggers, dirty buffers, checkpoint completion and tuning trade-offs.
   - Format: Timeline animation · Level: Intermediate
   - Hook: Why does PostgreSQL periodically flush data pages?
-- [ ] Ep 046 | 2026-12-19 | Background Writer vs Checkpointer
+- [x] Ep 046 | 2026-12-19 | Background Writer vs Checkpointer (posted 2026-12-19 13:00, Buffer 6b24cbad87fe2d6a446e04fd)
   - Objective: Differentiate their responsibilities and avoid outdated simplifications; show relevant stats views.
   - Format: Process comparison · Level: Intermediate
   - Hook: Two background processes, two different jobs.

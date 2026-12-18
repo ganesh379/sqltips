@@ -79,3 +79,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-16 | 13:00 | Instagram | Series Ep 043 | What Happens During an INSERT? | reels/2026-12-16-1300 | 6b20d2cdeb329bc9ebc8d12f | 2026-12-15: video replaced by the Studio-look version (old one: reel_v1.mp4)
 - 2026-12-17 | 13:00 | Instagram | Series Ep 044 | WAL Segments, LSN and pg_wal | reels/2026-12-17-1300 | 6b22243c3bd148c2c9af3cab
 - 2026-12-18 | 13:00 | Instagram | Series Ep 045 | Checkpoints: Purpose and Behavior | reels/2026-12-18-1300 | 6b2377ecb22d0a9fb24d679c
+- 2026-12-19 | 13:00 | Instagram | Series Ep 046 | Background Writer vs Checkpointer | reels/2026-12-19-1300 | 6b24cbad87fe2d6a446e04fd
