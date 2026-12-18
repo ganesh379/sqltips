@@ -1,0 +1,1435 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 42: Auditing with pgAudit",
+ "slug": "postgresql-dba-part-42-pgaudit-auditing",
+ "category": "postgresql",
+ "description": "Set up pgAudit on PostgreSQL 18 on Ubuntu: install, preload, session and object auditing, per-role settings and reading the audit log, with real output.",
+ "focusKeyword": "pgaudit postgresql",
+ "tags": [
+  "postgresql-dba-series",
+  "pgaudit",
+  "auditing",
+  "security",
+  "logging"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-23-logging-slow-queries-auto-explain/",
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/",
+  "/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/"
+ ],
+ "sources": [
+  {
+   "title": "pgAudit README (REL_18_STABLE branch, pgAudit 18.x)",
+   "url": "https://github.com/pgaudit/pgaudit/blob/REL_18_STABLE/README.md"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Client Connection Defaults (shared_preload_libraries)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-client.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Error Reporting and Logging (log_line_prefix, log_connections, log_disconnections, log_statement)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-logging.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER ROLE",
+   "url": "https://www.postgresql.org/docs/18/sql-alterrole.html"
+  },
+  {
+   "title": "PostgreSQL docs (current = 19): Error Reporting and Logging, checked for wording",
+   "url": "https://www.postgresql.org/docs/current/runtime-config-logging.html"
+  }
+ ],
+ "reviewNotes": "Series part 42. Publish Part 41 first (Parts 35-41 are still drafts; the latest live part is 34, so Part 41 is named in the intro without a link). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) with pgAudit 18.1 (postgresql-18-pgaudit 18.1-1.pgdg24.04+1, both from apt.postgresql.org) on Ubuntu 24.04.5 LTS. Documentation followed: pgAudit README on the REL_18_STABLE branch (cloned from github.com/pgaudit/pgaudit) and PostgreSQL 18 docs (/docs/18/: runtime-config-client shared_preload_libraries, runtime-config-logging log_line_prefix / log_connections / log_disconnections / log_statement, sql-alterrole). Note: /docs/current/ now shows PostgreSQL 19, so the /docs/18/ pages were used. Every SQL statement, error and log line in the article is real output from one clean run in the order shown (timestamps and PIDs are from that run); both practice-exercise answers were also tested. Sandbox notes: the Ubuntu archive was blocked, so postgresql-18 and postgresql-18-pgaudit were installed from the PGDG .debs with dpkg (the article's apt-get install command was not run as written) and a stub liburing.so.2 was used with io_method = worker, as in earlier parts. No systemd in the sandbox: restarts and reloads were done with pg_ctlcluster / pg_reload_conf(); the article uses the equivalent systemctl commands for postgresql@18-main. TCP logins used PGPASSWORD, so password prompts are not shown. Points for the editor: (1) Observed behaviour: STATEMENT_ID in the logs started at 1 for the first audited statement even when earlier unaudited statements ran in the same session; the README says IDs are sequential even if some statements are not logged. The article does not explain statement numbering beyond the field table, but you may want to keep an eye on it. (2) The README says that if the extension is dropped and recreated, pgaudit.log must be unset first or an error is raised; in my test DROP EXTENSION / CREATE EXTENSION with pgaudit.log = 'ddl, role' set server-wide raised no error, so the article does not mention it. (3) The ISO 27001 / PCI DSS mention is a general example of audit-driven standards, with no specific clause claimed. (4) logrotate defaults quoted from /etc/logrotate.d/postgresql-common shipped by postgresql-common 297 (weekly, rotate 10, compress). No benchmark numbers on pgAudit overhead are claimed.",
+ "generatedAt": "2026-12-18T12:45:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 42 of the PostgreSQL DBA series. <b>pgAudit</b> is a PostgreSQL extension that writes a detailed audit trail of who ran which statement, on which object, into the normal PostgreSQL server log. On Ubuntu you install the <code class=\"inline-code\">postgresql-18-pgaudit</code> package, add <code class=\"inline-code\">pgaudit</code> to <code class=\"inline-code\">shared_preload_libraries</code>, restart, run <code class=\"inline-code\">CREATE EXTENSION pgaudit</code> and choose what to log with <code class=\"inline-code\">pgaudit.log</code>. By the end of this part you will be able to set up pgAudit on PostgreSQL 18, audit DDL and privilege changes for everyone, audit data changes for chosen users, audit reads of one sensitive column, and find those entries in the log."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Part 41 covered row-level security, which controls which rows a logged-in user may see. Auditing answers the next question an auditor asks: when someone did read or change data, can you prove who it was, when, and exactly what they ran?"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "What pgAudit adds that plain statement logging does not",
+      "items": []
+     },
+     {
+      "content": "How to install pgAudit from the PGDG repository and load it with <code class=\"inline-code\">shared_preload_libraries</code>",
+      "items": []
+     },
+     {
+      "content": "How session auditing works and how to pick statement classes with <code class=\"inline-code\">pgaudit.log</code>",
+      "items": []
+     },
+     {
+      "content": "How to audit only certain users with <code class=\"inline-code\">ALTER ROLE ... SET</code>",
+      "items": []
+     },
+     {
+      "content": "How object auditing logs access to one table or one column through an audit role",
+      "items": []
+     },
+     {
+      "content": "How to read, search and protect the audit log on Ubuntu",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Part 5 (postgresql.conf, reload vs restart), Part 7 (roles and privileges) and Part 23 (logging). pgAudit builds on all three.",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server with PostgreSQL 18 from the PGDG repository, cluster 18 main running on port 5432 (Part 2). In this part the server is called db1.",
+      "items": []
+     },
+     {
+      "content": "Shell access as a sudo user, so you can edit files in /etc/postgresql/18/main/ and run psql as the postgres operating system user.",
+      "items": []
+     },
+     {
+      "content": "Permission to restart PostgreSQL once. Loading pgAudit needs a restart, so on a production server plan it for a maintenance window.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An <b>audit log</b> is a record kept so that someone else, often an auditor or a security team, can later check what happened in the database. Banks, payment companies and anyone following standards such as ISO 27001 or PCI DSS are usually asked to keep one. Think of it as the visitor register at an office gate: it does not stop anyone from entering, but afterwards you can see who came in, when, and where they went."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL already has <code class=\"inline-code\">log_statement</code> (Part 23), which writes the text of statements into the log. That shows what the user typed, not what the database actually did. If a user hides a <code class=\"inline-code\">DROP INDEX</code> inside a <code class=\"inline-code\">DO</code> block built from string pieces, <code class=\"inline-code\">log_statement</code> only shows the <code class=\"inline-code\">DO</code> block. pgAudit hooks into the server while the statement runs, so it logs the real <code class=\"inline-code\">DROP INDEX</code> with the object name, and it classifies every entry (DDL, ROLE, WRITE, READ and so on) so you can filter it."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgAudit has two modes, and you can use both together:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Mode",
+      "What it logs",
+      "Configured with"
+     ],
+     [
+      "Session auditing",
+      "Every statement of the chosen classes, for every user, a database or one role",
+      "pgaudit.log"
+     ],
+     [
+      "Object auditing",
+      "Only SELECT, INSERT, UPDATE and DELETE on tables or columns that an audit role has privileges on",
+      "pgaudit.role plus GRANT to that role"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgAudit is not part of core PostgreSQL. It is a separate open source project with one major version per PostgreSQL release: pgAudit 18.x is the one built for PostgreSQL 18. It is loaded as a shared library when the server starts, which is why <code class=\"inline-code\">shared_preload_libraries</code> and a restart are needed. <code class=\"inline-code\">CREATE EXTENSION pgaudit</code> then adds two <b>event triggers</b> (small hooks that fire after DDL commands) so DDL entries include the object type and name."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every audit entry is a line in the normal server log that starts with <code class=\"inline-code\">AUDIT:</code> followed by comma-separated fields:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Field",
+      "Meaning"
+     ],
+     [
+      "AUDIT_TYPE",
+      "SESSION or OBJECT"
+     ],
+     [
+      "STATEMENT_ID",
+      "Statement number within this session"
+     ],
+     [
+      "SUBSTATEMENT_ID",
+      "Number of a statement run inside the main one, for example from a function or DO block"
+     ],
+     [
+      "CLASS",
+      "READ, WRITE, FUNCTION, ROLE, DDL, MISC or MISC_SET"
+     ],
+     [
+      "COMMAND",
+      "For example ALTER TABLE or SELECT"
+     ],
+     [
+      "OBJECT_TYPE",
+      "TABLE, INDEX, VIEW and so on, when known"
+     ],
+     [
+      "OBJECT_NAME",
+      "Schema-qualified name, for example public.customers"
+     ],
+     [
+      "STATEMENT",
+      "The statement text"
+     ],
+     [
+      "PARAMETER",
+      "Bind parameters if pgaudit.log_parameter is on, otherwise &lt;not logged&gt;"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Who ran the statement, from which address and at what time is not inside the AUDIT fields. That comes from <code class=\"inline-code\">log_line_prefix</code>, so a good prefix is part of a good audit setup."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "What pgAudit cannot promise",
+    "text": "Audit logging is best effort, not transactional. The pgAudit documentation says there is no guarantee that a committed transaction has a matching audit entry if the server crashes or the log disk fills, and a statement can be logged even if its transaction later rolls back. It also states that superusers cannot be audited reliably, because a superuser can change the settings. Keep superuser logins for a small number of named administrators."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Install and load pgAudit",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Install the pgAudit package",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as your sudo user. The PGDG repository you added in Part 2 ships pgAudit as a package named after the PostgreSQL major version."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo apt-get update\nsudo apt-get install -y postgresql-18-pgaudit",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check which version was installed and that PostgreSQL can see the extension files:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "dpkg -l postgresql-18-pgaudit | tail -1\nsudo -u postgres psql -c \"SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name = 'pgaudit';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ii  postgresql-18-pgaudit 18.1-1.pgdg24.04+1 amd64        PostgreSQL Audit Extension\n  name   | default_version | installed_version \n---------+-----------------+-------------------\n pgaudit | 18.1            | \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The package put <code class=\"inline-code\">pgaudit.so</code> in /usr/lib/postgresql/18/lib/ and the extension scripts in /usr/share/postgresql/18/extension/. <code class=\"inline-code\">installed_version</code> is empty because no database has run <code class=\"inline-code\">CREATE EXTENSION</code> yet."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Add pgaudit to shared_preload_libraries and restart",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as your sudo user. Open /etc/postgresql/18/main/postgresql.conf with <code class=\"inline-code\">sudo nano</code> and find <code class=\"inline-code\">shared_preload_libraries</code> near the bottom of the file."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# Before (/etc/postgresql/18/main/postgresql.conf)\n#shared_preload_libraries = ''\t\t# (change requires restart)\n\n# After\nshared_preload_libraries = 'pgaudit'\t\t# (change requires restart)",
+    "caption": "shared_preload_libraries before and after"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The default is empty. If the line already lists other libraries, for example <code class=\"inline-code\">pg_stat_statements</code> from Part 25, keep them and add pgaudit to the comma-separated list: <code class=\"inline-code\">'pg_stat_statements, pgaudit'</code>. The documentation says this parameter can only be set at server start, so a reload is not enough. You can see this before restarting:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT name, setting, pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "           name           | setting | pending_restart \n--------------------------+---------+-----------------\n shared_preload_libraries |         | t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pending_restart</code> is <code class=\"inline-code\">t</code> (true): the file has the new value but the running server still uses the old empty one. Restart the cluster:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart postgresql@18-main\npg_lsclusters\nsudo -u postgres psql -c \"SHOW shared_preload_libraries;\"\nsudo grep 'pgaudit extension initialized' /var/log/postgresql/postgresql-18-main.log | tail -1",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n shared_preload_libraries \n--------------------------\n pgaudit\n(1 row)\n\n2026-12-18 12:37:44.079 UTC [2700] LOG:  pgaudit extension initialized",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The cluster is online, the setting shows <code class=\"inline-code\">pgaudit</code>, and the server log confirms the library was loaded at start."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "",
+    "text": "If you misspell the library name, PostgreSQL will not start at all. The documentation says: if a specified library is not found, the server will fail to start. Always check <code class=\"inline-code\">pg_lsclusters</code> right after the restart, and keep a second terminal open so you can fix the file quickly. To undo, set the line back to its old value and restart again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Create the sample database and the extension",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as the postgres operating system user. Create the roles and the database used in this part. app_user is the application login, report_user is a reporting login, reporting is a group role used for a GRANT example, and auditor is the audit role for object auditing later. auditor has NOLOGIN because nobody ever logs in as it."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE app_user    LOGIN PASSWORD 'App#2026pass';\nCREATE ROLE report_user LOGIN PASSWORD 'Rep#2026pass';\nCREATE ROLE reporting   NOLOGIN;\nCREATE ROLE auditor     NOLOGIN;\nCREATE DATABASE shopdb;",
+    "caption": "Run with: sudo -u postgres psql"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nCREATE ROLE\nCREATE ROLE\nCREATE ROLE\nCREATE DATABASE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Connect to shopdb (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>) and create two small tables with sample data and table privileges:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE customers (\n  customer_id  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  full_name    text NOT NULL,\n  email        text NOT NULL,\n  card_last4   char(4)\n);\n\nCREATE TABLE payments (\n  payment_id   int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  customer_id  int NOT NULL REFERENCES customers,\n  amount       numeric(10,2) NOT NULL,\n  paid_at      timestamptz NOT NULL DEFAULT now()\n);\n\nINSERT INTO customers (full_name, email, card_last4) VALUES\n  ('Asha Rao',    'asha@example.com',   '4242'),\n  ('Vikram Shah', 'vikram@example.com', '1881'),\n  ('Meera Iyer',  'meera@example.com',  '5100');\n\nINSERT INTO payments (customer_id, amount) VALUES\n  (1, 1499.00), (2, 250.50), (3, 999.99), (1, 120.00);\n\nGRANT SELECT, INSERT, UPDATE, DELETE ON customers, payments TO app_user;\nGRANT SELECT ON customers, payments TO report_user;",
+    "caption": "Sample tables in shopdb"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nCREATE TABLE\nINSERT 0 3\nINSERT 0 4\nGRANT\nGRANT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now create the extension in shopdb. The pgAudit documentation says to run <code class=\"inline-code\">CREATE EXTENSION pgaudit</code> before you set <code class=\"inline-code\">pgaudit.log</code>. Run it in every database you want audited."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE EXTENSION pgaudit;\n\\dx pgaudit\nSELECT evtname, evtevent FROM pg_event_trigger ORDER BY evtname;",
+    "caption": "In shopdb, as postgres"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE EXTENSION\n                          List of installed extensions\n  Name   | Version | Default version | Schema |           Description           \n---------+---------+-----------------+--------+---------------------------------\n pgaudit | 18.1    | 18.1            | public | provides auditing functionality\n(1 row)\n\n         evtname         |    evtevent     \n-------------------------+-----------------\n pgaudit_ddl_command_end | ddl_command_end\n pgaudit_sql_drop        | sql_drop\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Version 18.1 is installed, and the two event triggers that pgAudit uses for DDL are in place. Nothing is audited yet, because <code class=\"inline-code\">pgaudit.log</code> defaults to <code class=\"inline-code\">none</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Session auditing for the whole server",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Choose what to log and set a useful log prefix",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A good first policy, and a common audit requirement, is: log every schema change and every privilege change by anyone, plus every login and logout. Data reads and writes are left out for now because they can produce a huge amount of log."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">pgaudit.log</code> setting takes a comma-separated list of classes. You can subtract a class with a minus sign, for example <code class=\"inline-code\">'all, -misc'</code>."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Class",
+      "What it covers"
+     ],
+     [
+      "READ",
+      "SELECT and COPY when the source is a table or a query"
+     ],
+     [
+      "WRITE",
+      "INSERT, UPDATE, DELETE, TRUNCATE and COPY into a table"
+     ],
+     [
+      "FUNCTION",
+      "Function calls and DO blocks"
+     ],
+     [
+      "ROLE",
+      "GRANT, REVOKE, CREATE / ALTER / DROP ROLE"
+     ],
+     [
+      "DDL",
+      "All DDL not in the ROLE class"
+     ],
+     [
+      "MISC",
+      "Other commands such as DISCARD, FETCH, CHECKPOINT, VACUUM, SET"
+     ],
+     [
+      "MISC_SET",
+      "SET commands such as SET ROLE"
+     ],
+     [
+      "ALL",
+      "All of the above"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as your sudo user, create a separate file in the conf.d folder. Ubuntu's postgresql.conf ends with <code class=\"inline-code\">include_dir = 'conf.d'</code>, so every <code class=\"inline-code\">.conf</code> file there is read. Keeping audit settings in their own file makes them easy to review and easy to remove. Before this step the file does not exist."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tee /etc/postgresql/18/main/conf.d/pgaudit.conf > /dev/null <<'EOF'\n# pgAudit and audit-related logging (PostgreSQL DBA Part 42)\npgaudit.log = 'ddl, role'\npgaudit.log_catalog = off\nlog_line_prefix = '%m [%p] %q%u@%d %h '\nlog_connections = 'authorization'\nlog_disconnections = on\nEOF\nsudo chown postgres:postgres /etc/postgresql/18/main/conf.d/pgaudit.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "What each line does:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Setting",
+      "Default",
+      "What it does here"
+     ],
+     [
+      "pgaudit.log",
+      "none",
+      "Log DDL and ROLE statements from every session"
+     ],
+     [
+      "pgaudit.log_catalog",
+      "on",
+      "off: skip statements where every table is in pg_catalog, which hides the catalog queries psql and GUI tools run all the time"
+     ],
+     [
+      "log_line_prefix",
+      "'%m [%p] ' (Ubuntu ships '%m [%p] %q%u@%d ')",
+      "Adds %h, the client host or IP address, to Ubuntu's prefix of time with milliseconds (%m), process ID (%p), user (%u) and database (%d). %q hides the session fields for background processes"
+     ],
+     [
+      "log_connections",
+      "'' (empty)",
+      "New list form in PostgreSQL 18. authorization logs each successful login with user, database and application name"
+     ],
+     [
+      "log_disconnections",
+      "off",
+      "Logs each logout with the session duration"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Before PostgreSQL 18, <code class=\"inline-code\">log_connections</code> was a simple on/off setting. PostgreSQL 18 still accepts <code class=\"inline-code\">on</code>, which the documentation says equals <code class=\"inline-code\">'receipt, authentication, authorization'</code>. Failed logins are always logged, whatever this setting says."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All of these settings can be applied with a reload. <code class=\"inline-code\">log_connections</code> and <code class=\"inline-code\">log_disconnections</code> take effect for new sessions only."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SELECT name, setting FROM pg_settings WHERE name IN ('pgaudit.log', 'pgaudit.log_catalog', 'log_line_prefix', 'log_connections', 'log_disconnections') ORDER BY name;\"\nsudo -u postgres psql -c \"SELECT name, error FROM pg_file_settings WHERE error IS NOT NULL;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "        name         |       setting       \n---------------------+---------------------\n log_connections     | authorization\n log_disconnections  | on\n log_line_prefix     | %m [%p] %q%u@%d %h \n pgaudit.log         | ddl, role\n pgaudit.log_catalog | off\n(5 rows)\n\n name | error \n------+-------\n(0 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All five values are active and <code class=\"inline-code\">pg_file_settings</code> reports no errors in the configuration files. To undo this step, delete /etc/postgresql/18/main/conf.d/pgaudit.conf and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Run some changes and read the audit log",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as the postgres operating system user, connected to shopdb. Run a few schema and privilege changes. The last one is the trick from the How it works section: a DROP INDEX hidden inside a DO block."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE customers ADD COLUMN phone text;\nCREATE INDEX payments_customer_id_idx ON payments (customer_id);\nGRANT SELECT ON payments TO reporting;\nALTER ROLE app_user PASSWORD 'New#2026pass';\nDO $$\nBEGIN\n  EXECUTE 'DROP INDEX payments_' || 'customer_id_idx';\nEND $$;",
+    "caption": "In shopdb, as postgres"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER TABLE\nCREATE INDEX\nGRANT\nALTER ROLE\nDO",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Then, as your sudo user, connect as app_user over TCP and change a row. app_user is asked for its new password, New#2026pass."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h localhost -U app_user -d shopdb -c \"UPDATE customers SET email = 'asha.rao@example.com' WHERE customer_id = 1;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "UPDATE 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On Ubuntu the server log is /var/log/postgresql/postgresql-18-main.log. The file is owned by postgres and readable by the adm group, so use sudo:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -n 10 /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-18 12:39:14.505 UTC [2971] postgres@shopdb [local] LOG:  connection authorized: user=postgres database=shopdb application_name=psql\n2026-12-18 12:39:14.507 UTC [2971] postgres@shopdb [local] LOG:  AUDIT: SESSION,1,1,DDL,ALTER TABLE,TABLE,public.customers,ALTER TABLE customers ADD COLUMN phone text,<not logged>\n2026-12-18 12:39:14.509 UTC [2971] postgres@shopdb [local] LOG:  AUDIT: SESSION,2,1,DDL,CREATE INDEX,INDEX,public.payments_customer_id_idx,CREATE INDEX payments_customer_id_idx ON payments (customer_id),<not logged>\n2026-12-18 12:39:14.509 UTC [2971] postgres@shopdb [local] LOG:  AUDIT: SESSION,3,1,ROLE,GRANT,TABLE,,GRANT SELECT ON payments TO reporting,<not logged>\n2026-12-18 12:39:14.512 UTC [2971] postgres@shopdb [local] LOG:  AUDIT: SESSION,4,1,ROLE,ALTER ROLE,,,ALTER ROLE app_user PASSWORD <REDACTED>,<not logged>\n2026-12-18 12:39:14.514 UTC [2971] postgres@shopdb [local] LOG:  AUDIT: SESSION,5,1,DDL,DROP INDEX,INDEX,public.payments_customer_id_idx,DROP INDEX payments_customer_id_idx,<not logged>\n2026-12-18 12:39:14.515 UTC [2971] postgres@shopdb [local] LOG:  disconnection: session time: 0:00:00.010 user=postgres database=shopdb host=[local]\n2026-12-18 12:39:14.549 UTC [2973] app_user@shopdb 127.0.0.1 LOG:  connection authorized: user=app_user database=shopdb application_name=psql SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)\n2026-12-18 12:39:14.551 UTC [2973] app_user@shopdb 127.0.0.1 LOG:  disconnection: session time: 0:00:00.009 user=app_user database=shopdb host=127.0.0.1 port=36440",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Read it line by line:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Every line starts with the time, the process ID, <code class=\"inline-code\">user@database</code> and the client (<code class=\"inline-code\">[local]</code> for the Unix socket, <code class=\"inline-code\">127.0.0.1</code> for TCP). That is the prefix you set in Step 4.",
+      "items": []
+     },
+     {
+      "content": "The DDL entries carry the object type and the full name, for example INDEX and public.payments_customer_id_idx. You can search for a table name without reading the SQL.",
+      "items": []
+     },
+     {
+      "content": "The password change is logged as <code class=\"inline-code\">PASSWORD &lt;REDACTED&gt;</code>. pgAudit does not write the new password into the log.",
+      "items": []
+     },
+     {
+      "content": "The DROP INDEX built from string pieces inside the DO block is logged as a real DROP INDEX with the index name. The DO block itself is not logged because the FUNCTION class is not in the list.",
+      "items": []
+     },
+     {
+      "content": "app_user's UPDATE is not logged, because WRITE is not in the server-wide list. Only the login and logout lines appear for that session.",
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">&lt;not logged&gt;</code> at the end is the PARAMETER field, which stays empty unless pgaudit.log_parameter is on.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Compare with log_statement",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To see why pgAudit is safer than <code class=\"inline-code\">log_statement</code> for an audit trail, turn on <code class=\"inline-code\">log_statement = 'ddl'</code> for one session (only superusers can do this) and change a password again. On db1, as postgres, in shopdb:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET log_statement = 'ddl';\nALTER ROLE app_user PASSWORD 'New#2026pass';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -n 3 /var/log/postgresql/postgresql-18-main.log | grep -v disconnection",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-18 12:39:20.584 UTC [2986] postgres@shopdb [local] LOG:  statement: ALTER ROLE app_user PASSWORD 'New#2026pass';\n2026-12-18 12:39:20.587 UTC [2986] postgres@shopdb [local] LOG:  AUDIT: SESSION,1,1,ROLE,ALTER ROLE,,,ALTER ROLE app_user PASSWORD <REDACTED>,<not logged>",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">statement:</code> line from <code class=\"inline-code\">log_statement</code> contains the password in plain text. The documentation warns about exactly this: logged statements might reveal sensitive data and even contain plaintext passwords. The AUDIT line for the same statement hides it. If you use pgAudit, leave <code class=\"inline-code\">log_statement</code> at its default <code class=\"inline-code\">none</code> so you do not log every statement twice. Setting a password from psql with <code class=\"inline-code\">\\password</code>, which sends an already hashed value, is still the better habit (Part 43 covers passwords)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Audit only some users",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Log data changes made by the application login",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Logging every INSERT, UPDATE and DELETE on a busy server can fill the log disk fast. Often the requirement is narrower: record every data change made by one login. pgAudit settings can be set per role with <code class=\"inline-code\">ALTER ROLE ... SET</code>, and they apply at the next login of that role. On db1, as postgres, in shopdb:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER ROLE app_user SET pgaudit.log = 'ddl, role, write';\nALTER ROLE app_user SET pgaudit.log_relation = on;\nALTER ROLE app_user SET pgaudit.log_rows = on;\nSELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'app_user';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER ROLE\nALTER ROLE\nALTER ROLE\n rolname  |                                  rolconfig                                   \n----------+------------------------------------------------------------------------------\n app_user | {\"pgaudit.log=ddl, role, write\",pgaudit.log_relation=on,pgaudit.log_rows=on}\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Setting",
+      "Default",
+      "What it does"
+     ],
+     [
+      "pgaudit.log for app_user",
+      "server value",
+      "Adds WRITE to the server-wide DDL and ROLE classes. A role setting replaces the server value, it does not add to it, so repeat ddl and role"
+     ],
+     [
+      "pgaudit.log_relation",
+      "off",
+      "Writes a separate entry for each table a SELECT or DML statement touches, with its name"
+     ],
+     [
+      "pgaudit.log_rows",
+      "off",
+      "Adds the number of rows read or changed as a last field"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now connect as app_user (from your sudo user's shell) and run two changes, a read, and an attempt to switch auditing off:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h localhost -U app_user -d shopdb \\\n  -c \"SHOW pgaudit.log;\" \\\n  -c \"UPDATE payments SET amount = amount * 1.18 WHERE customer_id = 1;\" \\\n  -c \"DELETE FROM payments WHERE payment_id = 2;\" \\\n  -c \"SELECT count(*) FROM payments;\" \\\n  -c \"SET pgaudit.log = 'none';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   pgaudit.log    \n------------------\n ddl, role, write\n(1 row)\n\nUPDATE 2\nDELETE 1\n count \n-------\n     3\n(1 row)\n\nERROR:  permission denied to set parameter \"pgaudit.log\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "And the log for that session:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo grep 'app_user@shopdb' /var/log/postgresql/postgresql-18-main.log | tail -n 6",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-18 12:39:21.665 UTC [2998] app_user@shopdb 127.0.0.1 LOG:  connection authorized: user=app_user database=shopdb application_name=psql SSL enabled (protocol=TLSv1.3, cipher=TLS_AES_256_GCM_SHA384, bits=256)\n2026-12-18 12:39:21.667 UTC [2998] app_user@shopdb 127.0.0.1 LOG:  AUDIT: SESSION,1,1,WRITE,UPDATE,TABLE,public.payments,UPDATE payments SET amount = amount * 1.18 WHERE customer_id = 1,<not logged>,2\n2026-12-18 12:39:21.668 UTC [2998] app_user@shopdb 127.0.0.1 LOG:  AUDIT: SESSION,2,1,WRITE,DELETE,TABLE,public.payments,DELETE FROM payments WHERE payment_id = 2,<not logged>,1\n2026-12-18 12:39:21.668 UTC [2998] app_user@shopdb 127.0.0.1 ERROR:  permission denied to set parameter \"pgaudit.log\"\n2026-12-18 12:39:21.668 UTC [2998] app_user@shopdb 127.0.0.1 STATEMENT:  SET pgaudit.log = 'none';\n2026-12-18 12:39:21.668 UTC [2998] app_user@shopdb 127.0.0.1 LOG:  disconnection: session time: 0:00:00.010 user=app_user database=shopdb host=127.0.0.1 port=59820",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The UPDATE and DELETE are logged with the table name (from log_relation) and the row counts 2 and 1 at the end (from log_rows). The SELECT is not logged because READ is not in app_user's list. The attempt to turn auditing off failed: pgAudit settings can only be changed by a superuser, and the failed attempt itself is in the log."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To verify for any role, run <code class=\"inline-code\">SELECT rolname, rolconfig FROM pg_roles WHERE rolconfig IS NOT NULL;</code>. To undo, run <code class=\"inline-code\">ALTER ROLE app_user RESET pgaudit.log;</code> (or <code class=\"inline-code\">RESET ALL</code> for every role setting)."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "Role settings are applied only at login. The pgAudit documentation points out that they are not inherited through role membership, and <code class=\"inline-code\">SET ROLE</code> does not change a session's pgAudit settings. If app_user runs <code class=\"inline-code\">SET ROLE</code> to another role, the session keeps app_user's audit settings. Set audit settings on the login roles themselves, not on group roles."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Object auditing for sensitive columns",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Log every read of card_last4",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Sometimes you do not care about all reads, only reads of one sensitive table or column. Object auditing does this through the normal privilege system. You name an <b>audit role</b> with <code class=\"inline-code\">pgaudit.role</code>. Then, whenever any user runs SELECT, INSERT, UPDATE or DELETE that touches a table or column the audit role has that privilege on, pgAudit writes an OBJECT entry. The audit role never logs in; its grants are only a list of what to watch."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as your sudo user, add one line to /etc/postgresql/18/main/conf.d/pgaudit.conf and reload:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"pgaudit.role = 'auditor'\" | sudo tee -a /etc/postgresql/18/main/conf.d/pgaudit.conf\nsudo systemctl reload postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# /etc/postgresql/18/main/conf.d/pgaudit.conf now ends with\nlog_disconnections = on\npgaudit.role = 'auditor'",
+    "caption": "pgaudit.role added (no default)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Then, as postgres in shopdb, grant the audit role SELECT on the one column you want watched, and check the grant:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "GRANT SELECT (card_last4) ON customers TO auditor;\nSELECT grantee, table_name, column_name, privilege_type\n  FROM information_schema.column_privileges\n WHERE grantee = 'auditor';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "GRANT\n grantee | table_name | column_name | privilege_type \n---------+------------+-------------+----------------\n auditor | customers  | card_last4  | SELECT\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now report_user, who has no role-level audit settings, runs four queries:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h localhost -U report_user -d shopdb \\\n  -c \"SELECT full_name, email FROM customers WHERE customer_id = 2;\" \\\n  -c \"SELECT full_name, card_last4 FROM customers WHERE customer_id = 2;\" \\\n  -c \"SELECT count(*) FROM customers WHERE card_last4 LIKE '4%';\" \\\n  -c \"SELECT * FROM customers WHERE customer_id = 3;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo grep 'report_user@shopdb.*AUDIT' /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-18 12:39:27.896 UTC [3020] report_user@shopdb 127.0.0.1 LOG:  AUDIT: OBJECT,1,1,READ,SELECT,TABLE,public.customers,\"SELECT full_name, card_last4 FROM customers WHERE customer_id = 2\",<not logged>\n2026-12-18 12:39:27.896 UTC [3020] report_user@shopdb 127.0.0.1 LOG:  AUDIT: OBJECT,2,1,READ,SELECT,TABLE,public.customers,SELECT count(*) FROM customers WHERE card_last4 LIKE '4%',<not logged>\n2026-12-18 12:39:27.897 UTC [3020] report_user@shopdb 127.0.0.1 LOG:  AUDIT: OBJECT,3,1,READ,SELECT,TABLE,public.customers,SELECT * FROM customers WHERE customer_id = 3,<not logged>",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Three of the four queries were logged. The first query read only full_name and email, so it was not. The second reads card_last4 directly, the third uses it only in the WHERE clause, and the fourth reads it through <code class=\"inline-code\">SELECT *</code>. All three touch the column, so all three are logged. That is exactly what an auditor wants: you cannot read the card column without leaving a trace."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To watch more objects, grant more privileges to auditor, for example <code class=\"inline-code\">GRANT DELETE ON payments TO auditor;</code> to log every DELETE on payments. To stop watching, <code class=\"inline-code\">REVOKE</code> the privilege. Remember that new tables are not watched until you grant on them. Check the list regularly with <code class=\"inline-code\">\\dp</code> in psql."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "Object auditing only covers SELECT, INSERT, UPDATE and DELETE. TRUNCATE is not included, so if you need it, add the WRITE class to session auditing for the roles that could run it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Search and protect the audit log",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Find audit entries with grep",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because every entry has fixed fields, plain <code class=\"inline-code\">grep</code> goes a long way. On db1, as your sudo user:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Everything that touched the customers table\nsudo grep 'AUDIT: .*public\\.customers' /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-18 12:39:14.507 UTC [2971] postgres@shopdb [local] LOG:  AUDIT: SESSION,1,1,DDL,ALTER TABLE,TABLE,public.customers,ALTER TABLE customers ADD COLUMN phone text,<not logged>\n2026-12-18 12:39:27.896 UTC [3020] report_user@shopdb 127.0.0.1 LOG:  AUDIT: OBJECT,1,1,READ,SELECT,TABLE,public.customers,\"SELECT full_name, card_last4 FROM customers WHERE customer_id = 2\",<not logged>\n2026-12-18 12:39:27.896 UTC [3020] report_user@shopdb 127.0.0.1 LOG:  AUDIT: OBJECT,2,1,READ,SELECT,TABLE,public.customers,SELECT count(*) FROM customers WHERE card_last4 LIKE '4%',<not logged>\n2026-12-18 12:39:27.897 UTC [3020] report_user@shopdb 127.0.0.1 LOG:  AUDIT: OBJECT,3,1,READ,SELECT,TABLE,public.customers,SELECT * FROM customers WHERE customer_id = 3,<not logged>",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The schema change by postgres and the three column reads by report_user come back together, because both kinds of entry carry the table name in the same field. To list the latest privilege and role changes:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo grep 'AUDIT: SESSION,[0-9]*,[0-9]*,ROLE' /var/log/postgresql/postgresql-18-main.log | tail -n 3",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-18 12:39:21.628 UTC [2993] postgres@shopdb [local] LOG:  AUDIT: SESSION,2,1,ROLE,ALTER ROLE,,,ALTER ROLE app_user SET pgaudit.log_relation = on,<not logged>\n2026-12-18 12:39:21.628 UTC [2993] postgres@shopdb [local] LOG:  AUDIT: SESSION,3,1,ROLE,ALTER ROLE,,,ALTER ROLE app_user SET pgaudit.log_rows = on,<not logged>\n2026-12-18 12:39:27.832 UTC [3015] postgres@shopdb [local] LOG:  AUDIT: SESSION,1,1,ROLE,GRANT,TABLE,,GRANT SELECT (card_last4) ON customers TO auditor,<not logged>",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Notice that the changes you made to the audit setup itself (<code class=\"inline-code\">ALTER ROLE ... SET pgaudit...</code> and the GRANT to auditor) are recorded too. Someone who weakens auditing leaves a trail."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On Ubuntu, the log file is rotated by logrotate using /etc/logrotate.d/postgresql-common, which by default rotates weekly, keeps 10 old files and compresses them. An audit policy usually requires keeping logs longer than that and storing a copy where database administrators cannot edit it. Common approaches are copying the rotated files to a separate log server or adding <code class=\"inline-code\">syslog</code> to <code class=\"inline-code\">log_destination</code> and forwarding from there. Whatever you choose, watch the free space on /var/log: the pgAudit documentation warns that audit logging can generate an enormous volume of log and exhaust disk space."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Clean up the lab",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Remove the lab objects and settings",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "These commands drop a database and roles. Run them only on your lab server, never on a production server where these names might be real."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On db1, as postgres:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER ROLE app_user RESET ALL;\nDROP DATABASE shopdb;\nDROP ROLE app_user, report_user, reporting, auditor;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER ROLE\nDROP DATABASE\nDROP ROLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "As your sudo user, remove the audit settings file and reload, then confirm pgAudit is back to its defaults:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo rm /etc/postgresql/18/main/conf.d/pgaudit.conf\nsudo systemctl reload postgresql@18-main\nsudo -u postgres psql -c \"SHOW pgaudit.log;\" -c \"SHOW log_line_prefix;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pgaudit.log \n-------------\n none\n(1 row)\n\n log_line_prefix  \n------------------\n %m [%p] %q%u@%d \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgAudit is still loaded, which is harmless with <code class=\"inline-code\">pgaudit.log = none</code>. To remove it completely, run <code class=\"inline-code\">DROP EXTENSION pgaudit;</code> in each database that has it, set <code class=\"inline-code\">shared_preload_libraries</code> back to its old value in /etc/postgresql/18/main/postgresql.conf, and restart with <code class=\"inline-code\">sudo systemctl restart postgresql@18-main</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: pgaudit must be loaded via shared_preload_libraries",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You ran CREATE EXTENSION before loading the library:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  pgaudit must be loaded via shared_preload_libraries\nCONTEXT:  SQL statement \"CREATE FUNCTION pgaudit_ddl_command_end()\n\tRETURNS event_trigger\n\tSECURITY DEFINER\n\tSET search_path = pg_catalog, pg_temp\n\tLANGUAGE C\n\tAS '$libdir/pgaudit', 'pgaudit_ddl_command_end'\"\nextension script file \"pgaudit--18.1.sql\", near line 4",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: do Step 2 (add pgaudit to shared_preload_libraries) and <b>restart</b>. A reload leaves <code class=\"inline-code\">pending_restart</code> as true and the error stays."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Server does not start after the change",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "FATAL:  could not access file \"pg_audit\": No such file or directory\npg_ctl: could not start server",
+    "caption": "Error in /var/log/postgresql/postgresql-18-main.log"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: the library name is wrong (here pg_audit instead of pgaudit) or the package for this major version is not installed. Correct /etc/postgresql/18/main/postgresql.conf, check <code class=\"inline-code\">ls /usr/lib/postgresql/18/lib/pgaudit.so</code>, and start the cluster again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: permission denied to set parameter \"pgaudit.log\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A non-superuser tried to change an audit setting. This is pgAudit working as designed. If an application needs different settings, a superuser sets them with ALTER ROLE or ALTER DATABASE."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Nothing is logged for a user",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Check four things: the user logged in again after you ran <code class=\"inline-code\">ALTER ROLE ... SET</code>; the setting is on the login role and not on a group role it belongs to; the statement's class is in that role's list (a role-level list replaces the server one); and you created the extension in that database. <code class=\"inline-code\">SHOW pgaudit.log;</code> in the user's own session tells you what is really active."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The log disk fills up",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Turning on <code class=\"inline-code\">pgaudit.log = 'all'</code> or READ for every user on a busy system writes every query into text files. Audit narrowly: DDL and ROLE for everyone, WRITE for chosen logins, and object auditing for sensitive tables. Test the volume in a staging system first and alert on /var/log free space."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Task 1: Configure auditing so that every DELETE on payments, by any user, is logged, without logging any other DML. Then delete one row as app_user after resetting its role settings, and find the entry.",
+      "items": []
+     },
+     {
+      "content": "Task 2: Make the server log every function call and DO block, in addition to DDL and ROLE, and confirm that both the DO block and the statement inside it now appear.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answers",
+    "text": "Task 1: with <code class=\"inline-code\">pgaudit.role = 'auditor'</code> active, run <code class=\"inline-code\">GRANT DELETE ON payments TO auditor;</code> and <code class=\"inline-code\">ALTER ROLE app_user RESET ALL;</code>. After a new login, <code class=\"inline-code\">DELETE FROM payments WHERE payment_id = 3;</code> produces an <code class=\"inline-code\">AUDIT: OBJECT,...,WRITE,DELETE,TABLE,public.payments,...</code> line; find it with <code class=\"inline-code\">sudo grep 'OBJECT.*DELETE' /var/log/postgresql/postgresql-18-main.log</code>. Task 2: set <code class=\"inline-code\">pgaudit.log = 'ddl, role, function'</code> in /etc/postgresql/18/main/conf.d/pgaudit.conf and reload. The DO block is then logged as substatement 1 with class FUNCTION and the inner statement as substatement 2 of the same statement ID."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Install pgAudit for PostgreSQL 18 (PGDG)\nsudo apt-get install -y postgresql-18-pgaudit\n\n# Load the library: set shared_preload_libraries = 'pgaudit' in /etc/postgresql/18/main/postgresql.conf, then restart\nsudo systemctl restart postgresql@18-main\nsudo -u postgres psql -c \"SHOW shared_preload_libraries;\"\n\n# Create the extension in each audited database\nsudo -u postgres psql -d shopdb -c \"CREATE EXTENSION pgaudit;\"\n\n# Server-wide session auditing and login logging\nsudo tee /etc/postgresql/18/main/conf.d/pgaudit.conf > /dev/null <<'EOF'\npgaudit.log = 'ddl, role'\npgaudit.log_catalog = off\nlog_line_prefix = '%m [%p] %q%u@%d %h '\nlog_connections = 'authorization'\nlog_disconnections = on\npgaudit.role = 'auditor'\nEOF\nsudo systemctl reload postgresql@18-main\n\n# Audit data changes for one login (applies at its next login)\nsudo -u postgres psql -c \"ALTER ROLE app_user SET pgaudit.log = 'ddl, role, write';\"\nsudo -u postgres psql -c \"ALTER ROLE app_user SET pgaudit.log_relation = on;\"\n\n# Object auditing: watch reads of one column\nsudo -u postgres psql -d shopdb -c \"GRANT SELECT (card_last4) ON customers TO auditor;\"\n\n# Search the audit log\nsudo grep 'AUDIT: .*public\\.customers' /var/log/postgresql/postgresql-18-main.log\n\n# Check role-level settings\nsudo -u postgres psql -c \"SELECT rolname, rolconfig FROM pg_roles WHERE rolconfig IS NOT NULL;\"\n\n# Undo\nsudo -u postgres psql -c \"ALTER ROLE app_user RESET ALL;\"\nsudo rm /etc/postgresql/18/main/conf.d/pgaudit.conf\nsudo systemctl reload postgresql@18-main",
+    "caption": "Every command from this part, in order"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "pgAudit 18.x is installed from PGDG as postgresql-18-pgaudit",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "pgaudit is in shared_preload_libraries and the server was restarted (pending_restart is false)",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "CREATE EXTENSION pgaudit was run in every audited database, before setting pgaudit.log",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Server-wide session auditing logs DDL and ROLE; log_line_prefix includes user, database and client address",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "log_connections = 'authorization' and log_disconnections = on record every login and logout",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Data changes are audited only for the logins that need it, with ALTER ROLE ... SET",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Sensitive tables or columns are watched with object auditing through the auditor role",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Superuser access is limited, log retention meets the audit policy, and /var/log free space is monitored",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 43 we cover password policy, SCRAM and secrets handling: how to store, rotate and protect the passwords your roles use."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your PostgreSQL log shows a DO block. pgAudit shows the DROP INDEX hidden inside it, with the index name.\n\nPart 42 of my PostgreSQL DBA series sets up pgAudit on PostgreSQL 18, every step tested:\n\n→ Install postgresql-18-pgaudit, add pgaudit to shared_preload_libraries and restart. A reload is not enough, and CREATE EXTENSION fails until you restart.\n→ pgaudit.log = 'ddl, role' logs every schema and privilege change, with object type and full name in fixed fields you can grep.\n→ ALTER ROLE app_user SET pgaudit.log = 'ddl, role, write' audits data changes for one login only. Normal users get \"permission denied\" if they try to switch it off.\n→ Object auditing: GRANT SELECT (card_last4) ON customers TO auditor, and every query that touches that column is logged, even SELECT *.\n→ log_statement writes ALTER ROLE ... PASSWORD in plain text. pgAudit writes PASSWORD <REDACTED>.\n\nWhat does your team audit today: DDL only, or data reads as well?\n\nFollow the series for Part 43: password policy and SCRAM.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #Security",
+  "slides": [
+   {
+    "title": "pgAudit on PostgreSQL 18",
+    "body": "PostgreSQL DBA series Part 42: a tested audit trail on Ubuntu"
+   },
+   {
+    "title": "Load it, then restart",
+    "points": [
+     "Install postgresql-18-pgaudit from PGDG",
+     "Add pgaudit to shared_preload_libraries",
+     "Restart: a reload leaves pending_restart = t",
+     "Then CREATE EXTENSION in each database"
+    ],
+    "code": "-- postgresql.conf\nshared_preload_libraries = 'pgaudit'\n\nCREATE EXTENSION pgaudit;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Session auditing for everyone",
+    "points": [
+     "ddl and role classes: schema and privilege changes",
+     "Object type and name are separate fields",
+     "Add user, database and host to log_line_prefix"
+    ],
+    "code": "pgaudit.log = 'ddl, role'\npgaudit.log_catalog = off\nlog_line_prefix = '%m [%p] %q%u@%d %h '\nlog_connections = 'authorization'",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Audit one login's writes",
+    "body": "A role-level setting replaces the server value and applies at the next login. Only a superuser can change it, so the app cannot switch auditing off.",
+    "code": "ALTER ROLE app_user\n  SET pgaudit.log = 'ddl, role, write';\nALTER ROLE app_user\n  SET pgaudit.log_relation = on;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Watch one sensitive column",
+    "points": [
+     "Set pgaudit.role = 'auditor' (a NOLOGIN role)",
+     "Grant auditor the privilege you want watched",
+     "Any query touching card_last4 is logged, even SELECT *"
+    ],
+    "code": "GRANT SELECT (card_last4)\n  ON customers TO auditor;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "What pgAudit cannot promise",
+    "points": [
+     "Logging is best effort, not transactional",
+     "Superusers cannot be audited reliably",
+     "Audit narrowly or the log disk fills up"
+    ]
+   }
+  ]
+ }
+}
