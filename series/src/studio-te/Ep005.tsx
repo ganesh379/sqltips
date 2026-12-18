@@ -3,9 +3,9 @@
 // Blue = the postmaster. Green = backend processes (one per connection). Orange = helper processes. Red = kill -9 and the crash.
 import React from "react";
 import words from "../../../youtube/ep005/words.json";
-import { Abs, CurKey, Ico, Icon, K, MONO, Meta, SANS, Sfx, Te, Term, TermPage, Txt, Wire, WordT, World, clickSfx, clock, mix, on, p, pop, typingSfx, useT } from "./kit";
+import { Abs, CurKey, Ico, Icon, K, MONO, Meta, SANS, Sfx, Te, Term, TermPage, Txt, Wire, WordT, World, clickSfx, clock, mix, p, pop, typingSfx, useT } from "./kit";
 import { L, LOW, Panel, Pill, SAFE, StudioFull, TOP, WIDE } from "./full";
-import { BAD, Box, Closing, DATA, Dark, Dot, GREY, INK, Later, PROC, Stage, TitlePage, WAL as HELP, calm } from "./parts";
+import { BAD, Box, Closing, DATA, Dark, Dot, INK, Later, PROC, Stage, TitlePage, WAL as HELP, calm } from "./parts";
 
 const W = words as WordT[][];
 const { l, w } = clock(W);
@@ -28,7 +28,7 @@ const Hook: React.FC = () => {
 
 // ===== 2. Title =====
 const Title: React.FC = () => {
-  const t = useT(), pr = w(1, "process"), mp = w(1, "map");
+  const t = useT(), pr = w(1, "series") + 0.2, mp = w(1, "map");
   const K3: [string, string, number][] = [["flag", "postmaster", pr], ["cpu", "backends", pr + 0.35], ["loop", "helpers", pr + 0.7]];
   return (
     <TitlePage a={T.title} b={T.board} cam={calm(T.title, w(1, "series"), mp)} ep={5} phase="FOUNDATIONS" title={["PostgreSQL", "processes"]} size={132} at={w(1, "PostgreSQL")} ruleAt={w(1, "series")}>
@@ -58,7 +58,7 @@ const Map_: React.FC<{ at: MapAt; hot?: string; crash?: Crash; ended?: number; w
     <Wire pts={[[242, TOP + 75], [266, TOP + 75]]} draw={p(t, at.ba, 0.3)} color={K.ok} w={9} arrow /><Wire pts={[[242, TOP + 245], [266, TOP + 245]]} draw={p(t, at.bb, 0.3)} color={K.ok} w={9} arrow />
     <Later at={at.pm} x={560} y={TOP} w={480} h={120} size={50} tone={DATA} solid={hot === "pm" || !!(crash && t > crash.term && !back)} q={q(at.pm)} ghost="who is in charge?"><Ico n="flag" size={62} color={hot === "pm" || (crash && t > crash.term && !back) ? "#fff" : K.page} sw={2} />{rec && !back ? "recovery" : off ? "reinitializing" : "postmaster"}</Later>
     <Wire pts={[[578, TOP + 124], [578, TOP + 245], [536, TOP + 245]]} draw={p(t, at.bb - 0.3, 0.4)} color={K.page} w={8} dashed arrow />
-    {HN.map((n, i) => { const x = 600 + (i % 2) * 226, y = TOP + 140 + Math.floor(i / 2) * 60, a = at.help[i], u = up(a); return off ? <Box key={n} x={x} y={y} w={212} h={50} r={16} size={31} tone={BAD} dashed>{n}</Box> : <Box key={n} x={x} y={y} w={212} h={50} r={16} size={31} dashed={!u} tone={u ? HELP : undefined} solid={hot === n} q={q(a)}>{u ? n : "?"}</Box>; })}
+    {HN.map((n, i) => { const x = 600 + (i % 2) * 226, y = TOP + 140 + Math.floor(i / 2) * 60, a = at.help[i], u = up(a); return off && u ? <Box key={n} x={x} y={y} w={212} h={50} r={16} size={31} tone={BAD} dashed>{n}</Box> : <Box key={n} x={x} y={y} w={212} h={50} r={16} size={31} dashed={!u} tone={u ? HELP : undefined} solid={hot === n} q={q(a)}>{u ? n : "?"}</Box>; })}
     <Later at={at.shm} x={270} y={TOP + 338} w={770} h={80} r={26} size={40} tone={off ? BAD : INK} q={q(at.shm)} solid={hot === "shm"} ghost="how do they talk?"><Ico n="mem" size={52} color={hot === "shm" ? "#fff" : off ? K.bad : K.ink} sw={2} />shared memory + semaphores</Later>
     <Later at={at.rep} x={L} y={TOP + 434} w={480} h={90} r={26} size={40} tone={PROC} solid={hot === "rep"} ghost="replication?"><Ico n="send" size={50} color={hot === "rep" ? "#fff" : K.ok} sw={2} />walsender<span style={{ fontSize: 31, fontWeight: 650 }}>(primary)</span></Later>
     {up(at.par) ? <Abs x={540} y={TOP + 434} w={500} h={90} style={{ borderRadius: 26, background: K.walBg, border: `4px solid ${K.wal}`, display: "flex", alignItems: "center", gap: 9, padding: "0 18px", transform: `scale(${mix(0.8, 1, pop(t, at.par, 0.45))})` }}>
@@ -127,7 +127,7 @@ const Board: React.FC = () => {
 };
 
 // ===== 4. Real ps output, local PostgreSQL 16 test server (2026-12-19), output trimmed =====
-const PS = { cmd: w(6, "Linux") - 0.2, out: w(6, "list") + 0.1, pm: w(7, "postmaster") - 0.1, op: w(7, "options") - 0.1, bg: w(8, "background") - 0.1, two: w(8, "launchers") - 0.1, cl: w(9, "client") - 0.1, us: w(9, "User") - 0.1, db: w(9, "database") - 0.1, ho: w(9, "host") - 0.1, ac: w(9, "activity") - 0.1, idle: w(9, "idle") - 0.1 };
+const PS = { cmd: w(6, "Linux") - 0.2, out: w(6, "list") + 0.1, pm: w(7, "postmaster") - 0.1, op: w(7, "options") - 0.1, bg: w(8, "background", 0) - 0.1, two: w(8, "launchers") - 0.1, cl: w(9, "client") - 0.1, us: w(9, "User") - 0.1, db: w(9, "database") - 0.1, ho: w(9, "host") - 0.1, ac: w(9, "activity") - 0.1, idle: w(9, "idle") - 0.1 };
 const HL = ["checkpointer", "background writer", "walwriter", "autovacuum launcher", "logical replication launcher"];
 const psPages: TermPage[] = [{ from: T.ps, to: 999, lines: [
   { t: PS.cmd, pr: "$ ", s: "ps -u postgres -o cmd", cps: 18 }, { t: PS.out, k: "out", s: "CMD" }, { t: PS.out + 0.1, k: "out", s: ".../16/bin/postgres -D .../16/main ..." },
@@ -176,7 +176,7 @@ const Vary3: React.FC = () => {
   const t = useT(), a = l(12) - 0.1;
   return <>
     <Later at={V.ar} x={L} y={LOW} w={SAFE} h={140} tone={HELP} solid size={64} ghost="the archiver?"><Ico n="disk" size={80} color="#fff" sw={2} />archiver</Later>
-    <Later at={V.on} x={L} y={LOW + 160} w={420} h={150} tone={INK} size={42} mono col gap={0} ghost="1?"><span style={{ fontFamily: SANS, fontSize: 32, fontWeight: 660 }}>step 1</span>archive_mode = on</Later>
+    <Later at={V.on} x={L} y={LOW + 160} w={420} h={150} tone={INK} size={36} mono col gap={0} ghost="1?"><span style={{ fontFamily: SANS, fontSize: 32, fontWeight: 660 }}>step 1</span>archive_mode = on</Later>
     <Wire pts={[[466, LOW + 235], [500, LOW + 235]]} draw={p(t, V.rs - 0.2, 0.3)} color={K.ink} w={11} arrow />
     <Later at={V.rs} x={510} y={LOW + 160} w={420} h={150} tone={INK} size={50} col gap={0} ghost="2?"><span style={{ fontSize: 32, fontWeight: 660 }}>step 2</span>restart</Later>
     <Dark y={LOW + 332} h={180} size={34} q={pop(t, a + 0.2, 0.45)} lines={[{ t: a + 0.2, pr: "$ ", s: "ps -u postgres -o cmd | grep -i archiv" }, { t: V.see, s: "postgres: 16/main: archiver", c: "#ffb37a" }]} />
@@ -281,8 +281,8 @@ const Take: React.FC = () => {
         <Later at={Y5.con} x={34} y={110} w={924} h={170} tone={PROC} solid size={70}>1 connection = 1 process</Later>
         <Later at={Y5.par} x={34} y={306} w={924} h={180} tone={HELP} col gap={2} size={58}><span>1 parallel worker</span><span style={{ fontSize: 46, fontWeight: 660, color: K.ink, opacity: p(t, Y5.ab, 0.3) }}>≈ the cost of another session</span></Later>
       </Panel>
-      <Panel y={LOW + 8} h={674} q={p(t, T.take + 0.3, 0.5)} icon="cpu" title="processes on the server" size={50} right={<Pill s={`${t > Y5.par + 0.6 ? 5 : t > Y5.con ? 3 : 0} processes`} bg={K.ink} size={38} show={pop(t, Y5.con, 0.4)} />}>
-        {Array.from({ length: 6 }, (_, i) => { const par = i >= 3, at = par ? Y5.par + (i - 3) * 0.3 : Y5.con + i * 0.25, h = t > at && i < 5; return <Box key={i} x={22 + (i % 3) * 282} y={110 + Math.floor(i / 3) * 270} w={266} h={250} col gap={6} dashed={!h} tone={h ? (par ? HELP : PROC) : undefined} solid={h && t > Y5.cost} q={h ? mix(0.6, 1, pop(t, at, 0.4)) : 1} size={40}>{h ? <><Ico n="cpu" size={80} color={t > Y5.cost ? "#fff" : par ? K.wal : K.ok} sw={2} />{par ? "worker" : `session ${i + 1}`}</> : "?"}</Box>; })}
+      <Panel y={LOW + 8} h={674} q={p(t, T.take + 0.3, 0.5)} icon="cpu" title="on the server" size={50} right={<Pill s={`${t > Y5.par + 0.6 ? 6 : t > Y5.con ? 3 : 0} processes`} bg={K.ink} size={38} show={pop(t, Y5.con, 0.4)} />}>
+        {Array.from({ length: 6 }, (_, i) => { const par = i >= 3, at = par ? Y5.par + (i - 3) * 0.3 : Y5.con + i * 0.25, h = t > at; return <Box key={i} x={22 + (i % 3) * 282} y={110 + Math.floor(i / 3) * 270} w={266} h={250} col gap={6} dashed={!h} tone={h ? (par ? HELP : PROC) : undefined} solid={h && t > Y5.cost} q={h ? mix(0.6, 1, pop(t, at, 0.4)) : 1} size={40}>{h ? <><Ico n="cpu" size={80} color={t > Y5.cost ? "#fff" : par ? K.wal : K.ok} sw={2} />{par ? "worker" : `session ${i + 1}`}</> : "?"}</Box>; })}
       </Panel>
     </World>
   );
