@@ -1,2 +1,2 @@
 // Written by studio/studio.sh: the episode being built.
-export { Ep045 as Episode, META } from "./Ep045";
+export { Ep046 as Episode, META } from "./Ep046";
