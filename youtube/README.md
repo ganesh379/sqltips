@@ -99,3 +99,13 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   `TitlePage`, `Closing`): import them instead of copying. Ep004.tsx has `ErrStage` (a word loses a letter, then the real psql error) and a map of the
   query steps (`Map_`). Give every lower panel a grey "?" version from its first second. `tsc` stops on unused imports.
 - First clone in a run: use the Quick start lines above, never the plain clone in the prompt (it times out after 2 minutes).
+- Ep 5: 2,094 characters gave 165 s (voice), 167.8 s video. Ep005.tsx has a process map (`Map_`: clients, backends, postmaster with
+  helper chips, shared memory, walsender, parallel worker pool) with crash and "ended" states. A local PostgreSQL 16 is installed in the
+  run container (`pg_ctlcluster 16 main start`): real ps / pg_stat_activity / kill -9 / pg_terminate_backend output came from it
+  (youtube/ep005/terminal.txt). Debian shows `postgres: 16/main: checkpointer` (cluster_name). As a plain role, pg_stat_activity hides
+  backend_type of other users' processes, so query as postgres.
+- The English scripts can be slightly loose: "autovacuum launcher runs only when autovacuum is on" ignores the anti-wraparound start;
+  say "depends on the setting". Check each claim before voicing.
+- align_te.py put a line's second sentence 0.8 s late without a "weak match" warning (Ep 5 line 22). `ffmpeg -af silencedetect=n=-35dB:d=0.2`
+  on the line shows the real pauses.
+- The plain clone also worked with `--depth 1 --filter=blob:limit=20m` and a 10-minute timeout (4.4 GB); the sparse Quick start is still faster.

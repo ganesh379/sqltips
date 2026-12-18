@@ -6,3 +6,4 @@
 | 2026-12-17 | 19:00 | 2 | Database vs DBMS vs SQL | 6b21aee01392dd0f2a7f80c1 |
 | 2026-12-18 | 19:00 | 3 | PostgreSQL Architecture: The Big Picture | 6b22ff3f005983dca76dc925 |
 | 2026-12-19 | 19:00 | 4 | What Happens When You Run SELECT? | 6b2452041944729d888a2085 |
+| 2026-12-20 | 19:00 | 5 | PostgreSQL Processes: Postmaster, Backend and Workers | 6b25a1f2a59049041a606d8b |
