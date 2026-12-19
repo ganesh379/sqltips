@@ -42,6 +42,7 @@ const MORE: Record<string, string> = {
   shield: "M12 3l8 3v6c0 5-3.5 8-8 9.2C7.5 20 4 17 4 12V6z", user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4.5 3.6-7 8-7s8 2.5 8 7",
   gauge: "M4.5 18a9 9 0 1 1 15 0M12 14l4-5", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3", loop: "M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4",
   grow: "M4 18l6-6 4 4 7-9M21 12V7h-5", copy: "M8 8h12v12H8zM4 16V4h12", broom: "M14 3l-4 9M6 12h9l2 9H4z", bars: "M5 20V11M12 20V5M19 20v-6",
+  folder: "M3 6.5h6.5l2 2.2H21V19H3z", table: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9",
 };
 export const Ico: React.FC<{ n: string; size?: number; color?: string; sw?: number }> = ({ n, size = 34, color = K.ink, sw = 1.9 }) =>
   MORE[n] ? <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" style={{ flex: "none" }}><path d={MORE[n]} /></svg> : <Icon n={n} size={size} color={color} sw={sw} />;
