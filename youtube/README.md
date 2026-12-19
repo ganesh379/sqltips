@@ -109,3 +109,9 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - align_te.py put a line's second sentence 0.8 s late without a "weak match" warning (Ep 5 line 22). `ffmpeg -af silencedetect=n=-35dB:d=0.2`
   on the line shows the real pauses.
 - The plain clone also worked with `--depth 1 --filter=blob:limit=20m` and a 10-minute timeout (4.4 GB); the sparse Quick start is still faster.
+- Ep 6: 2,074 characters gave 168.3 s (many spelled terms: app D-B, report D-B, init D-B, F-D-W), 170.4 s video. Stay near 2,000 when
+  the script has many such names. Ep006.tsx has a hierarchy map (`Map_`: instance bar, cluster box with PGDATA and global chips,
+  appdb with public and billing schemas, default databases, reportdb) with `fx` states: connected, blocked (red X), ok (green check),
+  fdw, shared WAL bar, physical backup frame. `kit.tsx` now has the icons `folder` and `table`. Real psql output: youtube/ep006/terminal.txt.
+- Ep 4 (post 6b2452041944729d888a2085) failed in Buffer with "daily posting limit for this channel has been reached": Ep 3 went out late
+  (07:12 IST on 19 Dec) and Ep 4 was due 19:00 the same day. The task may not edit posts, so Ganesh has to re-queue it in Buffer.
