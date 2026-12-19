@@ -201,7 +201,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Differentiate their responsibilities and avoid outdated simplifications; show relevant stats views.
   - Format: Process comparison · Level: Intermediate
   - Hook: Two background processes, two different jobs.
-- [ ] Ep 047 | 2026-12-20 | Full Page Writes and Torn-Page Protection
+- [x] Ep 047 | 2026-12-20 | Full Page Writes and Torn-Page Protection (posted 2026-12-20 13:00, Buffer 6b26197626775268ff2c7bcf)
   - Objective: Explain first modification after checkpoint and full_page_writes; discuss checksums as a separate mechanism.
   - Format: Page recovery animation · Level: Advanced
   - Hook: How does PostgreSQL protect against torn pages?
