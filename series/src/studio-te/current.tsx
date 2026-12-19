@@ -1,2 +1,2 @@
 // Written by studio/studio_te.sh: the Telugu episode being built.
-export { Ep005 as Episode, META } from "./Ep005";
+export { Ep006 as Episode, META } from "./Ep006";
