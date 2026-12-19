@@ -17,7 +17,7 @@ import sys
 # longer keys are tried first.
 WORDS = {
     # product and tools
-    "PostgreSQL": "Postgres-Q-L", "Postgresql": "Postgres-Q-L", "postgresql": "Postgres-Q-L",
+    "PostgreSQL": "Postgres-Q-L", "ZFS": "Z-F-S", "zstd": "Z-standard", "fpi": "F-P-I", "Postgresql": "Postgres-Q-L", "postgresql": "Postgres-Q-L",
     "POSTGRESQL": "Postgres-Q-L",
     # data type names (ep 9)
     "json": "jay-son", "uuid": "U-U-I-D", "uuidv7": "U-U-I-D version seven", "varchar": "var-char",
