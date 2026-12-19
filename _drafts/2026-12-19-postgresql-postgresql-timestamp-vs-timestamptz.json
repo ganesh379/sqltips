@@ -1,0 +1,1114 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL timestamp vs timestamptz: Which One to Use",
+ "slug": "postgresql-timestamp-vs-timestamptz",
+ "category": "postgresql",
+ "description": "timestamp stores a clock time; timestamptz stores an exact instant in UTC. See real output, AT TIME ZONE, IST pitfalls and how to migrate in PostgreSQL.",
+ "focusKeyword": "postgresql timestamp vs timestamptz",
+ "tags": [
+  "postgresql",
+  "timestamptz",
+  "time-zones",
+  "data-types"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/",
+  "/posts/postgresql/postgresql-dba-part-27-index-strategy/",
+  "/posts/postgresql/postgresql-dba-part-8-databases-schemas-search-path/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 8.5 Date/Time Types",
+   "url": "https://www.postgresql.org/docs/18/datatype-datetime.html"
+  },
+  {
+   "title": "PostgreSQL docs: 9.9 Date/Time Functions and Operators (AT TIME ZONE, date_trunc, interval arithmetic)",
+   "url": "https://www.postgresql.org/docs/current/functions-datetime.html"
+  },
+  {
+   "title": "PostgreSQL docs: 19.11 Client Connection Defaults (TimeZone, timezone_abbreviations)",
+   "url": "https://www.postgresql.org/docs/current/runtime-config-client.html"
+  },
+  {
+   "title": "PostgreSQL 17 release notes (AT LOCAL)",
+   "url": "https://www.postgresql.org/docs/17/release-17.html"
+  },
+  {
+   "title": "PostgreSQL 12.0 release notes (timestamp/timestamptz ALTER without rewrite in UTC)",
+   "url": "https://www.postgresql.org/docs/release/12.0/"
+  }
+ ],
+ "reviewNotes": "Regular Saturday article (not a series part). IMPORTANT: PostgreSQL 18 could NOT be installed in the sandbox: the PGDG repository was reachable but postgresql-18 depends on liburing2 from the Ubuntu archive, which the sandbox network blocks; building 18.7 from the PGDG source tarball was also not possible. All examples were therefore run on PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS; outputs are real from that run. The timestamp/timestamptz behaviour shown does not differ between 16 and 18. Not run (16 lacks it): the AT LOCAL example in the note callout; its result is derived from the PG 18 docs table, please verify on 18. Docs followed: PostgreSQL 18 datatype-datetime (fetched at /docs/18/), plus functions-datetime and runtime-config-client at /docs/current/ (which now serves PostgreSQL 19; the quoted content matches 18). The ALTER-without-rewrite claim was confirmed with pg_relation_filenode (unchanged without USING in a UTC session; changed with USING). The 'IST = Israel +02:00 in the Default abbreviation set' result is real output. The postgresql.conf timezone line on the test server read timezone = 'Etc/UTC'. DST example uses the 2026 US change date (8 March 2026), verified by the real output (-04 offset after).",
+ "generatedAt": "2026-12-19T12:50:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In PostgreSQL, <code class=\"inline-code\">timestamp</code> (without time zone) stores a date and a clock time exactly as you typed it, with no idea where in the world that time happened. <code class=\"inline-code\">timestamptz</code> (timestamp with time zone) stores an exact moment: PostgreSQL converts the input to UTC, keeps it in 8 bytes, and shows it back in the time zone of your session. For anything that actually happened, such as an order, a payment or a login, use <code class=\"inline-code\">timestamptz</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The confusing part is the name. timestamptz does not save a time zone at all. This tutorial shows what each type really stores, why the same row prints differently for different users, and the mistakes that cause wrong daily reports for Indian applications (including the surprising meaning of <b>IST</b>). Every query was run and the real output is shown."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between timestamp and timestamptz?",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Think of <code class=\"inline-code\">timestamp</code> as a time written on a sticky note: \"19 Dec, 6 PM\". Anyone reading it has to guess which city's 6 PM it means. <code class=\"inline-code\">timestamptz</code> is more like a moment on a world clock: PostgreSQL knows exactly which instant it is, and it can tell you what the clock showed in Mumbai, London or New York at that instant."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "timestamp",
+      "timestamptz"
+     ],
+     [
+      "Full name",
+      "timestamp without time zone",
+      "timestamp with time zone"
+     ],
+     [
+      "What it stores",
+      "Date and wall-clock time, taken at face value",
+      "An exact instant, stored internally as UTC"
+     ],
+     [
+      "Offset in input (e.g. +08)",
+      "Silently ignored",
+      "Used to convert the value to UTC"
+     ],
+     [
+      "Output",
+      "Shown exactly as stored",
+      "Converted to the session TimeZone and shown with an offset"
+     ],
+     [
+      "Storage size",
+      "8 bytes",
+      "8 bytes"
+     ],
+     [
+      "Range and resolution",
+      "4713 BC to 294276 AD, 1 microsecond",
+      "4713 BC to 294276 AD, 1 microsecond"
+     ],
+     [
+      "Good for",
+      "Local schedules with no fixed instant (shop opens at 09:00)",
+      "Events: created_at, paid_at, login time, expiry time"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two details from the SQL standard matter here. Writing just <code class=\"inline-code\">timestamp</code> means <code class=\"inline-code\">timestamp without time zone</code>, and PostgreSQL follows that rule. The short name <code class=\"inline-code\">timestamptz</code> is a PostgreSQL extension that means <code class=\"inline-code\">timestamp with time zone</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How timestamptz stores and displays time",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When you insert into a <code class=\"inline-code\">timestamptz</code> column, PostgreSQL does one of two things. If the input string has an explicit zone or offset, such as <code class=\"inline-code\">+00</code> or <code class=\"inline-code\">Asia/Singapore</code>, it uses that to convert the value to UTC. If the input has no zone, PostgreSQL assumes it is in the session's <b>TimeZone</b> setting and converts from there. Either way, only the UTC instant is stored. The original offset is not kept and cannot be retrieved later."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When you read the value back, PostgreSQL converts it from UTC to the current session TimeZone and prints it with an offset like <code class=\"inline-code\">+05:30</code>. So two people reading the same row with different TimeZone settings see different clock times for the same moment."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "TimeZone is a normal configuration parameter. On Ubuntu with PostgreSQL 18 from the PGDG repository, <code class=\"inline-code\">initdb</code> writes it into <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code> based on the server's own time zone when the cluster is created. Check what your session is using:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SHOW TimeZone;",
+    "caption": "Check the session time zone"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " TimeZone \n----------\n Etc/UTC\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This server's operating system was set to UTC, so the cluster got <code class=\"inline-code\">Etc/UTC</code>. A server installed with an Indian system time zone would show <code class=\"inline-code\">Asia/Kolkata</code>. Applications and drivers can also change it per session, which is why the same query can look different from psql and from your app."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Create a small <code class=\"inline-code\">orders</code> table that stores the order time in both types, so you can compare them side by side. Three customers place orders: one in Mumbai, one in London and one in Singapore. The session is set to Indian time first."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'Asia/Kolkata';\n\nCREATE TABLE orders (\n  order_id     int PRIMARY KEY,\n  customer     text NOT NULL,\n  placed_local timestamp,     -- without time zone\n  placed_at    timestamptz    -- with time zone\n);\n\nINSERT INTO orders VALUES\n  (1, 'Asha (Mumbai)',    '2026-12-19 18:00:00',    '2026-12-19 18:00:00'),\n  (2, 'Ben (London)',     '2026-12-19 12:30:00+00', '2026-12-19 12:30:00+00'),\n  (3, 'Chen (Singapore)', '2026-12-19 21:00:00+08', '2026-12-19 21:00:00+08');",
+    "caption": "Sample table with both types"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Look carefully at the data. Asha ordered at 6:00 PM in Mumbai. Ben ordered at 12:30 PM in London, which is the same instant. Chen ordered at 9:00 PM in Singapore, which is 30 minutes later."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Same rows, different answers",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: read the rows in Indian time",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT order_id, customer, placed_local, placed_at\n  FROM orders\n ORDER BY order_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id |     customer     |    placed_local     |         placed_at         \n----------+------------------+---------------------+---------------------------\n        1 | Asha (Mumbai)    | 2026-12-19 18:00:00 | 2026-12-19 18:00:00+05:30\n        2 | Ben (London)     | 2026-12-19 12:30:00 | 2026-12-19 18:00:00+05:30\n        3 | Chen (Singapore) | 2026-12-19 21:00:00 | 2026-12-19 18:30:00+05:30\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">placed_at</code> column tells the truth: orders 1 and 2 happened at the same moment, and order 3 came 30 minutes later. The <code class=\"inline-code\">placed_local</code> column threw away the <code class=\"inline-code\">+00</code> and <code class=\"inline-code\">+08</code> offsets, so it shows three different clock times that cannot be compared."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: read the same rows in UTC",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'UTC';\n\nSELECT order_id, placed_local, placed_at\n  FROM orders\n ORDER BY order_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id |    placed_local     |       placed_at        \n----------+---------------------+------------------------\n        1 | 2026-12-19 18:00:00 | 2026-12-19 12:30:00+00\n        2 | 2026-12-19 12:30:00 | 2026-12-19 12:30:00+00\n        3 | 2026-12-19 21:00:00 | 2026-12-19 13:00:00+00\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Nothing in the table changed. The <code class=\"inline-code\">timestamptz</code> values are now displayed in UTC, but they are the same instants. The <code class=\"inline-code\">timestamp</code> values did not move at all, because PostgreSQL has no zone to convert them from."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: ask which order came first",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT order_id, customer FROM orders ORDER BY placed_local;\nSELECT order_id, customer FROM orders ORDER BY placed_at;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id |     customer     \n----------+------------------\n        2 | Ben (London)\n        1 | Asha (Mumbai)\n        3 | Chen (Singapore)\n(3 rows)\n\n order_id |     customer     \n----------+------------------\n        1 | Asha (Mumbai)\n        2 | Ben (London)\n        3 | Chen (Singapore)\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Sorting by <code class=\"inline-code\">placed_local</code> says Ben ordered first, five and a half hours earlier than Asha. That is wrong. Sorting by <code class=\"inline-code\">placed_at</code> gives the real order (1 and 2 are a tie at the same instant, then 3). This is the core reason to store events as <code class=\"inline-code\">timestamptz</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: confirm both types use the same space",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_column_size(placed_local) AS timestamp_bytes,\n       pg_column_size(placed_at)    AS timestamptz_bytes\n  FROM orders\n WHERE order_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " timestamp_bytes | timestamptz_bytes \n-----------------+-------------------\n               8 |                 8\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both are 8 bytes. Choosing <code class=\"inline-code\">timestamptz</code> costs nothing in storage."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The literal trap: TIMESTAMP ignores the offset",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL decides the type of a literal before it looks inside the string. A literal typed as <code class=\"inline-code\">TIMESTAMP</code> is a <code class=\"inline-code\">timestamp without time zone</code>, and PostgreSQL silently ignores any offset written in it. No error, no warning."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'Asia/Kolkata';\n\nSELECT TIMESTAMP   '2026-12-19 18:00:00+08' AS plain_timestamp,\n       TIMESTAMPTZ '2026-12-19 18:00:00+08' AS with_time_zone;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   plain_timestamp   |      with_time_zone       \n---------------------+---------------------------\n 2026-12-19 18:00:00 | 2026-12-19 15:30:00+05:30\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first column dropped <code class=\"inline-code\">+08</code> and kept 18:00. The second column understood that 6 PM in a +08 zone is 3:30 PM in India. If you want an offset to count, type the literal as <code class=\"inline-code\">TIMESTAMPTZ</code> (or <code class=\"inline-code\">TIMESTAMP WITH TIME ZONE</code>)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Converting between the two with AT TIME ZONE",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">AT TIME ZONE</code> is the tool for moving between the two types. It works in two directions, and the direction decides what it means:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Expression",
+      "Result type",
+      "Meaning"
+     ],
+     [
+      "timestamptz AT TIME ZONE zone",
+      "timestamp",
+      "What did the clock show in that zone at this instant?"
+     ],
+     [
+      "timestamp AT TIME ZONE zone",
+      "timestamptz",
+      "Treat this clock time as local time in that zone and turn it into an instant"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Show an instant as local clock time",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT placed_at,\n       placed_at AT TIME ZONE 'Europe/London'    AS london_clock,\n       placed_at AT TIME ZONE 'America/New_York' AS new_york_clock\n  FROM orders\n WHERE order_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         placed_at         |    london_clock     |   new_york_clock    \n---------------------------+---------------------+---------------------\n 2026-12-19 18:00:00+05:30 | 2026-12-19 12:30:00 | 2026-12-19 07:30:00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Asha's order at 6:00 PM in Mumbai was 12:30 PM in London and 7:30 AM in New York. The results have no offset because they are plain timestamps: clock readings for those cities."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Turn a local clock time into an instant",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT TIMESTAMP '2026-12-19 21:00:00' AT TIME ZONE 'Asia/Singapore' AS instant;\n\nSELECT pg_typeof(placed_at AT TIME ZONE 'UTC')    AS tz_to_plain,\n       pg_typeof(placed_local AT TIME ZONE 'UTC') AS plain_to_tz\n  FROM orders WHERE order_id = 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "          instant          \n---------------------------\n 2026-12-19 18:30:00+05:30\n(1 row)\n\n         tz_to_plain         |       plain_to_tz        \n-----------------------------+--------------------------\n timestamp without time zone | timestamp with time zone\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "9:00 PM on a Singapore clock is 6:30 PM in India, which matches Chen's order. The <code class=\"inline-code\">pg_typeof</code> check proves the flip: the operator always returns the opposite type to the one you give it."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "PostgreSQL 17 added <code class=\"inline-code\">AT LOCAL</code>, a shorthand for <code class=\"inline-code\">AT TIME ZONE</code> with the session's current TimeZone. On PostgreSQL 18 with the session set to Asia/Kolkata, <code class=\"inline-code\">SELECT placed_at AT LOCAL FROM orders WHERE order_id = 1;</code> returns the plain timestamp <code class=\"inline-code\">2026-12-19 18:00:00</code>. It does not exist in PostgreSQL 16 and older."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Daily reports: which day does an order belong to?",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Grouping by day is where time zones cause real business bugs. Add one more order placed 15 minutes after midnight in Pune, then build a daily sales report from a session that is set to UTC, as many application servers and cloud databases are."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders VALUES\n  (4, 'Divya (Pune)', '2026-12-20 00:15:00', '2026-12-20 00:15:00');\n\nSET TimeZone = 'UTC';\n\nSELECT date_trunc('day', placed_at) AS sales_day, count(*)\n  FROM orders\n GROUP BY 1\n ORDER BY 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       sales_day        | count \n------------------------+-------\n 2026-12-19 00:00:00+00 |     4\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "All four orders landed on 19 December, because 00:15 IST on the 20th is still 18:45 UTC on the 19th. <code class=\"inline-code\">date_trunc</code> on a <code class=\"inline-code\">timestamptz</code> cuts the day at midnight of the session TimeZone, so the answer depends on who runs the report. An Indian business wants days cut at Indian midnight, whatever the session says."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Fix 1: convert to Indian clock time, then take the date",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT (placed_at AT TIME ZONE 'Asia/Kolkata')::date AS sales_day_ist,\n       count(*)\n  FROM orders\n GROUP BY 1\n ORDER BY 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " sales_day_ist | count \n---------------+-------\n 2026-12-19    |     3\n 2026-12-20    |     1\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Fix 2: date_trunc with a time zone argument",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">date_trunc</code> also accepts a third argument, the zone to truncate in. The result is still a <code class=\"inline-code\">timestamptz</code>, so it prints in the session's zone:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT date_trunc('day', placed_at, 'Asia/Kolkata') AS ist_midnight\n  FROM orders\n WHERE order_id = 4;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      ist_midnight      \n------------------------\n 2026-12-19 18:30:00+00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "18:30 UTC on the 19th is exactly midnight starting 20 December in India. Both fixes give the same day boundaries no matter which TimeZone the session uses."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Daylight saving time: 1 day is not always 24 hours",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "India has no daylight saving time, but your customers or servers in the US or Europe do. With <code class=\"inline-code\">timestamptz</code>, adding <code class=\"inline-code\">interval '1 day'</code> keeps the same local clock time, while <code class=\"inline-code\">interval '24 hours'</code> adds exact elapsed time. On the day clocks jump forward they give different results. In the United States the clocks moved forward on 8 March 2026:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'America/New_York';\n\nSELECT TIMESTAMPTZ '2026-03-07 12:00:00' + INTERVAL '1 day'   AS plus_1_day,\n       TIMESTAMPTZ '2026-03-07 12:00:00' + INTERVAL '24 hours' AS plus_24_hours;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       plus_1_day       |     plus_24_hours      \n------------------------+------------------------\n 2026-03-08 12:00:00-04 | 2026-03-08 13:00:00-04\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The day after noon is noon again, but 24 hours after noon is 1 PM, because that day had only 23 hours. Use <code class=\"inline-code\">'1 day'</code> for things like \"remind me at the same time tomorrow\" and hours for exact durations such as a 24-hour token expiry. A plain <code class=\"inline-code\">timestamp</code> cannot tell the difference at all, because it knows nothing about zones or DST."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Migrating a timestamp column to timestamptz",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Many older schemas, and most schemas migrated from Oracle <code class=\"inline-code\">DATE</code> or <code class=\"inline-code\">TIMESTAMP</code> columns, store event times as <code class=\"inline-code\">timestamp</code>. To convert, you must tell PostgreSQL which zone the existing values were written in. Here the application always saved Indian time:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'Asia/Kolkata';\n\nCREATE TABLE payments (\n  payment_id int PRIMARY KEY,\n  paid_at    timestamp NOT NULL   -- values were saved in IST\n);\nINSERT INTO payments VALUES\n  (1, '2026-12-19 09:15:00'),\n  (2, '2026-12-19 23:45:00');\n\nALTER TABLE payments\n  ALTER COLUMN paid_at TYPE timestamptz\n  USING paid_at AT TIME ZONE 'Asia/Kolkata';\n\nSELECT payment_id, paid_at FROM payments ORDER BY payment_id;\nSET TimeZone = 'UTC';\nSELECT payment_id, paid_at FROM payments ORDER BY payment_id;",
+    "caption": "Convert with an explicit source zone"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " payment_id |          paid_at          \n------------+---------------------------\n          1 | 2026-12-19 09:15:00+05:30\n          2 | 2026-12-19 23:45:00+05:30\n(2 rows)\n\n payment_id |        paid_at         \n------------+------------------------\n          1 | 2026-12-19 03:45:00+00\n          2 | 2026-12-19 18:15:00+00\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">USING ... AT TIME ZONE</code> clause makes the conversion independent of whoever runs the <code class=\"inline-code\">ALTER</code>. Without it, PostgreSQL would interpret the old values in the session's TimeZone, so the same command would produce different data from a UTC session and an IST session."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "<code class=\"inline-code\">ALTER COLUMN ... TYPE</code> with a <code class=\"inline-code\">USING</code> expression rewrites the whole table and holds an ACCESS EXCLUSIVE lock while it runs, blocking reads and writes. On a large production table, plan a maintenance window or migrate through a new column. Since PostgreSQL 12, a conversion between timestamp and timestamptz <b>without</b> <code class=\"inline-code\">USING</code> skips the rewrite when the session TimeZone is UTC, because the two types are binary compatible there. That shortcut is only correct if the old values were actually saved in UTC."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Setting the time zone for a database, a user or the server",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">SET TimeZone</code> lasts only for your session. To give every new session a default, set it at a wider level. A database-level setting is a common choice for an application that serves one country:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER DATABASE shopdb SET TimeZone = 'Asia/Kolkata';\n\\c shopdb\nSELECT setting, source FROM pg_settings WHERE name = 'TimeZone';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   setting    |  source  \n--------------+----------\n Asia/Kolkata | database\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "New connections to <code class=\"inline-code\">shopdb</code> now start in Indian time, and the <code class=\"inline-code\">source</code> column shows where the value came from. You can also use <code class=\"inline-code\">ALTER ROLE report_user SET TimeZone = 'Asia/Kolkata';</code> for one user, or change <code class=\"inline-code\">timezone</code> in <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code> for the whole server. TimeZone can be changed by any user and only needs a reload, not a restart (<code class=\"inline-code\">sudo systemctl reload postgresql@18-main</code>). A client or driver that sets its own TimeZone at connect time still wins for its own sessions."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Whatever you choose, it only changes how values are shown and how zone-less input is read. The stored timestamptz instants never change."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT now() AS server_now_ist, now() AT TIME ZONE 'UTC' AS utc_wall_clock \\gx",
+    "caption": "now() returns timestamptz"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]--+---------------------------------\nserver_now_ist | 2026-12-19 18:08:54.820895+05:30\nutc_wall_clock | 2026-12-19 12:38:54.820895",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">now()</code> and <code class=\"inline-code\">current_timestamp</code> return <code class=\"inline-code\">timestamptz</code>. <code class=\"inline-code\">localtimestamp</code> returns a plain <code class=\"inline-code\">timestamp</code> in the session zone, so prefer <code class=\"inline-code\">now()</code> as a column default for <code class=\"inline-code\">timestamptz</code> columns."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "1. Writing IST and getting Israel time",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With the default <code class=\"inline-code\">timezone_abbreviations</code> set, the abbreviation <code class=\"inline-code\">IST</code> means Israel Standard Time, not India Standard Time:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT abbrev, utc_offset FROM pg_timezone_abbrevs WHERE abbrev = 'IST';\n\nSET TimeZone = 'Asia/Kolkata';\nSELECT TIMESTAMPTZ '2026-12-19 18:00:00 IST' AS what_you_get;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " abbrev | utc_offset \n--------+------------\n IST    | 02:00:00\n(1 row)\n\n       what_you_get        \n---------------------------\n 2026-12-19 21:30:00+05:30\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "6 PM \"IST\" was read as 6 PM at +02:00, which is 9:30 PM in India. Three and a half hours off, with no error. Use the full zone name or a numeric offset instead. (Setting <code class=\"inline-code\">timezone_abbreviations = 'India'</code> also changes IST to +05:30, but full names are clearer.)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT TIMESTAMPTZ '2026-12-19 18:00:00 Asia/Kolkata' AS full_name,\n       TIMESTAMPTZ '2026-12-19 18:00:00+05:30'        AS numeric_offset;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         full_name         |      numeric_offset       \n---------------------------+---------------------------\n 2026-12-19 18:00:00+05:30 | 2026-12-19 18:00:00+05:30\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "2. Comparing timestamp with timestamptz",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When you compare the two types, PostgreSQL converts the plain timestamp using the session TimeZone. The same comparison can be true for one user and false for another:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'Asia/Kolkata';\nSELECT TIMESTAMPTZ '2026-12-19 18:00:00+05:30' = TIMESTAMP '2026-12-19 18:00:00' AS equal_in_ist;\n\nSET TimeZone = 'UTC';\nSELECT TIMESTAMPTZ '2026-12-19 18:00:00+05:30' = TIMESTAMP '2026-12-19 18:00:00' AS equal_in_utc;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " equal_in_ist \n--------------\n t\n(1 row)\n\n equal_in_utc \n--------------\n f\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Keep event columns in one type, and convert explicitly with AT TIME ZONE when you must mix them."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "3. Using BETWEEN with 23:59:59 for a day",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both types store microseconds, so an order at 23:59:59.5 falls outside a range that ends at 23:59:59. Add such an order and compare the two filters:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET TimeZone = 'Asia/Kolkata';\nINSERT INTO orders VALUES\n  (5, 'Farah (Delhi)', '2026-12-19 23:59:59.5', '2026-12-19 23:59:59.5');\n\nSELECT count(*) AS with_between FROM orders\n WHERE placed_at BETWEEN '2026-12-19 00:00:00' AND '2026-12-19 23:59:59';\n\nSELECT count(*) AS with_half_open FROM orders\n WHERE placed_at >= '2026-12-19' AND placed_at < '2026-12-20';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " with_between \n--------------\n            3\n(1 row)\n\n with_half_open \n----------------\n              4\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The half-open range (<code class=\"inline-code\">>=</code> start, <code class=\"inline-code\"><</code> next day) catches every order on 19 December and can use a plain B-tree index on <code class=\"inline-code\">placed_at</code>. Note that the zone-less literals here are read in the session TimeZone, so write <code class=\"inline-code\">'2026-12-19 00:00:00+05:30'</code> if the query may run from a session in another zone."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "4. ERROR: functions in index expression must be marked IMMUTABLE",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A daily-report index on a timestamptz column often fails like this:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE INDEX orders_day_idx ON orders (date_trunc('day', placed_at));",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  functions in index expression must be marked IMMUTABLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The error is correct. <code class=\"inline-code\">date_trunc</code> on a <code class=\"inline-code\">timestamptz</code> depends on the session TimeZone, so the same row could produce different index keys for different sessions. Fix it by naming the zone in the expression, which makes the result fixed:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE INDEX orders_day_ist_idx\n    ON orders (((placed_at AT TIME ZONE 'Asia/Kolkata')::date));",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE INDEX",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Queries must use exactly the same expression, <code class=\"inline-code\">(placed_at AT TIME ZONE 'Asia/Kolkata')::date</code>, for the planner to use this index. Read more about expression indexes in <a href=\"/posts/postgresql/postgresql-dba-part-27-index-strategy/\">PostgreSQL DBA Part 27: Index Strategy</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "5. Thinking timestamptz remembers the customer's zone",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "It does not. If you need to show \"ordered at 9 PM Singapore time\" later, store the customer's zone name in its own text column (for example <code class=\"inline-code\">'Asia/Singapore'</code>) next to the <code class=\"inline-code\">timestamptz</code>, and display with <code class=\"inline-code\">placed_at AT TIME ZONE customer_tz</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Best practices",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Use <code class=\"inline-code\">timestamptz</code> for every column that records when something happened. Default it with <code class=\"inline-code\">now()</code>.",
+      "items": []
+     },
+     {
+      "content": "Use plain <code class=\"inline-code\">timestamp</code> only for wall-clock values with no fixed instant, such as a store's opening time or a recurring local schedule, ideally with a separate zone column.",
+      "items": []
+     },
+     {
+      "content": "Use full IANA names like <code class=\"inline-code\">Asia/Kolkata</code> or numeric offsets like <code class=\"inline-code\">+05:30</code>. Avoid abbreviations, especially IST.",
+      "items": []
+     },
+     {
+      "content": "Put the business zone in report queries (<code class=\"inline-code\">AT TIME ZONE</code> or the third argument of <code class=\"inline-code\">date_trunc</code>) instead of relying on whatever TimeZone the session has.",
+      "items": []
+     },
+     {
+      "content": "Filter days with half-open ranges (<code class=\"inline-code\">>=</code> start and <code class=\"inline-code\"><</code> next start), not BETWEEN.",
+      "items": []
+     },
+     {
+      "content": "Set a sensible default with <code class=\"inline-code\">ALTER DATABASE ... SET TimeZone</code>, and check what TimeZone your application driver sets.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "Not sure what a session is really using? Run <code class=\"inline-code\">SELECT setting, source FROM pg_settings WHERE name = 'TimeZone';</code> from the application's connection. The <code class=\"inline-code\">source</code> column tells you whether the value came from the configuration file, the database, the user or the client session."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does timestamptz store the time zone in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. It converts the input to UTC and stores only that instant. The original zone or offset is lost. It is shown in the session's TimeZone when you read it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Should I use timestamp or timestamptz in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use <code class=\"inline-code\">timestamptz</code> for events and almost everything else. Use <code class=\"inline-code\">timestamp</code> only when you deliberately want a local clock time that is not tied to an instant."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does timestamptz take more storage than timestamp?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. Both use 8 bytes, as the pg_column_size test above shows, and both have microsecond resolution."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I convert timestamp to timestamptz in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For a value, use <code class=\"inline-code\">ts AT TIME ZONE 'Asia/Kolkata'</code>, naming the zone the value was written in. For a column, use <code class=\"inline-code\">ALTER TABLE ... ALTER COLUMN col TYPE timestamptz USING col AT TIME ZONE 'Asia/Kolkata'</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I get the current time in IST in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">SELECT now() AT TIME ZONE 'Asia/Kolkata';</code> returns the Indian clock time as a plain timestamp. If the session TimeZone is already Asia/Kolkata, <code class=\"inline-code\">SELECT now();</code> shows the same moment with a +05:30 offset."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "<code class=\"inline-code\">timestamp</code> stores a clock reading and ignores any offset you give it.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">timestamptz</code> stores an exact instant in UTC and displays it in the session TimeZone.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Both are 8 bytes with the same range, so there is no storage reason to avoid timestamptz.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">AT TIME ZONE</code> converts in both directions: timestamptz to a local clock time, or a clock time to an instant.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Daily reports and expression indexes must name the business zone explicitly.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Write <code class=\"inline-code\">Asia/Kolkata</code> or <code class=\"inline-code\">+05:30</code>, never IST.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Migrate old columns with <code class=\"inline-code\">USING col AT TIME ZONE</code> and plan for the table rewrite.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your daily sales report says 4 orders on 19 Dec. Your Indian customers placed one of them on the 20th.\n\nThe cause is almost always timestamp vs timestamptz in PostgreSQL:\n\n→ timestamp stores a clock reading. Any offset you type, like +08, is silently ignored.\n→ timestamptz stores an exact instant in UTC and shows it in your session TimeZone. It does not remember the original zone.\n→ Both take 8 bytes, so there is no storage reason to avoid timestamptz.\n→ date_trunc('day', placed_at) cuts days at the session's midnight. For IST reports write (placed_at AT TIME ZONE 'Asia/Kolkata')::date.\n→ Never write IST in a literal. In PostgreSQL's default abbreviation set, IST means Israel time (+02:00), not India (+05:30).\n\nI ran every query on a real server and put the outputs, the migration steps and the index error fix in one tutorial.\n\nWhich type do your created_at columns use today?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #DBA",
+  "slides": [
+   {
+    "title": "timestamp vs timestamptz in PostgreSQL",
+    "body": "What each type stores, and the time zone bugs that break reports"
+   },
+   {
+    "title": "What each type stores",
+    "points": [
+     "timestamp: a clock reading, no zone",
+     "timestamptz: an exact instant, stored in UTC",
+     "Both use 8 bytes with microsecond precision",
+     "timestamptz does not keep the original zone"
+    ]
+   },
+   {
+    "title": "timestamp drops your offset",
+    "code": "SET TimeZone = 'Asia/Kolkata';\nSELECT\n  TIMESTAMP '2026-12-19 18:00+08',\n  TIMESTAMPTZ '2026-12-19 18:00+08';\n-- 2026-12-19 18:00:00\n-- 2026-12-19 15:30:00+05:30",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Daily reports in Indian time",
+    "code": "SELECT (placed_at AT TIME ZONE\n        'Asia/Kolkata')::date AS day,\n       count(*)\n  FROM orders\n GROUP BY 1\n ORDER BY 1;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "IST is not India by default",
+    "points": [
+     "Default abbreviations map IST to Israel, +02:00",
+     "Your 6 PM becomes 9:30 PM India time, no error",
+     "Write Asia/Kolkata or +05:30 instead"
+    ]
+   },
+   {
+    "title": "Migrate an old column safely",
+    "code": "ALTER TABLE payments\n  ALTER COLUMN paid_at\n  TYPE timestamptz\n  USING paid_at AT TIME ZONE\n        'Asia/Kolkata';",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}

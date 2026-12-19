@@ -94,3 +94,4 @@
 - 2026-12-16 [PostgreSQL] postgresql ssl configuration -> _drafts/2026-12-16-postgresql-postgresql-dba-part-40-ssl-tls-client-connections.json
 - 2026-12-17 [PostgreSQL] postgresql row level security -> _drafts/2026-12-17-postgresql-postgresql-dba-part-41-row-level-security.json
 - 2026-12-18 [PostgreSQL] pgaudit postgresql -> _drafts/2026-12-18-postgresql-postgresql-dba-part-42-pgaudit-auditing.json
+- 2026-12-19 [PostgreSQL] postgresql timestamp vs timestamptz -> _drafts/2026-12-19-postgresql-postgresql-timestamp-vs-timestamptz.json
