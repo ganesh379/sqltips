@@ -205,7 +205,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain first modification after checkpoint and full_page_writes; discuss checksums as a separate mechanism.
   - Format: Page recovery animation · Level: Advanced
   - Hook: How does PostgreSQL protect against torn pages?
-- [ ] Ep 048 | 2026-12-21 | WAL Archiving and archive_command
+- [x] Ep 048 | 2026-12-21 | WAL Archiving and archive_command (posted 2026-12-21 13:00, Buffer 6b276e8acdca2b4c2a6252ed)
   - Objective: Explain archive_mode, archive_command, archive_timeout, archive status and monitoring failed archives.
   - Format: Config + flow · Level: Intermediate
   - Hook: Your WAL archive is only useful if it is actually working.
