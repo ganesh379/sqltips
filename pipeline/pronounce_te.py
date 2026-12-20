@@ -8,7 +8,7 @@ from pronounce import speakable
 
 TE = r"ఀ-౿‌‍"
 # Respellings that the Telugu voice needs on top of pronounce.py (picked by listening back with speech-to-text).
-EXTRA = {}
+EXTRA = {"pg_tblspc": "P-G table-space"}
 
 def speakable_te(text: str) -> str:
     out = []
