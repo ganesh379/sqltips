@@ -8,3 +8,4 @@
 | 2026-12-19 | 19:00 | 4 | What Happens When You Run SELECT? | 6b2452041944729d888a2085 |
 | 2026-12-20 | 19:00 | 5 | PostgreSQL Processes: Postmaster, Backend and Workers | 6b25a1f2a59049041a606d8b |
 | 2026-12-21 | 19:00 | 6 | Cluster, Instance, Database and Schema | 6b26f454425e7504c45e5e3c |
+| 2026-12-22 | 19:00 | 7 | Inside the Data Directory (PGDATA) | 6b2845d2f2c012c1b780e914 |

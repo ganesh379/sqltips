@@ -115,3 +115,10 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   fdw, shared WAL bar, physical backup frame. `kit.tsx` now has the icons `folder` and `table`. Real psql output: youtube/ep006/terminal.txt.
 - Ep 4 (post 6b2452041944729d888a2085) failed in Buffer with "daily posting limit for this channel has been reached": Ep 3 went out late
   (07:12 IST on 19 Dec) and Ep 4 was due 19:00 the same day. The task may not edit posts, so Ganesh has to re-queue it in Buffer.
+- Ep 7: 2,023 characters at pace 1.0 gave 176.7 s (many spelled names: pg_wal, pg_xact, OID, PG_VERSION). Cut to 1,947 and
+  `TTS_PACE=1.04 ./studio/studio_te.sh epNNN voice` gave 168.7 s; the pace is in the clip hash, so all lines re-voice. Ep007.tsx has a
+  PGDATA map (`Map_`: folder bar with path or mode chip, 3 x 3 grid of entries) with `fx` states pidGone, grow, bad, mode.
+  `kit.tsx` now has the icons `file`, `link`, `trash`. For OIDs 16384/16385 in a demo, recreate the cluster first
+  (`pg_dropcluster 16 main --stop && pg_createcluster 16 main --start`). Real output: youtube/ep007/terminal.txt.
+- Telugu wording: "ఎప్పుడూ ... కాదు" can be heard as "never". For "not always" say "ప్రతిసారీ ... కాకపోవచ్చు".
+- align_te.py was up to 2 s late in lines 4, 14 and 20 of Ep 7 without a warning; check silencedetect on lines with long pauses.
