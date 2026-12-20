@@ -33,7 +33,7 @@ WORDS = {
     "datallowconn": "dat allow conn",
     # wal inspection (ep 43)
     # wal files (ep 44)
-    "walfile": "wall file", "waldir": "wall dir", "ls": "L-S", "PANIC": "panic",
+    "walfile": "wall file", "waldir": "wall dir", "statusdir": "status dir", "ls": "L-S", "PANIC": "panic",
     "walinspect": "wall inspect", "buffercache": "buffer cache", "WalSync": "wall sync",
     # psql meta-commands (ep 10)
     "conninfo": "conn-info", "du": "D-U", "dt": "D-T", "dp": "D-P", "ddp": "D-D-P",
