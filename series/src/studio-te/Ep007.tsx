@@ -68,7 +68,7 @@ const Map_: React.FC<{ at: MapAt; hot?: string; fx?: Fx }> = ({ at, hot = "", fx
       const x = L + (i % 3) * 339, y = 418 + Math.floor(i / 3) * 140, gone = id === "pid" && on_(fx.pidGone), grow = id === "wal" && on_(fx.grow), bad = on_(fx.bad) && (id === "base" || id === "wal" || id === "xact");
       const tn = bad ? BAD : grow ? BAD : tone, h = H_(id) || bad;
       if (gone) return <Box key={id} x={x} y={y} w={322} h={124} r={24} dashed col gap={2} size={34} mono q={1} style={{ border: `4px dashed ${K.bad}`, color: K.bad }}><span style={{ textDecoration: "line-through" }}>{name}</span><span style={{ fontFamily: SANS, fontSize: 31, fontWeight: 650 }}>not running: no file</span></Box>;
-      return <Later key={id} at={at[id]} x={x} y={y} w={322} h={124} r={24} tone={tn} solid={h} col gap={2} size={34} mono q={q(at[id])} ghost="?">
+      return <Later key={id} at={at[id]} x={x} y={y} w={322} h={124} r={24} tone={tn} solid={h} col gap={2} size={name.length > 12 ? 30 : 34} mono q={q(at[id])} ghost="?">
         <span style={{ display: "flex", alignItems: "center", gap: 10 }}><Ico n={grow ? "grow" : ic} size={36} color={h ? "#fff" : tn.c} sw={2.2} />{name}</span>
         <span style={{ fontFamily: SANS, fontSize: 31, fontWeight: 650, color: h ? "#fff" : K.ink, opacity: 0.85 }}>{grow ? "keeps growing?" : sub}</span>
       </Later>;
@@ -109,7 +109,7 @@ const WhatS: React.FC = () => {
 const VarS: React.FC = () => {
   const t = useT(), a = st(3);
   return <>
-    <Box x={L} y={LOW} w={SAFE} h={150} q={pop(t, a, 0.45)} dashed={t < B.env} tone={t > B.env ? INK : undefined} solid={t > B.env} size={54}>{t > B.env ? <><Ico n="pen" size={62} color="#fff" sw={2} />the name: an environment variable</> : "where does the name come from?"}</Box>
+    <Box x={L} y={LOW} w={SAFE} h={150} q={pop(t, a, 0.45)} dashed={t < B.env} tone={t > B.env ? INK : undefined} solid={t > B.env} size={48}>{t > B.env ? <><Ico n="pen" size={62} color="#fff" sw={2} />the name: an environment variable</> : "where does the name come from?"}</Box>
     <Later at={B.D} x={L} y={LOW + 172} w={420} h={250} tone={INK} mono col gap={6} size={56} ghost="option?">initdb -D<span style={{ fontFamily: SANS, fontSize: 36, fontWeight: 650, color: K.sub }}>command option</span></Later>
     <Txt x={468} y={LOW + 262} size={44} weight={760} color={K.sub} o={p(t, B.D + 0.2, 0.3)}>or</Txt>
     <Later at={B.D + 0.4} x={530} y={LOW + 172} w={400} h={250} tone={INK} solid mono col gap={6} size={56} ghost="?">$PGDATA<span style={{ fontFamily: SANS, fontSize: 36, fontWeight: 650 }}>variable</span></Later>
@@ -144,7 +144,7 @@ const BaseS: React.FC = () => {
   const t = useT(), a = st(7);
   const R: [string, string][] = [["1", "template1"], ["4", "template0"], ["5", "postgres"], ["16384", "appdb"]];
   return <>
-    <Box x={L} y={LOW} w={SAFE} h={150} q={pop(t, a, 0.45)} tone={DBT} solid size={58}><Ico n="db" size={66} color="#fff" sw={2} /><span style={{ fontFamily: MONO }}>base/</span>one folder per database</Box>
+    <Box x={L} y={LOW} w={SAFE} h={150} q={pop(t, a, 0.45)} tone={DBT} solid size={52}><Ico n="db" size={66} color="#fff" sw={2} /><span style={{ fontFamily: MONO }}>base/</span>one folder per database</Box>
     <Panel y={LOW + 172} h={510} q={p(t, a + 0.15, 0.5)} icon="folder" title="ls base" size={44} tone={K.ok} right={<Pill s="name = database OID" bg={K.ok} size={32} show={pop(t, B.oid, 0.4)} />}>
       {R.map(([n, db], i) => <Later key={n} at={B.sub + i * 0.2} x={22 + i * 212} y={104} w={196} h={370} tone={DBT} col gap={12} size={44} mono ghost="?"><Ico n="folder" size={70} color={K.ok} sw={2} />{n}<span style={{ fontFamily: SANS, fontSize: 31, fontWeight: 650, color: K.ink, opacity: p(t, B.oid, 0.3), transform: "rotate(-0deg)" }}>{db}</span></Later>)}
     </Panel>
