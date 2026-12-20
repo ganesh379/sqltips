@@ -230,7 +230,7 @@ const DB = "appdb=# ", D2 = "appdb-# ";
 const Q = { oid: w(14, "OID") - 0.1, num: w(14, "16384") - 0.1, fp: w(15, "pg_relation_filepath") - 0.6, base: w(15, "base") - 0.1, aoid: w(15, "OID") - 0.1, fnum: w(15, "number") - 0.3,
   vac: w(16, "VACUUM") - 0.1, ls: w(16, "ls") - 0.3, main: w(16, "Main") - 0.1, fsm: w(16, "free") - 0.1, vm: w(16, "visibility") - 0.1,
   gb: w(17, "gigabyte", 0) - 0.1, seg: w(17, "segments") - 0.1, d1: w(17, "1", 2) - 0.1, d2: w(17, "2") - 0.1,
-  care: w(18, "జాగ్రత్త") - 0.1, node: w(18, "filenode") - 0.1, notoid: w(18, "కాదు") - 0.1, tr: w(18, "TRUNCATE") - 0.3, same: w(18, "అదే") - 0.1, chg: w(18, "మారింది") - 0.1, re: w(18, "REINDEX") - 0.1 };
+  care: w(18, "జాగ్రత్త") - 0.1, node: w(18, "filenode") - 0.1, notoid: w(18, "కాకపోవచ్చు") - 0.1, tr: w(18, "TRUNCATE") - 0.3, same: w(18, "అదే") - 0.1, chg: w(18, "మారింది") - 0.1, re: w(18, "REINDEX") - 0.1 };
 const termPages: TermPage[] = [
   { from: T.term, to: st(15), lines: [{ t: T.term + 0.4, pr: DB, s: "SELECT oid FROM pg_database", cps: 26 }, { t: T.term + 1.6, pr: D2, s: "  WHERE datname = 'appdb';", cps: 26 },
     { t: Q.oid - 0.2, k: "out", s: "  oid" }, { t: Q.oid - 0.15, k: "out", s: "-------" }, { t: Q.oid - 0.1, k: "out", s: " 16384" }, { t: Q.oid - 0.05, k: "out", s: "(1 row)" }],
