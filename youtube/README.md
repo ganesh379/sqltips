@@ -122,3 +122,10 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   (`pg_dropcluster 16 main --stop && pg_createcluster 16 main --start`). Real output: youtube/ep007/terminal.txt.
 - Telugu wording: "ఎప్పుడూ ... కాదు" can be heard as "never". For "not always" say "ప్రతిసారీ ... కాకపోవచ్చు".
 - align_te.py was up to 2 s late in lines 4, 14 and 20 of Ep 7 without a warning; check silencedetect on lines with long pauses.
+- Ep 8: 1,957 characters at `TTS_PACE=1.05` gave only 148.8 s (few spelled names), 151 s video; pace 1.0 would have been fine.
+  Ep008.tsx has a page map (`Map_`: table file as 6 page tiles, one page opened into header / line pointers / free space /
+  tuples / special, `fx.grow` moves pointers and tuples towards each other) and `Tiles`. Real output: youtube/ep008/terminal.txt
+  (orders(id int primary key, item text), 1,000 rows of 'book': 6 pages, 185 tuples in page 0, lp_off 8152, row 2 to (5,76)).
+- The mono font turns `<=` into a `≤` ligature. Wrap a `Term` in an `Abs` with `fontVariantLigatures: "none"` and
+  `fontFeatureSettings: '"liga" 0, "calt" 0'` (Ep008.tsx), so commands read exactly as typed.
+- Ep 6 (post 6b26f454425e7504c45e5e3c) is in Buffer with status error (daily posting limit, Ep 5 went out late on 21 Dec 09:12 IST).
