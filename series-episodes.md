@@ -209,7 +209,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain archive_mode, archive_command, archive_timeout, archive status and monitoring failed archives.
   - Format: Config + flow · Level: Intermediate
   - Hook: Your WAL archive is only useful if it is actually working.
-- [ ] Ep 049 | 2026-12-22 | WAL Retention and Replication Slots
+- [x] Ep 049 | 2026-12-22 | WAL Retention and Replication Slots (posted 2026-12-22 13:00, Buffer 6b28bd7c544619e16062f9dc)
   - Objective: Explain retention risks, slot restart_lsn, disk growth and monitoring safeguards.
   - Format: Disk growth animation · Level: Advanced
   - Hook: How can one inactive replication slot fill your disk?

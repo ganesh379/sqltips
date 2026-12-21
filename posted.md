@@ -82,3 +82,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-19 | 13:00 | Instagram | Series Ep 046 | Background Writer vs Checkpointer | reels/2026-12-19-1300 | 6b24cbad87fe2d6a446e04fd
 - 2026-12-20 | 13:00 | Instagram | Series Ep 047 | Full Page Writes and Torn-Page Protection | reels/2026-12-20-1300 | 6b26197626775268ff2c7bcf
 - 2026-12-21 | 13:00 | Instagram | Series Ep 048 | WAL Archiving and archive_command | reels/2026-12-21-1300 | 6b276e8acdca2b4c2a6252ed
+- 2026-12-22 | 13:00 | Instagram | Series Ep 049 | WAL Retention and Replication Slots | reels/2026-12-22-1300 | 6b28bd7c544619e16062f9dc
