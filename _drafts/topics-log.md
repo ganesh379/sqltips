@@ -95,3 +95,4 @@
 - 2026-12-17 [PostgreSQL] postgresql row level security -> _drafts/2026-12-17-postgresql-postgresql-dba-part-41-row-level-security.json
 - 2026-12-18 [PostgreSQL] pgaudit postgresql -> _drafts/2026-12-18-postgresql-postgresql-dba-part-42-pgaudit-auditing.json
 - 2026-12-19 [PostgreSQL] postgresql timestamp vs timestamptz -> _drafts/2026-12-19-postgresql-postgresql-timestamp-vs-timestamptz.json
+- 2026-12-21 [PostgreSQL] postgresql password policy -> _drafts/2026-12-21-postgresql-postgresql-dba-part-43-password-policy-scram-secrets.json

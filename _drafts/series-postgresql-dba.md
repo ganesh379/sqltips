@@ -41,3 +41,4 @@
 - Part 40 | postgresql-dba-part-40-ssl-tls-client-connections | 2026-12-16
 - Part 41 | postgresql-dba-part-41-row-level-security | 2026-12-17
 - Part 42 | postgresql-dba-part-42-pgaudit-auditing | 2026-12-18
+- Part 43 | postgresql-dba-part-43-password-policy-scram-secrets | 2026-12-21
