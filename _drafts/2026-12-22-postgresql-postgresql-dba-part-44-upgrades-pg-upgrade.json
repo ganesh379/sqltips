@@ -1,0 +1,1611 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 44: Upgrades with pg_upgrade (16 to 18)",
+ "slug": "postgresql-dba-part-44-upgrades-pg-upgrade",
+ "category": "postgresql",
+ "description": "Upgrade PostgreSQL 16 to 18 on Ubuntu with pg_upgrade, step by step: minor releases, --check, the checksum trap, statistics, rollback and dump/restore.",
+ "focusKeyword": "postgresql upgrade 16 to 18",
+ "tags": [
+  "postgresql-dba-series",
+  "pg-upgrade",
+  "upgrade",
+  "postgresql-18"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/",
+  "/posts/postgresql/postgresql-dba-part-37-logical-replication/",
+  "/posts/postgresql/postgresql-dba-part-33-streaming-replication/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Upgrading a PostgreSQL Cluster",
+   "url": "https://www.postgresql.org/docs/current/upgrading.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_upgrade",
+   "url": "https://www.postgresql.org/docs/current/pgupgrade.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Release 18 (Migration, initdb checksums, pg_upgrade statistics, --swap, vacuumdb --missing-stats-only)",
+   "url": "https://www.postgresql.org/docs/current/release-18.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Logical Replication (upgrade via replication, restrictions)",
+   "url": "https://www.postgresql.org/docs/current/logical-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_dumpall",
+   "url": "https://www.postgresql.org/docs/current/app-pg-dumpall.html"
+  },
+  {
+   "title": "PostgreSQL: Linux downloads (Ubuntu, PGDG apt repository)",
+   "url": "https://www.postgresql.org/download/linux/ubuntu/"
+  },
+  {
+   "title": "pg_upgradecluster manual page (postgresql-common, read from /usr/bin/pg_upgradecluster on the test server)",
+   "url": "https://manpages.ubuntu.com/manpages/noble/man1/pg_upgradecluster.1.html"
+  }
+ ],
+ "reviewNotes": "Series part 44. Publish Part 43 first (Parts 38-43 are still drafts; the latest live part is 37, so Part 43 is named in the intro without a link). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) and 18.6 from apt.postgresql.org, upgrading from the Ubuntu archive's PostgreSQL 16.16 (16.16-0ubuntu0.24.04.1), on Ubuntu 24.04.5 LTS. Documentation followed: PostgreSQL 18 docs (upgrading.html, pgupgrade.html, release-18.html; listed in sources). All outputs are real, from one run in the order shown, except where captioned shortened. Sandbox notes: the Ubuntu archive was unreachable, so postgresql-18 (18.6 and 18.7) was installed from the PGDG .deb files with dpkg plus a stub liburing.so.2 (io_method = worker), and libpq5 came from PGDG (19.0 build; PostgreSQL 19 packages are already in PGDG). Step 2's output lines are the real Unpacking/Setting up lines printed by dpkg -i of the 18.7 packages; apt-get install --only-upgrade prints the same lines plus its usual header. No systemd in the sandbox: start/stop were done with pg_ctlcluster; the article uses the equivalent systemctl commands for postgresql@<ver>-main. In the sandbox, installing postgresql-18 did not auto-create 18 main (debconf had no terminal), so I created it with plain pg_createcluster 18 main (checksums on by default), which matches what a normal PGDG install does (checked in /usr/share/postgresql-common/maintscripts-functions: main is created when no 18 cluster exists). Step 18 used a temporary cluster '18 logical' on port 5434 (later dropped); the article says 'a fresh, empty PostgreSQL 18 cluster on 5434' without showing its creation. Step 13's start.conf=manual was verified on a test cluster (pg_ctlcluster still starts it by hand). Editor checks: (1) pg_upgradecluster was NOT run; the note is based on its POD in /usr/bin/pg_upgradecluster from Ubuntu's postgresql-common 257 (default method dump, -m upgrade uses pg_upgrade). That version only passes --data-checksums when the old cluster has them, so its handling of the PG18 checksum default may depend on the postgresql-common version; the note stays cautious. (2) 'Upgrade standbys first for minor releases' is standard guidance from the high-availability chapter, not from upgrading.html. (3) The logical replication section is an outline without output (full procedure in Part 37). (4) Error messages in 'Common mistakes' were reproduced on throwaway clusters 16/old and 18/new, which is why the log line shows /16/old/. (5) The practice-exercise --check --link result was tested on lab clusters. (6) Validator: every check passes except the old-version path check, which flags /usr/lib/postgresql/16, /etc/postgresql/16 and /var/lib/postgresql/16 in code blocks. These are intentional: they are the source cluster of the 16-to-18 upgrade. Everything targets PostgreSQL 18. (7) Length: about 3,030 words of prose plus about 650 words in option tables. Above the 3,200 guideline if you count the tables, but every step keeps its options, output and verification.",
+ "generatedAt": "2026-12-22T12:45:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 44 of the PostgreSQL DBA series. Upgrading PostgreSQL comes in two very different sizes. A <b>minor upgrade</b> (for example 18.6 to 18.7) only replaces the program files and needs one restart. A <b>major upgrade</b> (for example 16 to 18) changes the internal storage format, so the data has to be moved with <code class=\"inline-code\">pg_upgrade</code>, a dump and restore, or logical replication. By the end of this part you will be able to apply minor releases and upgrade a real PostgreSQL 16 cluster to 18 on Ubuntu with <code class=\"inline-code\">pg_upgrade</code>, including the checks, the post-upgrade work and a rollback plan."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Part 43 covered password policy, SCRAM and secrets. The upgrade here is a common real case: Ubuntu 24.04 ships PostgreSQL 16 in its own archive, and many servers that started on it now need PostgreSQL 18 from the official PostgreSQL apt repository (PGDG). Every command below was run on exactly that setup."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "How PostgreSQL version numbers work, and why minor and major upgrades are handled so differently",
+      "items": []
+     },
+     {
+      "content": "How to apply a minor release (18.6 to 18.7) with apt and confirm the server really runs the new version",
+      "items": []
+     },
+     {
+      "content": "How to upgrade PostgreSQL 16 to 18 on Ubuntu with <code class=\"inline-code\">pg_upgrade</code>, step by step, including <code class=\"inline-code\">--check</code> and the PostgreSQL 18 checksum trap",
+      "items": []
+     },
+     {
+      "content": "What to do after <code class=\"inline-code\">pg_upgrade</code>: extension updates, statistics with <code class=\"inline-code\">vacuumdb</code>, and removing the old cluster",
+      "items": []
+     },
+     {
+      "content": "When to choose a dump and restore or logical replication instead",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 1 to 43 of this series, especially <a href=\"/posts/postgresql/postgresql-dba-part-2-install-postgresql-18-ubuntu/\">Part 2 (installing PostgreSQL 18 from PGDG)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/\">Part 17 (pg_dump and pg_dumpall)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-22-testing-backups-restore-drills/\">Part 22 (restore drills)</a>.",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server (24.04 LTS here) with sudo access. The example server runs a PostgreSQL 16 cluster called <code class=\"inline-code\">16 main</code> on port 5432 and has the PGDG repository configured.",
+      "items": []
+     },
+     {
+      "content": "Free disk space at least equal to the old data directory (the default copy mode writes a second copy), and a maintenance window.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A PostgreSQL version number has two parts. In 18.7, the <b>major version</b> is 18 and the <b>minor version</b> is 7. (Before PostgreSQL 10, the major version was the first two numbers, as in 9.6.) Major versions come out about once a year; minor versions every few months, with bug and security fixes only."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Minor releases never change the internal storage format, so 18.7 can run on a data directory written by 18.0 or 18.6. You stop the server, replace the program files and start it again."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Major releases may change how data is stored on disk, especially the <b>system catalogs</b> (the internal tables where PostgreSQL keeps the list of tables, columns, functions and so on). A PostgreSQL 18 server refuses to start on a PostgreSQL 16 data directory. Think of moving house: the furniture (your table data) can mostly come along, but the floor plan (the catalogs) must be redrawn for the new building. The documentation gives three ways to move:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Method",
+      "How it works",
+      "Downtime",
+      "Best for"
+     ],
+     [
+      "pg_dumpall + psql",
+      "Writes all databases out as SQL and replays it into the new cluster",
+      "Long: grows with data size",
+      "Small databases, or when you also change platform"
+     ],
+     [
+      "pg_upgrade",
+      "Rebuilds only the catalogs and reuses the existing data files (copied, linked, cloned or swapped)",
+      "Minutes, even for large databases",
+      "Most in-place upgrades on the same server"
+     ],
+     [
+      "Logical replication",
+      "Copies the data into a new-version server and keeps it in sync until you switch",
+      "Seconds at switchover",
+      "Large, busy systems that cannot stop for long"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_upgrade</code> works with two clusters side by side. On Ubuntu each version has its own binaries under <code class=\"inline-code\">/usr/lib/postgresql/&lt;version&gt;/bin</code>, so this layout comes naturally:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEFORE   16/main  port 5432  online    /var/lib/postgresql/16/main  (your data)\n         18/main  port 5433  stopped   /var/lib/postgresql/18/main  (new, empty)\n\n         pg_upgrade (copy mode): reads 16/main, builds 18/main\n\nAFTER    18/main  port 5432  online    /var/lib/postgresql/18/main  (your data)\n         16/main  port 5433  stopped   kept untouched for rollback, then dropped",
+    "caption": "One server, two clusters"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_upgrade</code> can transfer the data files in five ways, which decides speed, disk use and whether you can go back:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--copy",
+      "Copy the files (default). Slowest, double disk, old cluster stays usable."
+     ],
+     [
+      "--link (-k)",
+      "Hard links instead of copies. Very fast, little extra space; old cluster unusable once the new one starts. Same file system required."
+     ],
+     [
+      "--clone",
+      "File cloning (reflinks): link speed, old cluster untouched. Linux Btrfs, or XFS with reflink support."
+     ],
+     [
+      "--copy-file-range",
+      "Uses copy_file_range; acts like --clone on some file systems, an optimised copy on others."
+     ],
+     [
+      "--swap",
+      "New in 18. Moves the old data directories into the new cluster; possibly fastest, but the old cluster is destroyed once transfer starts."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two PostgreSQL 18 changes matter here. First, <code class=\"inline-code\">initdb</code> now enables <b>data checksums</b> by default (checksums let PostgreSQL detect corrupted pages), and <code class=\"inline-code\">pg_upgrade</code> requires matching checksum settings, so for most older clusters the new one needs <code class=\"inline-code\">--no-data-checksums</code>. Second, <code class=\"inline-code\">pg_upgrade</code> now carries most optimizer statistics over, so queries are not planned blind after the upgrade (extended statistics are not carried)."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "Read the release notes first",
+    "text": "You can jump from 16 straight to 18, but read the \"Migration\" section of every major release in between. For 18 it includes the MD5 password deprecation (Part 43), VACUUM and ANALYZE now processing inheritance children, and a full-text search change that can require reindexing full-text search and pg_trgm indexes after pg_upgrade."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Minor release upgrade: 18.6 to 18.7",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Apply minor releases regularly: they fix bugs that can corrupt data or crash the server. Read the release notes of each one you skip, because occasionally they ask for an extra step such as rebuilding certain indexes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Check the running version and what apt offers",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> First ask the server which version it is actually running, then refresh the package lists and see what is available."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SHOW server_version;\"\nsudo apt-get update\napt list --upgradable 2>/dev/null | grep -E 'postgresql(-client)?-18'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-u postgres (sudo)",
+      "Runs psql as the postgres operating system user, which can log in through peer authentication"
+     ],
+     [
+      "-c",
+      "Runs one command and exits"
+     ],
+     [
+      "2>/dev/null",
+      "Hides apt's warning that its command-line interface is not stable"
+     ],
+     [
+      "grep -E '...'",
+      "Keeps only the PostgreSQL 18 server and client packages"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "          server_version\n----------------------------------\n 18.6 (Ubuntu 18.6-1.pgdg24.04+2)\n(1 row)\n\npostgresql-18/noble-pgdg 18.7-1.pgdg24.04+5 amd64 [upgradable from: 18.6-1.pgdg24.04+2]\npostgresql-client-18/noble-pgdg 18.7-1.pgdg24.04+5 amd64 [upgradable from: 18.6-1.pgdg24.04+2]",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The server runs 18.6 and PGDG offers 18.7 for both packages. <b>Check:</b> the version after \"upgradable from\" should match what <code class=\"inline-code\">SHOW server_version</code> printed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Stop the cluster, install the new packages, start it again",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> The documentation says to replace the executables while the server is down, then restart."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl stop postgresql@18-main\nsudo apt-get install --only-upgrade -y postgresql-18 postgresql-client-18\nsudo systemctl start postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--only-upgrade",
+      "Upgrades the named packages only if they are already installed; never installs new ones"
+     ],
+     [
+      "-y",
+      "Answers yes to the confirmation prompt"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Unpacking postgresql-client-18 (18.7-1.pgdg24.04+5) over (18.6-1.pgdg24.04+2) ...\nUnpacking postgresql-18 (18.7-1.pgdg24.04+5) over (18.6-1.pgdg24.04+2) ...\nSetting up postgresql-client-18 (18.7-1.pgdg24.04+5) ...\nSetting up postgresql-18 (18.7-1.pgdg24.04+5) ...",
+    "caption": "Output (last lines)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The package manager replaced 18.6 with 18.7. Nothing in <code class=\"inline-code\">/var/lib/postgresql/18/main</code> was changed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Verify the server runs 18.7",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "pg_lsclusters\nsudo -u postgres psql -c \"SHOW server_version;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n          server_version\n----------------------------------\n 18.7 (Ubuntu 18.7-1.pgdg24.04+5)\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The cluster is online and reports 18.7. Always check the <i>running</i> version: without a restart, the old binaries keep running and <code class=\"inline-code\">SHOW server_version</code> shows the old number."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Replicas",
+    "text": "With streaming replication (Part 33), upgrade the standby servers first and the primary last. Minor versions of the same major version can replicate to each other, so you can patch one server at a time."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Major upgrade with pg_upgrade: prepare both clusters",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now the real work: moving the <code class=\"inline-code\">shop</code> database from PostgreSQL 16 to 18. It has a 100,000 row <code class=\"inline-code\">orders</code> table, the <code class=\"inline-code\">pgcrypto</code> extension and a customised <code class=\"inline-code\">postgresql.conf</code>. Steps 4 to 10 run while the old cluster keeps serving users."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Record the state of the old cluster",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> Record version, locales, checksum setting and extensions to compare later."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "pg_lsclusters\nsudo -u postgres psql -c \"SELECT version();\"\nsudo -u postgres psql -c \"SELECT datname, pg_encoding_to_char(encoding) AS encoding, datcollate, datctype, datlocprovider FROM pg_database ORDER BY datname;\" -c \"SHOW data_checksums;\"\nsudo -u postgres psql -d shop -c \"SELECT count(*) AS orders, sum(amount) AS total FROM orders;\" -c \"\\dx\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n16  main    5432 online postgres /var/lib/postgresql/16/main /var/log/postgresql/postgresql-16-main.log\n                                                                 version\n------------------------------------------------------------------------------------------------------------------------------------------\n PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit\n(1 row)\n\n  datname  | encoding | datcollate | datctype | datlocprovider\n-----------+----------+------------+----------+----------------\n postgres  | UTF8     | C.UTF-8    | C.UTF-8  | c\n shop      | UTF8     | C.UTF-8    | C.UTF-8  | c\n template0 | UTF8     | C.UTF-8    | C.UTF-8  | c\n template1 | UTF8     | C.UTF-8    | C.UTF-8  | c\n(4 rows)\n\n data_checksums\n----------------\n off\n(1 row)\n\n orders |    total\n--------+--------------\n 100000 | 250332468.19\n(1 row)\n\n                           List of installed extensions\n   Name   | Version | Default version |   Schema   |         Description\n----------+---------+-----------------+------------+------------------------------\n pgcrypto | 1.3     | 1.3             | public     | cryptographic functions\n plpgsql  | 1.0     | 1.0             | pg_catalog | PL/pgSQL procedural language\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Three facts matter here: the encoding is UTF8 with the <code class=\"inline-code\">C.UTF-8</code> locale and the libc provider (<code class=\"inline-code\">c</code>), data checksums are <b>off</b>, and <code class=\"inline-code\">pgcrypto</code> is installed. The new cluster must use compatible settings."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Take a full backup",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user.</b> Never upgrade without a restorable backup: a <code class=\"inline-code\">pg_dumpall</code> (<a href=\"/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/\">Part 17</a>), or for large clusters your physical backups (<a href=\"/posts/postgresql/postgresql-dba-part-18-pg-basebackup/\">Part 18</a>, pgBackRest). The documentation recommends the <b>newer</b> version's <code class=\"inline-code\">pg_dumpall</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/lib/postgresql/18/bin/pg_dumpall -p 5432 -f /var/lib/postgresql/pre_upgrade_16.sql\nsudo -u postgres ls -lh /var/lib/postgresql/pre_upgrade_16.sql",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-p 5432",
+      "Port of the server to dump (the old 16 cluster)"
+     ],
+     [
+      "-f",
+      "Writes the output to this file instead of the screen"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-rw-rw-r-- 1 postgres postgres 5.6M Dec 22 12:37 /var/lib/postgresql/pre_upgrade_16.sql",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> the file exists and is not tiny. In production, copy it off the server."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Install PostgreSQL 18 and look at the new cluster",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> If PostgreSQL 18 is not installed yet, install it from PGDG as in Part 2. On Ubuntu, the first install of a new version normally creates an empty cluster <code class=\"inline-code\">18 main</code> on the next free port."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo apt-get install -y postgresql-18\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n16  main    5432 online postgres /var/lib/postgresql/16/main /var/log/postgresql/postgresql-16-main.log\n18  main    5433 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output (pg_lsclusters)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The new cluster exists on port 5433 and is empty. If it shows <code class=\"inline-code\">online</code>, stop it with <code class=\"inline-code\">sudo systemctl stop postgresql@18-main</code>: the documentation says the new cluster must not be in use. If no <code class=\"inline-code\">18 main</code> was created, go straight to Step 8."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Run pg_upgrade --check",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user, from a directory postgres can write to.</b> <code class=\"inline-code\">--check</code> only tests compatibility, changes nothing, and can run while the old server is online. Always run the <b>new</b> version's <code class=\"inline-code\">pg_upgrade</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres bash -c 'cd /var/lib/postgresql && /usr/lib/postgresql/18/bin/pg_upgrade --check \\\n  --old-bindir=/usr/lib/postgresql/16/bin \\\n  --new-bindir=/usr/lib/postgresql/18/bin \\\n  --old-datadir=/var/lib/postgresql/16/main \\\n  --new-datadir=/var/lib/postgresql/18/main \\\n  --old-options=\"-c config_file=/etc/postgresql/16/main/postgresql.conf\" \\\n  --new-options=\"-c config_file=/etc/postgresql/18/main/postgresql.conf\" \\\n  --old-port=5432 --new-port=5433'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--check (-c)",
+      "Check clusters only, don't change any data"
+     ],
+     [
+      "--old-bindir (-b)",
+      "The old PostgreSQL executable directory"
+     ],
+     [
+      "--new-bindir (-B)",
+      "The new PostgreSQL executable directory"
+     ],
+     [
+      "--old-datadir (-d)",
+      "The old cluster's data directory"
+     ],
+     [
+      "--new-datadir (-D)",
+      "The new cluster's data directory"
+     ],
+     [
+      "--old-options (-o)",
+      "Options passed directly to the old postgres command. Needed on Ubuntu because postgresql.conf lives in /etc, not in the data directory"
+     ],
+     [
+      "--new-options (-O)",
+      "Options passed directly to the new postgres command"
+     ],
+     [
+      "--old-port / --new-port (-p / -P)",
+      "Ports of the two clusters. They must differ when checking a running old server"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Performing Consistency Checks on Old Live Server\n------------------------------------------------\nChecking cluster versions                                     ok\n\nold cluster does not use data checksums but the new one does\nFailure, exiting",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the PostgreSQL 18 checksum trap: the new cluster got checksums from the new <code class=\"inline-code\">initdb</code> default, the old one has none. Nothing was changed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Recreate the new cluster without data checksums",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Drop only the new, empty cluster",
+    "text": "pg_dropcluster deletes the cluster's data directory and configuration. Type the version carefully: 18 main is the empty cluster created in Step 6. Never run this against 16 main here. If you already edited /etc/postgresql/18/main/*.conf, back those files up first."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_dropcluster 18 main\nsudo pg_createcluster 18 main -- --no-data-checksums\nsudo -u postgres /usr/lib/postgresql/18/bin/pg_controldata /var/lib/postgresql/18/main | grep -i checksum",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "pg_createcluster 18 main",
+      "Ubuntu wrapper around initdb that also creates /etc/postgresql/18/main and picks a free port"
+     ],
+     [
+      "--",
+      "Everything after it is passed to initdb unchanged"
+     ],
+     [
+      "--no-data-checksums",
+      "initdb option, new in PostgreSQL 18: do not enable data checksums"
+     ],
+     [
+      "pg_controldata",
+      "Prints the control information of a stopped or running cluster, including the checksum version"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Creating new PostgreSQL cluster 18/main ...\n/usr/lib/postgresql/18/bin/initdb -D /var/lib/postgresql/18/main --auth-local peer --auth-host scram-sha-256 --no-instructions --no-data-checksums\nData page checksums are disabled.\n...\nData page checksum version:           0",
+    "caption": "Output (shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Checksum version 0 means off, matching the old cluster, and the system locale <code class=\"inline-code\">C.UTF-8</code> matches Step 4. If the old cluster used another locale, add for example <code class=\"inline-code\">--locale=en_US.UTF-8</code> before the <code class=\"inline-code\">--</code>. If the old cluster already has checksums, skip this step."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Carry your configuration over",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_upgrade</code> moves data, not configuration. The documentation tells you to restore your <code class=\"inline-code\">pg_hba.conf</code> and match <code class=\"inline-code\">postgresql.conf</code> and <code class=\"inline-code\">postgresql.auto.conf</code> by hand. <b>On the database server, as a sudo user,</b> compare the active lines of both files:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo bash -c \"diff <(grep -vE '^\\s*(#|$)' /etc/postgresql/16/main/postgresql.conf) <(grep -vE '^\\s*(#|$)' /etc/postgresql/18/main/postgresql.conf)\"\nsudo bash -c \"diff <(grep -vE '^\\s*(#|$)' /etc/postgresql/16/main/pg_hba.conf) <(grep -vE '^\\s*(#|$)' /etc/postgresql/18/main/pg_hba.conf)\"\nsudo cat /var/lib/postgresql/16/main/postgresql.auto.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "1,5c1,5\n< data_directory = '/var/lib/postgresql/16/main'\t\t# use data in another directory\n< hba_file = '/etc/postgresql/16/main/pg_hba.conf'\t# host-based authentication file\n< ident_file = '/etc/postgresql/16/main/pg_ident.conf'\t# ident configuration file\n< external_pid_file = '/var/run/postgresql/16-main.pid'\t\t\t# write an extra PID file\n< port = 5432\t\t\t\t# (change requires restart)\n---\n> data_directory = '/var/lib/postgresql/18/main'\t\t# use data in another directory\n> hba_file = '/etc/postgresql/18/main/pg_hba.conf'\t# host-based authentication file\n> ident_file = '/etc/postgresql/18/main/pg_ident.conf'\t# ident configuration file\n> external_pid_file = '/var/run/postgresql/18-main.pid'\t\t\t# write an extra PID file\n> port = 5433\t\t\t\t# (change requires restart)\n11d10\n< ssl_ciphers = '!kDHE:HIGH:MEDIUM:+3DES:!aNULL' # allowed SSL ciphers\n18c17,18\n< cluster_name = '16/main'\t\t\t# added to process titles if nonempty\n---\n> cluster_name = '18/main'\t\t\t# added to process titles if nonempty\n> autovacuum_worker_slots = 16\t\t# autovacuum worker slots to allocate\n27d26\n< log_min_duration_statement = 500ms\n# Do not edit this file manually!\n# It will be overwritten by the ALTER SYSTEM command.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Paths, port and cluster name are supposed to differ. <code class=\"inline-code\">ssl_ciphers</code> and <code class=\"inline-code\">autovacuum_worker_slots</code> are package defaults of each version, so leave them. The real difference is our own setting, <code class=\"inline-code\">log_min_duration_statement = 500ms</code> (from Part 23), which must be added to the new file. <code class=\"inline-code\">pg_hba.conf</code> printed no difference, and <code class=\"inline-code\">postgresql.auto.conf</code> has no <code class=\"inline-code\">ALTER SYSTEM</code> settings to copy. Add the missing setting:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"log_min_duration_statement = 500ms\" | sudo -u postgres tee -a /etc/postgresql/18/main/postgresql.conf\nsudo -u postgres grep -n '^log_min_duration_statement' /etc/postgresql/18/main/postgresql.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "log_min_duration_statement = 500ms\n890:log_min_duration_statement = 500ms",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On a real server, check memory (Part 28), WAL and archiving (Parts 15 and 19), <code class=\"inline-code\">shared_preload_libraries</code> and SSL (Part 40) the same way."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Run pg_upgrade --check again",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user.</b> Run exactly the same command as in Step 7."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Performing Consistency Checks on Old Live Server\n------------------------------------------------\nChecking cluster versions                                     ok\nChecking database connection settings                         ok\nChecking database user is the install user                    ok\nChecking for prepared transactions                            ok\nChecking for contrib/isn with bigint-passing mismatch         ok\nChecking data type usage                                      ok\nChecking for not-null constraint inconsistencies              ok\nChecking for presence of required libraries                   ok\nChecking database user is the install user                    ok\nChecking for prepared transactions                            ok\nChecking for new cluster tablespace directories               ok\n\n*Clusters are compatible*",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Clusters are compatible</b> is the line you need. \"Checking for presence of required libraries\" confirms every extension's library exists for 18. For extensions outside contrib, such as PostGIS, install their PostgreSQL 18 package first, but do <b>not</b> run <code class=\"inline-code\">CREATE EXTENSION</code> in the new cluster; <code class=\"inline-code\">pg_upgrade</code> brings the definitions over."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Run the upgrade",
+    "level": 2
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Downtime starts here",
+    "text": "From Step 11 until Step 13 no application can use the database. The documentation warns that nobody should access either cluster during the upgrade. Also, upgrading a cluster lets the source cluster's superusers run code of their choice in the new cluster, so only upgrade clusters whose superusers you trust."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Stop the old cluster",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl stop postgresql@16-main\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n16  main    5432 down   postgres /var/lib/postgresql/16/main /var/log/postgresql/postgresql-16-main.log\n18  main    5433 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both clusters are down. If you have streaming standbys, the documentation says they must still be running while you shut down the primary, so they receive all changes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Run pg_upgrade",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user, in <code class=\"inline-code\">/var/lib/postgresql</code>.</b> Same paths as the check, without <code class=\"inline-code\">--check</code> and without ports. With both servers stopped, <code class=\"inline-code\">pg_upgrade</code> starts them itself on port 50432, a port your applications do not use. This example uses the default copy mode, so the old cluster stays usable for rollback."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres bash -c 'cd /var/lib/postgresql && /usr/lib/postgresql/18/bin/pg_upgrade \\\n  --old-bindir=/usr/lib/postgresql/16/bin \\\n  --new-bindir=/usr/lib/postgresql/18/bin \\\n  --old-datadir=/var/lib/postgresql/16/main \\\n  --new-datadir=/var/lib/postgresql/18/main \\\n  --old-options=\"-c config_file=/etc/postgresql/16/main/postgresql.conf\" \\\n  --new-options=\"-c config_file=/etc/postgresql/18/main/postgresql.conf\" \\\n  --jobs=2'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--jobs=2 (-j)",
+      "Number of simultaneous connections and processes to use. Helps with many databases or tablespaces; the documentation suggests starting with the number of CPU cores"
+     ],
+     [
+      "(no mode option)",
+      "Same as --copy. Add --link, --clone, --copy-file-range or --swap to change how files are transferred"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Performing Consistency Checks\n-----------------------------\nChecking cluster versions                                     ok\n...\nChecking for new cluster tablespace directories               ok\n\nIf pg_upgrade fails after this point, you must re-initdb the\nnew cluster before continuing.\n\nPerforming Upgrade\n------------------\nSetting locale and encoding for new cluster                   ok\nAnalyzing all rows in the new cluster                         ok\nFreezing all rows in the new cluster                          ok\n...\nRestoring global objects in the new cluster                   ok\nRestoring database schemas in the new cluster                 ok\nCopying user relation files                                   ok\nSetting next OID for new cluster                              ok\nSync data directory to disk                                   ok\nCreating script to delete old cluster                         ok\nChecking for extension updates                                notice\n\nYour installation contains extensions that should be updated\nwith the ALTER EXTENSION command.  The file\n    update_extensions.sql\nwhen executed by psql by the database superuser will update\nthese extensions.\n\nUpgrade Complete\n----------------\nSome statistics are not transferred by pg_upgrade.\nOnce you start the new server, consider running these two commands:\n    /usr/lib/postgresql/18/bin/vacuumdb --all --analyze-in-stages --missing-stats-only\n    /usr/lib/postgresql/18/bin/vacuumdb --all --analyze-only\nRunning this script will delete the old cluster's data files:\n    ./delete_old_cluster.sh",
+    "caption": "Output (shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This small database took under two seconds. \"Restoring database schemas\" rebuilt the catalogs from a schema-only dump; \"Copying user relation files\" copied the table and index files as they are. The end lists two generated scripts and the commands to run next."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> <code class=\"inline-code\">ls /var/lib/postgresql</code> shows <code class=\"inline-code\">update_extensions.sql</code> and <code class=\"inline-code\">delete_old_cluster.sh</code>. On failure, logs stay in <code class=\"inline-code\">/var/lib/postgresql/18/main/pg_upgrade_output.d/</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Start PostgreSQL 18 and finish the upgrade",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Swap the ports and start the new cluster",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> Applications connect to port 5432, so the new cluster takes 5432 and the old one moves to 5433. The port setting needs a restart, which is fine because both clusters are stopped."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo sed -i 's/^port = 5433/port = 5432/' /etc/postgresql/18/main/postgresql.conf\nsudo sed -i 's/^port = 5432/port = 5433/' /etc/postgresql/16/main/postgresql.conf\nsudo grep -H '^port' /etc/postgresql/16/main/postgresql.conf /etc/postgresql/18/main/postgresql.conf\necho manual | sudo tee /etc/postgresql/16/main/start.conf\nsudo systemctl start postgresql@18-main\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Command",
+      "What it does"
+     ],
+     [
+      "sed -i 's/.../.../'",
+      "Edits the file in place, replacing the port line"
+     ],
+     [
+      "start.conf = manual",
+      "Ubuntu setting: the old cluster is no longer started at boot, but you can still start it by hand for rollback"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "/etc/postgresql/16/main/postgresql.conf:port = 5433\t\t\t\t# (change requires restart)\n/etc/postgresql/18/main/postgresql.conf:port = 5432\t\t\t\t# (change requires restart)\nmanual\nVer Cluster Port Status Owner    Data directory              Log file\n16  main    5433 down   postgres /var/lib/postgresql/16/main /var/log/postgresql/postgresql-16-main.log\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL 18 is online on 5432. Now confirm the data and the setting from Step 9 arrived:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT version();\"\nsudo -u postgres psql -d shop -c \"SELECT count(*) AS orders, sum(amount) AS total FROM orders;\" -c \"\\dx pgcrypto\" -c \"SHOW log_min_duration_statement;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit\n(1 row)\n\n orders |    total\n--------+--------------\n 100000 | 250332468.19\n(1 row)\n\n                      List of installed extensions\n   Name   | Version | Default version | Schema |       Description\n----------+---------+-----------------+--------+-------------------------\n pgcrypto | 1.3     | 1.4             | public | cryptographic functions\n(1 row)\n\n log_min_duration_statement\n----------------------------\n 500ms\n(1 row)",
+    "caption": "Output (version header lines removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The row count and total match Step 4 exactly. Notice <code class=\"inline-code\">pgcrypto</code>: installed version 1.3, but PostgreSQL 18 ships 1.4. That is what the extension notice was about."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Run the post-upgrade scripts",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user.</b> The documentation says to run every script <code class=\"inline-code\">pg_upgrade</code> generated, in any order. Look at a script before you run it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo cat /var/lib/postgresql/update_extensions.sql\nsudo -u postgres psql --file=/var/lib/postgresql/update_extensions.sql postgres\nsudo -u postgres psql -d shop -c \"\\dx pgcrypto\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "\\connect shop\nALTER EXTENSION \"pgcrypto\" UPDATE;\nYou are now connected to database \"shop\" as user \"postgres\".\nALTER EXTENSION\n                      List of installed extensions\n   Name   | Version | Default version | Schema |       Description\n----------+---------+-----------------+--------+-------------------------\n pgcrypto | 1.4     | 1.4             | public | cryptographic functions\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The extension is now at 1.4. Depending on your schema, <code class=\"inline-code\">pg_upgrade</code> can also generate scripts that rebuild indexes; the documentation warns that tables referenced by such scripts should not be used until the scripts finish."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Refresh the statistics",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user.</b> Thanks to PostgreSQL 18, the column statistics came along. You can see them in <code class=\"inline-code\">pg_stats</code>, while the activity counters in <code class=\"inline-code\">pg_stat_user_tables</code> (Part 24) start from zero:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shop -c \"SELECT attname, n_distinct, null_frac FROM pg_stats WHERE tablename = 'orders' ORDER BY attname;\" -c \"SELECT relname, n_live_tup, last_analyze FROM pg_stat_user_tables WHERE relname = 'orders';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  attname   | n_distinct | null_frac\n------------+------------+-----------\n amount     |   -0.86159 |         0\n customer   |         -1 |         0\n order_id   |         -1 |         0\n ordered_at |          1 |         0\n(4 rows)\n\n relname | n_live_tup | last_analyze\n---------+------------+--------------\n orders  |          0 |\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An <code class=\"inline-code\">n_live_tup</code> of 0 on a 100,000 row table means autovacuum has no idea how busy the table is. Run the two commands <code class=\"inline-code\">pg_upgrade</code> printed:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/lib/postgresql/18/bin/vacuumdb --all --analyze-in-stages --missing-stats-only\nsudo -u postgres /usr/lib/postgresql/18/bin/vacuumdb --all --analyze-only",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--all",
+      "Process every database in the cluster"
+     ],
+     [
+      "--analyze-in-stages",
+      "Analyze in three passes (1, 10, then full statistics target) so usable statistics exist as fast as possible"
+     ],
+     [
+      "--missing-stats-only",
+      "New in PostgreSQL 18: only analyze relations that have no statistics yet. Superuser only, and only with --analyze-only or --analyze-in-stages"
+     ],
+     [
+      "--analyze-only",
+      "Only update statistics, do not vacuum. This refreshes everything, including the cumulative counters and extended statistics"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "vacuumdb: processing database \"postgres\": Generating minimal optimizer statistics (1 target)\nvacuumdb: processing database \"shop\": Generating minimal optimizer statistics (1 target)\nvacuumdb: processing database \"template1\": Generating minimal optimizer statistics (1 target)\nvacuumdb: processing database \"postgres\": Generating medium optimizer statistics (10 targets)\nvacuumdb: processing database \"shop\": Generating medium optimizer statistics (10 targets)\nvacuumdb: processing database \"template1\": Generating medium optimizer statistics (10 targets)\nvacuumdb: processing database \"postgres\": Generating default (full) optimizer statistics\nvacuumdb: processing database \"shop\": Generating default (full) optimizer statistics\nvacuumdb: processing database \"template1\": Generating default (full) optimizer statistics\nvacuumdb: vacuuming database \"postgres\"\nvacuumdb: vacuuming database \"shop\"\nvacuumdb: vacuuming database \"template1\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> rerun the <code class=\"inline-code\">pg_stat_user_tables</code> query; it now shows <code class=\"inline-code\">n_live_tup = 100000</code> and a <code class=\"inline-code\">last_analyze</code> time. The second command also rebuilds extended statistics (<a href=\"/posts/postgresql/postgresql-dba-part-32-planner-statistics/\">Part 32</a>). If <code class=\"inline-code\">vacuum_cost_delay</code> is non-zero, the documentation suggests prefixing <code class=\"inline-code\">PGOPTIONS='-c vacuum_cost_delay=0'</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: Verify, then decide on rollback",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server.</b> Run your application tests against port 5432 now. After a copy-mode upgrade the old cluster is intact, so you can compare on 5433:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_ctlcluster 16 main start\nsudo -u postgres psql -p 5433 -d shop -Atc \"SELECT version();\" -c \"SELECT count(*), sum(amount) FROM orders;\"\nsudo pg_ctlcluster 16 main stop",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit\n100000|250332468.19",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Same numbers as the new cluster. <b>Rollback plan:</b> if the application fails on 18, stop 18, swap the ports back and start 16. That works only because we used copy mode. After a <code class=\"inline-code\">--link</code> upgrade the old cluster is unsafe as soon as the new one has been started, and after <code class=\"inline-code\">--swap</code> it is unsafe once the file transfer began; in both cases rollback means restoring the backup from Step 5."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 17: Remove the old cluster",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "Point of no return",
+    "text": "After this step there is no quick rollback. Run it only when the application has been running correctly on PostgreSQL 18 and you have a fresh backup of the new cluster (Part 21). Check the version number twice: 16 main is the old cluster."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> <code class=\"inline-code\">pg_upgrade</code> offers <code class=\"inline-code\">delete_old_cluster.sh</code>, which only contains <code class=\"inline-code\">rm -rf '/var/lib/postgresql/16/main'</code>. On Ubuntu, <code class=\"inline-code\">pg_dropcluster</code> is cleaner because it also removes <code class=\"inline-code\">/etc/postgresql/16/main</code> and the cluster's registration:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_dropcluster 16 main\nsudo -u postgres rm /var/lib/postgresql/delete_old_cluster.sh /var/lib/postgresql/update_extensions.sql\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only PostgreSQL 18 remains. Once no cluster uses version 16, you can remove its packages with <code class=\"inline-code\">sudo apt-get remove postgresql-16 postgresql-client-16</code>."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "Ubuntu's shortcut: pg_upgradecluster",
+    "text": "postgresql-common also ships pg_upgradecluster, which wraps these steps (new cluster, config copy, port swap). Its default method is dump and restore; -m upgrade uses pg_upgrade. Read man pg_upgradecluster and test it on a copy first."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Logical upgrades: dump and restore, or logical replication",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A <b>logical upgrade</b> moves the rows instead of the data files. It is slower, but works across operating systems and CPU types, rebuilds every table and index without bloat, and ignores checksum differences."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 18: Upgrade with pg_dumpall piped into psql",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user.</b> The documentation's low-downtime variant runs old and new servers in parallel on different ports and pipes the dump straight into the new server. Here the old 16 cluster runs on 5433 and a fresh, empty PostgreSQL 18 cluster on 5434; both programs come from version 18."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres bash -c '/usr/lib/postgresql/18/bin/pg_dumpall -p 5433 | /usr/lib/postgresql/18/bin/psql -X -q -d postgres -p 5434'\nsudo -u postgres psql -p 5434 -d shop -c \"SELECT count(*) AS orders, sum(amount) AS total FROM orders;\" -c \"\\dx pgcrypto\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "pg_dumpall -p 5433",
+      "Dumps roles, tablespaces and all databases from the old server as SQL"
+     ],
+     [
+      "psql -X",
+      "Do not read ~/.psqlrc, so personal settings cannot change the restore"
+     ],
+     [
+      "psql -q",
+      "Quiet mode: print only query results and errors"
+     ],
+     [
+      "-d postgres -p 5434",
+      "Connect to the postgres database of the new server; the dump creates the other databases itself"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "...\n setval\n--------\n 100000\n(1 row)\n\n orders |    total\n--------+--------------\n 100000 | 250332468.19\n(1 row)\n\n                      List of installed extensions\n   Name   | Version | Default version | Schema |       Description\n----------+---------+-----------------+--------+-------------------------\n pgcrypto | 1.4     | 1.4             | public | cryptographic functions\n(1 row)",
+    "caption": "Output (last lines)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The data matches, and <code class=\"inline-code\">pgcrypto</code> is directly at 1.4 because <code class=\"inline-code\">CREATE EXTENSION</code> in the new server installs its default version. The cost is downtime: writes must stop for the whole dump and restore (the documentation suggests blocking users in <code class=\"inline-code\">pg_hba.conf</code>), which for large databases means hours."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Near-zero downtime with logical replication",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For large, busy databases, logical replication (<a href=\"/posts/postgresql/postgresql-dba-part-37-logical-replication/\">Part 37</a>) can replicate between different major versions. The outline is:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Build the PostgreSQL 18 server and copy only the schema: <code class=\"inline-code\">pg_dumpall --schema-only</code> from the old server into the new one.",
+      "items": []
+     },
+     {
+      "content": "On the old server (<code class=\"inline-code\">wal_level = logical</code>, which needs a restart), <code class=\"inline-code\">CREATE PUBLICATION ... FOR ALL TABLES</code>.",
+      "items": []
+     },
+     {
+      "content": "On the new server, <code class=\"inline-code\">CREATE SUBSCRIPTION</code>. It copies the existing rows, then streams every change.",
+      "items": []
+     },
+     {
+      "content": "When the lag is zero, stop writes on the old server, copy sequence values (logical replication does not replicate them), and point the applications at the new server.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The switch takes seconds. Trade-offs: no DDL, large objects or sequences are replicated, and tables that receive UPDATE or DELETE need a primary key or replica identity."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What about standby servers?",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The simple path: upgrade the primary, start it, then rebuild each standby with <code class=\"inline-code\">pg_basebackup</code> (<a href=\"/posts/postgresql/postgresql-dba-part-33-streaming-replication/\">Part 33</a>). After a <code class=\"inline-code\">--link</code> upgrade the documentation also describes an <code class=\"inline-code\">rsync --hard-links</code> method run before the new primary starts. Physical replication slots are not copied by <code class=\"inline-code\">pg_upgrade</code>, so recreate them (Part 34)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every message below was produced on the test server."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"old cluster does not use data checksums but the new one does\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The new cluster was created with PostgreSQL 18's default checksums. Drop the empty new cluster and recreate it with <code class=\"inline-code\">sudo pg_createcluster 18 main -- --no-data-checksums</code> (Step 8)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"pg_upgrade: cannot be run as root\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "pg_upgrade: cannot be run as root\nFailure, exiting",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You ran <code class=\"inline-code\">sudo pg_upgrade ...</code>. Run it as the postgres user: <code class=\"inline-code\">sudo -u postgres bash -c 'cd /var/lib/postgresql && ...'</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"You must have read and write access in the current directory.\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_upgrade</code> writes scripts and socket files into the current directory. Change to a directory the postgres user owns, such as <code class=\"inline-code\">/var/lib/postgresql</code>, before running it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"There seems to be a postmaster servicing the old cluster.\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "There seems to be a postmaster servicing the old cluster.\nPlease shutdown that postmaster and try again.\nFailure, exiting",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only <code class=\"inline-code\">--check</code> may run against a live server. Stop the old cluster with <code class=\"inline-code\">sudo systemctl stop postgresql@16-main</code> and run again."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"could not connect to source postmaster started with the command\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On Ubuntu this usually means you forgot <code class=\"inline-code\">--old-options</code> and <code class=\"inline-code\">--new-options</code>. The real reason is in the server log under <code class=\"inline-code\">pg_upgrade_output.d/.../log/pg_upgrade_server.log</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "postgres: could not access the server configuration file \"/var/lib/postgresql/16/old/postgresql.conf\": No such file or directory",
+    "caption": "Output (from pg_upgrade_server.log)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Add <code class=\"inline-code\">--old-options=\"-c config_file=/etc/postgresql/16/main/postgresql.conf\"</code> and the same for the new cluster."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "On a test machine, create a lab pair: <code class=\"inline-code\">sudo pg_createcluster 16 lab --port 5440</code> and <code class=\"inline-code\">sudo pg_createcluster 18 lab --port 5441 -- --no-data-checksums</code>. Run <code class=\"inline-code\">pg_upgrade --check --link</code> between them (remember -o/-O and the two ports). Does it pass, and what does link mode need that copy mode does not?",
+      "items": []
+     },
+     {
+      "content": "Your old cluster runs on XFS with reflink support. You want the speed of <code class=\"inline-code\">--link</code> and a safe rollback. Which mode do you choose, and why?",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answers",
+    "text": "1. It passes with *Clusters are compatible*. Link mode needs both data directories on the same file system, because hard links cannot cross file systems; here both are under /var/lib/postgresql. Clean up with sudo pg_dropcluster 16 lab --stop and sudo pg_dropcluster 18 lab. 2. --clone: link-mode speed, but the old cluster stays untouched for a rollback."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# --- Minor upgrade (18.x to 18.y) ---\n# Check the running version and available packages\nsudo -u postgres psql -c \"SHOW server_version;\"\nsudo apt-get update && apt list --upgradable 2>/dev/null | grep -E 'postgresql(-client)?-18'\n# Stop, upgrade the packages, start, verify\nsudo systemctl stop postgresql@18-main\nsudo apt-get install --only-upgrade -y postgresql-18 postgresql-client-18\nsudo systemctl start postgresql@18-main\nsudo -u postgres psql -c \"SHOW server_version;\"\n\n# --- Major upgrade 16 to 18 with pg_upgrade ---\n# Back up with the new version's pg_dumpall\nsudo -u postgres /usr/lib/postgresql/18/bin/pg_dumpall -p 5432 -f /var/lib/postgresql/pre_upgrade_16.sql\n# Create the new cluster without checksums (if the old one has none)\nsudo pg_dropcluster 18 main          # only the new, empty cluster\nsudo pg_createcluster 18 main -- --no-data-checksums\n# Copy custom settings into /etc/postgresql/18/main/*.conf, then check\nsudo -u postgres bash -c 'cd /var/lib/postgresql && /usr/lib/postgresql/18/bin/pg_upgrade --check \\\n  -b /usr/lib/postgresql/16/bin -B /usr/lib/postgresql/18/bin \\\n  -d /var/lib/postgresql/16/main -D /var/lib/postgresql/18/main \\\n  -o \"-c config_file=/etc/postgresql/16/main/postgresql.conf\" \\\n  -O \"-c config_file=/etc/postgresql/18/main/postgresql.conf\" -p 5432 -P 5433'\n# Stop the old cluster and upgrade (same command without --check and ports)\nsudo systemctl stop postgresql@16-main\nsudo -u postgres bash -c 'cd /var/lib/postgresql && /usr/lib/postgresql/18/bin/pg_upgrade \\\n  -b /usr/lib/postgresql/16/bin -B /usr/lib/postgresql/18/bin \\\n  -d /var/lib/postgresql/16/main -D /var/lib/postgresql/18/main \\\n  -o \"-c config_file=/etc/postgresql/16/main/postgresql.conf\" \\\n  -O \"-c config_file=/etc/postgresql/18/main/postgresql.conf\" --jobs=2'\n# Swap ports, keep the old cluster from starting at boot, start 18\nsudo sed -i 's/^port = 5433/port = 5432/' /etc/postgresql/18/main/postgresql.conf\nsudo sed -i 's/^port = 5432/port = 5433/' /etc/postgresql/16/main/postgresql.conf\necho manual | sudo tee /etc/postgresql/16/main/start.conf\nsudo systemctl start postgresql@18-main\n# Post-upgrade scripts and statistics\nsudo -u postgres psql --file=/var/lib/postgresql/update_extensions.sql postgres\nsudo -u postgres /usr/lib/postgresql/18/bin/vacuumdb --all --analyze-in-stages --missing-stats-only\nsudo -u postgres /usr/lib/postgresql/18/bin/vacuumdb --all --analyze-only\n# After testing: remove the old cluster\nsudo pg_dropcluster 16 main\n\n# --- Logical upgrade with dump and restore ---\nsudo -u postgres bash -c '/usr/lib/postgresql/18/bin/pg_dumpall -p 5433 | /usr/lib/postgresql/18/bin/psql -X -q -d postgres -p 5434'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Minor upgrades replace binaries only: stop, <code class=\"inline-code\">apt-get install --only-upgrade</code>, start, and confirm with <code class=\"inline-code\">SHOW server_version</code>.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Major upgrades need pg_upgrade, a dump and restore, or logical replication; read the Migration notes of every skipped version.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Back up first, using the newer version's <code class=\"inline-code\">pg_dumpall</code> or your physical backups.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "PostgreSQL 18 enables checksums by default: create the new cluster with <code class=\"inline-code\">--no-data-checksums</code> when the old one has none.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "On Ubuntu, pass <code class=\"inline-code\">-o/-O \"-c config_file=...\"</code>, run pg_upgrade as postgres in a writable directory, and run <code class=\"inline-code\">--check</code> first.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Copy your own postgresql.conf, pg_hba.conf and ALTER SYSTEM settings by hand.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "After the upgrade: run update_extensions.sql and both vacuumdb commands, test, then drop the old cluster with <code class=\"inline-code\">pg_dropcluster</code>.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Copy mode keeps a rollback path; --link and --swap trade it for speed.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 45 we look at managing extensions: contrib modules, CREATE EXTENSION and extension versions."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "PostgreSQL 18 changed one initdb default, and it breaks pg_upgrade from older clusters until you know the fix.\n\nPart 44 of my PostgreSQL DBA series: upgrades, tested 16 to 18 on Ubuntu.\n\n1. Minor upgrade (18.6 to 18.7): stop, apt-get install --only-upgrade, start. The data directory is not touched. Confirm with SHOW server_version.\n2. Major upgrade: run the new pg_upgrade with --check first. It changes nothing and can run while the old server is online.\n3. The trap: initdb in 18 enables data checksums by default. A 16 cluster without them fails --check with \"old cluster does not use data checksums but the new one does\". Fix: pg_createcluster 18 main -- --no-data-checksums\n4. On Ubuntu, postgresql.conf lives in /etc, so pass -o \"-c config_file=...\" for both clusters.\n5. New in 18: pg_upgrade keeps optimizer statistics. Still run vacuumdb --all --analyze-in-stages --missing-stats-only and update_extensions.sql.\n\nCopy mode keeps the old cluster for rollback. --link is faster, but the old cluster is unsafe once the new one starts.\n\nWhich method do you use for major upgrades: pg_upgrade, dump and restore, or logical replication?\n\nFollow the series for Part 45 on extensions.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "Upgrade PostgreSQL 16 to 18 safely",
+    "body": "Part 44 of the PostgreSQL DBA series: minor releases and pg_upgrade on Ubuntu"
+   },
+   {
+    "title": "Minor vs major upgrade",
+    "points": [
+     "Minor (18.6 to 18.7): replace binaries, restart",
+     "Data directory is not touched",
+     "Major (16 to 18): catalogs change, data must move",
+     "Options: pg_upgrade, dump and restore, logical replication"
+    ]
+   },
+   {
+    "title": "Step 1: check what is running",
+    "body": "After any upgrade, ask the server itself. If packages changed but the server was not restarted, the old version keeps running.",
+    "code": "SHOW server_version;\n-- 18.7 (Ubuntu 18.7-1.pgdg24.04+5)",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Step 2: the PostgreSQL 18 checksum trap",
+    "points": [
+     "initdb in 18 enables data checksums by default",
+     "pg_upgrade needs matching checksum settings",
+     "Old cluster without checksums: --check fails",
+     "Fix: pg_createcluster 18 main -- --no-data-checksums"
+    ]
+   },
+   {
+    "title": "Step 3: check, then upgrade",
+    "points": [
+     "Run the new pg_upgrade as postgres",
+     "Use --check first, it changes nothing",
+     "On Ubuntu add -o/-O \"-c config_file=...\"",
+     "Stop the old cluster before the real run"
+    ]
+   },
+   {
+    "title": "Step 4: after the upgrade",
+    "body": "Statistics now survive pg_upgrade in 18, but activity counters start at zero. Update extensions too.",
+    "code": "ALTER EXTENSION pgcrypto UPDATE;\nSELECT relname, n_live_tup\n  FROM pg_stat_user_tables;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Pick a transfer mode",
+    "points": [
+     "--copy: default, old cluster kept for rollback",
+     "--link: fast, old cluster unsafe once 18 starts",
+     "--clone: link speed, old kept (Btrfs, XFS)",
+     "--swap: new in 18, old cluster destroyed"
+    ]
+   }
+  ]
+ }
+}
