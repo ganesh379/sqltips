@@ -213,7 +213,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain retention risks, slot restart_lsn, disk growth and monitoring safeguards.
   - Format: Disk growth animation · Level: Advanced
   - Hook: How can one inactive replication slot fill your disk?
-- [ ] Ep 050 | 2026-12-23 | Synchronous vs Asynchronous Commit
+- [x] Ep 050 | 2026-12-23 | Synchronous vs Asynchronous Commit (posted 2026-12-23 13:00, Buffer 6b2a0eabb3fbd43a63b86ef9)
   - Objective: Explain durability/latency trade-off and synchronous_commit scope; distinguish synchronous replication settings.
   - Format: Timeline comparison · Level: Advanced
   - Hook: Can PostgreSQL acknowledge a commit before it reaches disk?
