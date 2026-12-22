@@ -129,3 +129,14 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - The mono font turns `<=` into a `≤` ligature. Wrap a `Term` in an `Abs` with `fontVariantLigatures: "none"` and
   `fontFeatureSettings: '"liga" 0, "calt" 0'` (Ep008.tsx), so commands read exactly as typed.
 - Ep 6 (post 6b26f454425e7504c45e5e3c) is in Buffer with status error (daily posting limit, Ep 5 went out late on 21 Dec 09:12 IST).
+- Ep 9: 1,989 characters at `TTS_PACE=1.03` gave 167.4 s. Sarvam repeated "random U-U-I-D" in line 14 (14.8 s, 7.6 characters a
+  second; listen_te heard it three times). After voicing, list seconds and characters a second per line: a line far under 10 may hold a
+  repeat. Rewording the line ("gen_random_uuid దాన్ని random గా తయారు చేస్తుంది") fixed it, 164.0 s.
+- Whisper could not be downloaded in the Ep 9 run (LocalEntryNotFoundError), so align_te.py used length estimates; line starts stay exact.
+  Anchor panels to line starts and give each lower panel its grey "?" from the stage start.
+- psql shows `appdb(#` as the continuation prompt while a "(" is open (and `appdb'#` inside a quote). Keep such commands on one line, or
+  break only where nothing is open, so the shown prompt is the real one.
+- listen_te hears "char" as "4" (Hindi చార్): not a voice fault.
+- Ep009.tsx has `Shelf` (13 type tiles in 3 rows that fill in and light per step), `Head` (dashed question box that turns into the
+  answer) and real psql blocks with `Dark`. Real output: youtube/ep009/terminal.txt.
+
