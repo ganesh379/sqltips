@@ -46,7 +46,7 @@ WORDS = {
     "createuser": "create user", "vacuumdb": "vacuum D-B", "reindexdb": "reindex D-B",
     "pg_ctl": "P-G control", "createcluster": "create cluster", "pg_ctlcluster": "P-G control cluster",
     "lsclusters": "L-S clusters", "PGDG": "P-G-D-G",
-    "fsync": "F-sync", "systemctl": "system control", "sudo": "soo-doo",
+    "fsync": "F-sync", "fsyncs": "F-syncs", "async": "A-sync", "systemctl": "system control", "sudo": "soo-doo",
     "etcd": "E-T-C-D",
     # system catalogs (ep 27)
     "relkind": "rel kind", "relpages": "rel pages", "reltuples": "rel tuples", "relname": "rel name",
