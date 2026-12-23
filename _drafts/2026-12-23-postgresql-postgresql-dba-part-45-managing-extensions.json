@@ -1,0 +1,1600 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 45: Managing Extensions with CREATE EXTENSION",
+ "slug": "postgresql-dba-part-45-managing-extensions",
+ "category": "postgresql",
+ "description": "Install, trust, update and remove PostgreSQL 18 extensions on Ubuntu: CREATE EXTENSION, contrib, pgvector from PGDG and ALTER EXTENSION UPDATE.",
+ "focusKeyword": "postgresql create extension",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "extensions",
+  "pgvector",
+  "contrib"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/",
+  "/posts/postgresql/postgresql-dba-part-8-databases-schemas-search-path/",
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 36.17 Packaging Related Objects into an Extension",
+   "url": "https://www.postgresql.org/docs/18/extend-extensions.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE EXTENSION",
+   "url": "https://www.postgresql.org/docs/18/sql-createextension.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER EXTENSION",
+   "url": "https://www.postgresql.org/docs/18/sql-alterextension.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: DROP EXTENSION",
+   "url": "https://www.postgresql.org/docs/18/sql-dropextension.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Appendix F. Additional Supplied Modules and Extensions",
+   "url": "https://www.postgresql.org/docs/18/contrib.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_available_extensions",
+   "url": "https://www.postgresql.org/docs/18/view-pg-available-extensions.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_available_extension_versions",
+   "url": "https://www.postgresql.org/docs/18/view-pg-available-extension-versions.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_extension",
+   "url": "https://www.postgresql.org/docs/18/catalog-pg-extension.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Client Connection Defaults (shared_preload_libraries, extension_control_path)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-client.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: System Information Functions (pg_get_loaded_modules)",
+   "url": "https://www.postgresql.org/docs/18/functions-info.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Release 18",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  }
+ ],
+ "reviewNotes": "Series part 45. Publish Part 44 first (Part 44 is still a draft; Part 43 is live, so Part 44 is named in the intro without a link). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS. Documentation followed: PostgreSQL 18 docs at /docs/18/ (listed in sources). IMPORTANT: postgresql.org/docs/current/ now serves PostgreSQL 19, so I read the /docs/18/ pages instead; the routine prompt assumes current = 18 and may need updating. All outputs are real, from one run in the order shown; outputs captioned 'shortened' had lines removed (marked with ...). Sandbox notes: the Ubuntu archive was unreachable, so postgresql-18 was installed from PGDG .deb files with dpkg plus a stub liburing (io_method = worker); after that, apt worked normally and the pgvector install and upgrade (0.8.7-2 -> 1.0.0-1 from PGDG) were done with apt-get as shown. No systemd in the sandbox: the restart in Step 7 was done with pg_ctlcluster 18 main restart; the article uses the equivalent sudo systemctl restart postgresql@18-main. The apt output lines in Steps 8 and 10 were taken from /var/log/apt/term.log of those runs. Editor checks: (1) The trusted-extension list matches Appendix F of the 18 docs and the server's own pg_available_extension_versions (trusted = true, apart from plpgsql). (2) 'PGDG packages over 200 add-ons' is based on apt-cache search --names-only '^postgresql-18-' returning 214 package names on the test date (a few of these are not extensions, e.g. postgresql-18-jit). (3) pgvector 1.0.0 is the version PGDG offered on the test date; readers may see a newer one. (4) 'Sessions already open keep the old library loaded until they reconnect' and 'standbys need the same package installed' are standard PostgreSQL behaviour/guidance, not quoted from the extension pages. (5) The Quick reference uses sudo nano for the postgresql.conf edit; any editor works.",
+ "generatedAt": "2026-12-23T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 45 of the PostgreSQL DBA series. An <b>extension</b> is an add-on package that gives PostgreSQL new functions, data types, operators or index types, and <code class=\"inline-code\">CREATE EXTENSION</code> is the command that loads one into a database. By the end of this part you will be able to find which extensions are available on your server, install them safely into a dedicated schema, decide who may install them, update them after an apt upgrade, check every database for outdated versions, and remove them cleanly."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Part 44 covered upgrades with pg_upgrade, and it ended with a file called <code class=\"inline-code\">update_extensions.sql</code>. That file only makes sense once you understand how extensions are versioned, which is exactly what this part explains. Every command below was run on Ubuntu 24.04 with PostgreSQL 18 from the official PostgreSQL apt repository (PGDG)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "The difference between the extension files on disk and an extension installed in a database",
+      "items": []
+     },
+     {
+      "content": "How to list available and installed extensions with <code class=\"inline-code\">pg_available_extensions</code>, <code class=\"inline-code\">pg_extension</code> and <code class=\"inline-code\">\\dx</code>",
+      "items": []
+     },
+     {
+      "content": "How to install contrib extensions with <code class=\"inline-code\">CREATE EXTENSION</code>, including <code class=\"inline-code\">SCHEMA</code>, <code class=\"inline-code\">VERSION</code> and <code class=\"inline-code\">CASCADE</code>",
+      "items": []
+     },
+     {
+      "content": "What a <b>trusted</b> extension is and when a non-superuser can install one",
+      "items": []
+     },
+     {
+      "content": "How to install a third-party extension (pgvector) from PGDG and update it with <code class=\"inline-code\">ALTER EXTENSION ... UPDATE</code>",
+      "items": []
+     },
+     {
+      "content": "How to find outdated extensions in all databases and remove extensions safely",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 1 to 44 of this series, especially <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7 (roles and privileges)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-8-databases-schemas-search-path/\">Part 8 (schemas and search_path)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/\">Part 25 (pg_stat_statements)</a>",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server with PostgreSQL 18 from PGDG and the cluster <code class=\"inline-code\">18 main</code> running on port 5432 (Part 2)",
+      "items": []
+     },
+     {
+      "content": "A sudo user on that server; SQL commands run as the <code class=\"inline-code\">postgres</code> operating system user unless a step says otherwise",
+      "items": []
+     },
+     {
+      "content": "Internet access to the PGDG apt repository for the pgvector steps",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Think of an extension like an app on a phone. The app store download puts the app on the phone; you still have to open it and grant it access before you can use it. PostgreSQL works the same way in two separate stages:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "<b>Files on the server.</b> A package (from apt) copies the extension files onto the operating system. Nothing changes inside any database yet.",
+      "items": []
+     },
+     {
+      "content": "<b>Objects in a database.</b> <code class=\"inline-code\">CREATE EXTENSION</code> runs the extension's SQL script inside one database. That creates its functions, types and operators there, and records them as one unit.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each extension has at least two kinds of files. The <b>control file</b> (<code class=\"inline-code\">name.control</code>) describes the extension: its default version, whether it can move to another schema, whether it needs a superuser, and which other extensions it needs. The <b>script files</b> (<code class=\"inline-code\">name--1.6.sql</code>) hold the SQL that creates the objects. Extensions written in C also ship a <b>shared library</b> (<code class=\"inline-code\">name.so</code>), the compiled code that the server loads."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "File",
+      "Where it lives on Ubuntu (PGDG)",
+      "Example"
+     ],
+     [
+      "Control file",
+      "/usr/share/postgresql/18/extension/",
+      "pg_trgm.control"
+     ],
+     [
+      "Install script",
+      "/usr/share/postgresql/18/extension/",
+      "pg_trgm--1.3.sql"
+     ],
+     [
+      "Update script",
+      "/usr/share/postgresql/18/extension/",
+      "pg_trgm--1.5--1.6.sql"
+     ],
+     [
+      "Shared library",
+      "/usr/lib/postgresql/18/lib/",
+      "pg_trgm.so"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An installed extension belongs to <b>one database</b>. Installing <code class=\"inline-code\">pg_trgm</code> in <code class=\"inline-code\">shopdb</code> does not make it available in <code class=\"inline-code\">reportdb</code>. The extension itself has no schema, but its objects live in a schema you choose. PostgreSQL remembers that those objects belong together, so <code class=\"inline-code\">DROP EXTENSION</code> removes all of them, and <code class=\"inline-code\">pg_dump</code> writes a single <code class=\"inline-code\">CREATE EXTENSION</code> line instead of every function."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Extensions are <b>versioned</b>. Update scripts named <code class=\"inline-code\">old--new.sql</code> move an installed extension from one version to the next. When apt installs a newer package, only the files on disk change; each database keeps the old version until you run <code class=\"inline-code\">ALTER EXTENSION ... UPDATE</code> in it. That gap is the most common thing DBAs forget."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Where do extensions come from? The <b>contrib</b> modules (about 45 extensions such as pg_trgm, pgcrypto, pg_stat_statements and postgres_fdw) are part of the PostgreSQL source. With PGDG they come inside the <code class=\"inline-code\">postgresql-18</code> package, so there is nothing extra to install. Third-party extensions such as pgvector, PostGIS or pg_cron come as separate packages named <code class=\"inline-code\">postgresql-18-&lt;name&gt;</code>."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "New in PostgreSQL 18",
+    "text": "The setting <code class=\"inline-code\">extension_control_path</code> lets the server look for control files in extra directories. Its default, <code class=\"inline-code\">$system</code>, means the built-in directory shown above, and that is all you need with apt packages. PostgreSQL 18 also adds the function <code class=\"inline-code\">pg_get_loaded_modules()</code> and a <b>Default version</b> column in <code class=\"inline-code\">\\dx</code>; both appear below."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "See which extensions are available and installed",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Look at the extension files on disk",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user (no special rights needed).</b> Count the control files PostgreSQL can see, and ask dpkg which package installed one of them."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "ls /usr/share/postgresql/18/extension/*.control | wc -l\ndpkg -S /usr/share/postgresql/18/extension/pg_trgm.control\n/usr/lib/postgresql/18/bin/pg_config --sharedir --pkglibdir",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Command or option",
+      "What it does"
+     ],
+     [
+      "ls ... | wc -l",
+      "Lists the control files and counts them: one control file per extension"
+     ],
+     [
+      "dpkg -S &lt;file&gt;",
+      "Shows which installed package owns the file"
+     ],
+     [
+      "pg_config --sharedir",
+      "Prints the share directory; control and script files are in its extension subdirectory"
+     ],
+     [
+      "pg_config --pkglibdir",
+      "Prints the directory where shared libraries (.so files) are installed"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "46\npostgresql-18: /usr/share/postgresql/18/extension/pg_trgm.control\n/usr/share/postgresql/18\n/usr/lib/postgresql/18/lib",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A fresh PostgreSQL 18.7 install has 46 extensions available, and the contrib ones (like pg_trgm) belong to the <code class=\"inline-code\">postgresql-18</code> package itself. <b>Check:</b> <code class=\"inline-code\">ls /usr/lib/postgresql/18/lib/pg_trgm.so</code> should print the path of the library."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Ask the server what is available and installed",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user, in psql (sudo -u postgres psql).</b> The view <code class=\"inline-code\">pg_available_extensions</code> reads the control files; its <code class=\"inline-code\">installed_version</code> column is filled only for extensions installed in the <i>current</i> database."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT count(*) AS available,\n       count(installed_version) AS installed\n  FROM pg_available_extensions;\n\nSELECT name, default_version, installed_version\n  FROM pg_available_extensions\n WHERE name IN ('pg_trgm', 'pgcrypto', 'pg_stat_statements',\n                'postgres_fdw', 'plpgsql')\n ORDER BY name;\n\n\\dx",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " available | installed \n-----------+-----------\n        46 |         1\n(1 row)\n\n        name        | default_version | installed_version \n--------------------+-----------------+-------------------\n pg_stat_statements | 1.12            | \n pg_trgm            | 1.6             | \n pgcrypto           | 1.4             | \n plpgsql            | 1.0             | 1.0\n postgres_fdw       | 1.2             | \n(5 rows)\n\n                          List of installed extensions\n  Name   | Version | Default version |   Schema   |         Description          \n---------+---------+-----------------+------------+------------------------------\n plpgsql | 1.0     | 1.0             | pg_catalog | PL/pgSQL procedural language\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only <code class=\"inline-code\">plpgsql</code> is installed: every new database gets it, because PL/pgSQL is itself packaged as an extension. <code class=\"inline-code\">\\dx</code> lists installed extensions of the current database; <code class=\"inline-code\">\\dx+ name</code> lists every object an extension owns."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Source",
+      "What it tells you"
+     ],
+     [
+      "pg_available_extensions",
+      "One row per extension found on disk: default version, installed version in this database"
+     ],
+     [
+      "pg_available_extension_versions",
+      "One row per version: superuser, trusted, relocatable, schema, requires"
+     ],
+     [
+      "pg_extension",
+      "The catalog of extensions installed in this database: version, schema, owner"
+     ],
+     [
+      "\\dx / \\dx+",
+      "psql shortcuts for installed extensions and their member objects"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Install a contrib extension the right way",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Before installing anything, decide <b>where</b> extension objects should live. If you install into <code class=\"inline-code\">public</code>, dozens of functions mix with your application tables. A dedicated schema called <code class=\"inline-code\">extensions</code> keeps them apart, makes <code class=\"inline-code\">\\df public.*</code> readable again, and lets you control who can see them. The examples use a database <code class=\"inline-code\">shopdb</code> owned by the role <code class=\"inline-code\">app_owner</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Create the owner role, the database and an extensions schema",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres user, in psql.</b> "
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE app_owner LOGIN PASSWORD 'Str0ng#Pass18';\nCREATE DATABASE shopdb OWNER app_owner;\n\\c shopdb\nCREATE SCHEMA extensions;\nGRANT USAGE ON SCHEMA extensions TO PUBLIC;\nALTER DATABASE shopdb SET search_path = \"$user\", public, extensions;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Statement",
+      "What it does"
+     ],
+     [
+      "CREATE DATABASE ... OWNER app_owner",
+      "Makes app_owner the database owner, which includes the CREATE privilege on the database"
+     ],
+     [
+      "CREATE SCHEMA extensions",
+      "A schema owned by postgres, only for extension objects"
+     ],
+     [
+      "GRANT USAGE ... TO PUBLIC",
+      "Lets every role look up objects in the schema (call functions, use types)"
+     ],
+     [
+      "ALTER DATABASE ... SET search_path",
+      "Sets the default search_path for new sessions in shopdb, so extension functions work without the schema prefix"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nCREATE DATABASE\nYou are now connected to database \"shopdb\" as user \"postgres\".\nCREATE SCHEMA\nGRANT\nALTER DATABASE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> open a <i>new</i> session, because the database-level search_path applies only to sessions started after the change."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shopdb -c \"SHOW search_path;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         search_path         \n-----------------------------\n \"$user\", public, extensions\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Undo:</b> <code class=\"inline-code\">ALTER DATABASE shopdb RESET search_path;</code> and, once no extension uses it, <code class=\"inline-code\">DROP SCHEMA extensions;</code>"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Install pg_trgm with CREATE EXTENSION",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user.</b> <code class=\"inline-code\">pg_trgm</code> measures how similar two strings are and adds index support for <code class=\"inline-code\">LIKE</code> and <code class=\"inline-code\">ILIKE</code> searches."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE EXTENSION pg_trgm SCHEMA extensions;\n\\dx\nSELECT similarity('postgresql', 'postgres');",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Clause",
+      "What it does"
+     ],
+     [
+      "pg_trgm",
+      "The extension name; PostgreSQL reads pg_trgm.control from the extension control path"
+     ],
+     [
+      "SCHEMA extensions",
+      "Puts the extension's objects in this schema. The schema must already exist. Not allowed to differ when the control file fixes a schema"
+     ],
+     [
+      "VERSION (not used here)",
+      "Installs a specific version instead of the control file's default_version"
+     ],
+     [
+      "IF NOT EXISTS (not used here)",
+      "Gives a notice instead of an error when the extension is already installed"
+     ],
+     [
+      "CASCADE (not used here)",
+      "Also installs extensions this one requires (Step 5)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE EXTENSION\n                                             List of installed extensions\n  Name   | Version | Default version |   Schema   |                            Description                            \n---------+---------+-----------------+------------+-------------------------------------------------------------------\n pg_trgm | 1.6     | 1.6             | extensions | text similarity measurement and index searching based on trigrams\n plpgsql | 1.0     | 1.0             | pg_catalog | PL/pgSQL procedural language\n(2 rows)\n\n similarity \n------------\n  0.6666667\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Version 1.6 is installed in the <code class=\"inline-code\">extensions</code> schema, and the function works without a schema prefix thanks to the search_path from Step 3. <b>Check</b> the catalog and the member objects:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT extname, extversion,\n       extnamespace::regnamespace AS schema,\n       extowner::regrole AS owner,\n       extrelocatable\n  FROM pg_extension;\n\n\\dx+ pg_trgm",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " extname | extversion |   schema   |  owner   | extrelocatable \n---------+------------+------------+----------+----------------\n plpgsql | 1.0        | pg_catalog | postgres | f\n pg_trgm | 1.6        | extensions | postgres | t\n(2 rows)\n\n                                  Objects in extension \"pg_trgm\"\n                                        Object description                                        \n--------------------------------------------------------------------------------------------------\n function gin_extract_query_trgm(text,internal,smallint,internal,internal,internal,internal)\n function gin_extract_value_trgm(text,internal)\n ...\n(47 rows)",
+    "caption": "Output (member list shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pg_trgm owns 47 objects. You cannot drop one of them on its own; PostgreSQL answers \"cannot drop function similarity(text,text) because extension pg_trgm requires it\". Because pg_trgm is <b>relocatable</b>, you could move all of them later with <code class=\"inline-code\">ALTER EXTENSION pg_trgm SET SCHEMA new_schema;</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Install an extension that needs another one (CASCADE)",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user.</b> <code class=\"inline-code\">earthdistance</code> calculates distances on the Earth's surface and depends on the <code class=\"inline-code\">cube</code> extension. Try it without CASCADE first:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE EXTENSION earthdistance SCHEMA extensions;\nCREATE EXTENSION earthdistance SCHEMA extensions CASCADE;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  required extension \"cube\" is not installed\nHINT:  Use CREATE EXTENSION ... CASCADE to install required extensions too.\nNOTICE:  installing required extension \"cube\"\nCREATE EXTENSION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With <code class=\"inline-code\">CASCADE</code>, PostgreSQL installs <code class=\"inline-code\">cube</code> first, into the same schema, then <code class=\"inline-code\">earthdistance</code>. The documentation says to install extensions that depend on others into the same schema as their dependency (or a secure schema), and CASCADE does that for you. <b>Check:</b> <code class=\"inline-code\">\\dx</code> now lists both cube 1.5 and earthdistance 1.2. You can see the dependencies before installing anything:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT v.name, v.version, v.superuser, v.trusted, v.requires\n  FROM pg_available_extension_versions v\n  JOIN pg_available_extensions a\n    ON a.name = v.name AND a.default_version = v.version\n WHERE v.name IN ('cube', 'earthdistance', 'pg_trgm',\n                  'pgcrypto', 'postgres_fdw')\n ORDER BY v.name;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     name      | version | superuser | trusted | requires \n---------------+---------+-----------+---------+----------\n cube          | 1.5     | t         | t       | \n earthdistance | 1.2     | t         | f       | {cube}\n pg_trgm       | 1.6     | t         | t       | \n pgcrypto      | 1.4     | t         | t       | \n postgres_fdw  | 1.2     | t         | f       | \n(5 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">trusted</code> column matters for the next section. <b>Undo</b> (we do not need these two): <code class=\"inline-code\">DROP EXTENSION earthdistance;</code> then <code class=\"inline-code\">DROP EXTENSION cube;</code>. Dropping earthdistance does not remove cube, which CASCADE installed, so drop it separately."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Who can install extensions: trusted vs untrusted",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Most extensions have <code class=\"inline-code\">superuser = true</code> in their control file, so only a superuser can install them. Some are also marked <b>trusted</b>: then any role with the <code class=\"inline-code\">CREATE</code> privilege on the current database may install them, and the install script runs as the bootstrap superuser (<code class=\"inline-code\">postgres</code>). The documentation describes trusted extensions as ones that cannot give access to things outside the database, such as the file system or the network."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In PostgreSQL 18 the trusted contrib extensions are btree_gin, btree_gist, citext, cube, dict_int, fuzzystrmatch, hstore, intarray, isn, lo, ltree, pgcrypto, pg_trgm, seg, tablefunc, tcn, tsm_system_rows, tsm_system_time, unaccent and uuid-ossp. This lets application owners add, say, pgcrypto without asking for superuser access."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Install a trusted and an untrusted extension as app_owner",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>From any machine allowed by pg_hba.conf, as the database role app_owner (not a superuser).</b> "
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h localhost -U app_owner -d shopdb",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-h localhost",
+      "Connects over TCP, so password (scram-sha-256) authentication applies instead of peer"
+     ],
+     [
+      "-U app_owner",
+      "The database role to connect as"
+     ],
+     [
+      "-d shopdb",
+      "The database to connect to"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE EXTENSION pgcrypto SCHEMA extensions;\nCREATE EXTENSION postgres_fdw;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE EXTENSION\nERROR:  permission denied to create extension \"postgres_fdw\"\nHINT:  Must be superuser to create this extension.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "pgcrypto (trusted) installs; postgres_fdw (not trusted, because it opens network connections to other servers) is refused. <b>Check</b> who owns what:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT extname, extowner::regrole AS ext_owner\n  FROM pg_extension WHERE extname = 'pgcrypto';\n\nSELECT proowner::regrole AS function_owner\n  FROM pg_proc WHERE proname = 'gen_salt' LIMIT 1;\n\nSELECT encode(digest('hello', 'sha256'), 'hex') AS sha256;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " extname  | ext_owner \n----------+-----------\n pgcrypto | app_owner\n(1 row)\n\n function_owner \n----------------\n postgres\n(1 row)\n\n                              sha256                              \n------------------------------------------------------------------\n 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "As the documentation says, app_owner owns the extension itself, but its objects (like <code class=\"inline-code\">gen_salt</code>) belong to the bootstrap superuser. So app_owner can later drop or update the extension, but cannot redefine its functions."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Superuser installs and schemas",
+    "text": "When a superuser runs CREATE EXTENSION, the script runs with superuser rights. The documentation warns that an untrusted user who can create objects in a schema on the search_path could plant look-alike objects (a \"trojan horse\") that the script then uses. Install into a schema that only trusted roles can write to, like the postgres-owned <code class=\"inline-code\">extensions</code> schema above, and only install extensions from sources you trust."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Extensions that need shared_preload_libraries",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Some extensions must load their library when the server starts, because they reserve shared memory or start background workers. For these, <code class=\"inline-code\">CREATE EXTENSION</code> succeeds but the extension does not work until the library is listed in <code class=\"inline-code\">shared_preload_libraries</code>. pg_stat_statements is the best-known example (Part 25 covers it in depth); pg_cron and pgaudit behave the same way."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Load pg_stat_statements at server start",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user.</b> First see what happens without preloading:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE EXTENSION pg_stat_statements;\nSELECT count(*) FROM pg_stat_statements;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE EXTENSION\nERROR:  pg_stat_statements must be loaded via \"shared_preload_libraries\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Without a SCHEMA clause the objects went into <code class=\"inline-code\">public</code>, the first existing schema on the search_path. Add <code class=\"inline-code\">SCHEMA extensions</code> if you follow the dedicated-schema rule from Step 3."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> Edit <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code>. The default is an empty string, and the documentation says this parameter can only be set at server start, so a <b>restart</b> is required (a reload is not enough)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# before\n#shared_preload_libraries = ''\t\t# (change requires restart)\n\n# after\nshared_preload_libraries = 'pg_stat_statements'\t\t# (change requires restart)",
+    "caption": "/etc/postgresql/18/main/postgresql.conf"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo systemctl restart postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check</b> in a new session (<code class=\"inline-code\">sudo -u postgres psql -d shopdb</code>):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SHOW shared_preload_libraries;\nSELECT * FROM pg_get_loaded_modules();\nSELECT count(*) > 0 AS working FROM pg_stat_statements;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " shared_preload_libraries \n--------------------------\n pg_stat_statements\n(1 row)\n\n    module_name     |             version              |       file_name       \n--------------------+----------------------------------+-----------------------\n pg_stat_statements | 18.7 (Ubuntu 18.7-1.pgdg24.04+5) | pg_stat_statements.so\n(1 row)\n\n working \n---------\n t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_get_loaded_modules()</code> (new in PostgreSQL 18) lists the libraries loaded into <i>your current session</i>, with a name and version when the module reports them. It is a quick way to confirm a library really loaded."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "A typo stops the server",
+    "text": "The documentation says that if a library in shared_preload_libraries is not found, the server will fail to start. Install the package first, double-check the spelling, and keep a second terminal open on the server. If the restart fails, read <code class=\"inline-code\">/var/log/postgresql/postgresql-18-main.log</code>, fix the line and start again. To undo, remove the name from the list and restart."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Install and update a third-party extension from PGDG",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PGDG packages over 200 third-party add-ons for PostgreSQL 18. Each package is built for one major version, so the name contains <code class=\"inline-code\">18</code>. pgvector (vector similarity search) is a good example because it is widely used and gets new releases often."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Find and install the package",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> Search the package names, then install. To show a real update later, this lab pins the older 0.8.7 package; on your own server you would normally just run <code class=\"inline-code\">sudo apt-get install -y postgresql-18-pgvector</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "apt-cache search --names-only '^postgresql-18-(pgvector|postgis-3|cron|repack|hypopg|partman)$'\nsudo apt-get install -y postgresql-18-pgvector=0.8.7-2.pgdg24.04+1",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--names-only",
+      "Matches the pattern against package names only, not descriptions"
+     ],
+     [
+      "-y",
+      "Answers yes to the confirmation prompt"
+     ],
+     [
+      "=0.8.7-2.pgdg24.04+1",
+      "Installs this exact package version (lab only)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "postgresql-18-cron - Run periodic jobs in PostgreSQL\npostgresql-18-hypopg - PostgreSQL extension adding support for hypothetical indexes.\npostgresql-18-partman - PostgreSQL Partition Manager\npostgresql-18-pgvector - Open-source vector similarity search for Postgres\npostgresql-18-postgis-3 - Geographic objects support for PostgreSQL 18\npostgresql-18-repack - reorganize tables in PostgreSQL databases with minimal locks\n...\nUnpacking postgresql-18-pgvector (0.8.7-2.pgdg24.04+1) ...\nSetting up postgresql-18-pgvector (0.8.7-2.pgdg24.04+1) ...",
+    "caption": "Output (apt lines shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> <code class=\"inline-code\">cat /usr/share/postgresql/18/extension/vector.control</code> shows <code class=\"inline-code\">default_version = '0.8.7'</code>. Note that the extension is called <code class=\"inline-code\">vector</code>, not pgvector: the control file name is what counts. No restart is needed, because pgvector does not use shared_preload_libraries."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Create the extension and use it",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user.</b> pgvector is not marked trusted, so a superuser installs it. Then app_owner can use its type in tables."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE EXTENSION vector SCHEMA extensions;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- as app_owner (psql -h localhost -U app_owner -d shopdb)\nCREATE TABLE products (\n    product_id  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    name        text NOT NULL,\n    embedding   vector(3)\n);\nINSERT INTO products (name, embedding) VALUES\n  ('Running shoes', '[0.9, 0.1, 0.0]'),\n  ('Trail shoes',   '[0.8, 0.2, 0.1]'),\n  ('Coffee mug',    '[0.0, 0.1, 0.9]');\n\nSELECT name, embedding <-> '[0.85, 0.15, 0.05]' AS distance\n  FROM products\n ORDER BY distance\n LIMIT 2;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE EXTENSION\n\nCREATE TABLE\nINSERT 0 3\n     name      |      distance       \n---------------+---------------------\n Running shoes | 0.08660251521411114\n Trail shoes   | 0.08660254747607485\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">&lt;-&gt;</code> operator (Euclidean distance) comes from the extension; the two shoes are nearest to the search vector. <b>Check:</b> <code class=\"inline-code\">SELECT extversion FROM pg_extension WHERE extname = 'vector';</code> returns 0.8.7."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Upgrade the package and see the version gap",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as a sudo user.</b> Install the newer package, as a routine <code class=\"inline-code\">apt-get upgrade</code> would."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "apt list --upgradable 2>/dev/null | grep pgvector\nsudo apt-get install --only-upgrade -y postgresql-18-pgvector",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "postgresql-18-pgvector/noble-pgdg 1.0.0-1.pgdg24.04+1 amd64 [upgradable from: 0.8.7-2.pgdg24.04+1]\n...\nUnpacking postgresql-18-pgvector (1.0.0-1.pgdg24.04+1) over (0.8.7-2.pgdg24.04+1) ...\nSetting up postgresql-18-pgvector (1.0.0-1.pgdg24.04+1) ...",
+    "caption": "Output (apt lines shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user.</b> Now compare what is on disk with what is in the database:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\dx vector\nSELECT * FROM pg_extension_update_paths('vector')\n WHERE source = '0.8.7' AND target = '1.0.0';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                                      List of installed extensions\n  Name  | Version | Default version |   Schema   |                     Description                      \n--------+---------+-----------------+------------+------------------------------------------------------\n vector | 0.8.7   | 1.0.0           | extensions | vector data type and ivfflat and hnsw access methods\n(1 row)\n\n source | target |     path     \n--------+--------+--------------\n 0.8.7  | 1.0.0  | 0.8.7--1.0.0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The database still runs the 0.8.7 SQL objects while the files on disk are 1.0.0. <code class=\"inline-code\">pg_extension_update_paths()</code> shows which update scripts <code class=\"inline-code\">ALTER EXTENSION</code> would run: here one script, <code class=\"inline-code\">vector--0.8.7--1.0.0.sql</code>. A NULL path would mean no update route exists."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Update the extension in the database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user (you must own the extension).</b> Read the extension's release notes first: an update can change behaviour or require index rebuilds. Then:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER EXTENSION vector UPDATE;\n\\dx vector",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Form",
+      "What it does"
+     ],
+     [
+      "ALTER EXTENSION name UPDATE",
+      "Updates to the control file's default_version, running update scripts in sequence"
+     ],
+     [
+      "ALTER EXTENSION name UPDATE TO 'x'",
+      "Updates to a specific version"
+     ],
+     [
+      "ALTER EXTENSION name SET SCHEMA s",
+      "Moves the objects of a relocatable extension to another schema"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER EXTENSION\n                                      List of installed extensions\n  Name  | Version | Default version |   Schema   |                     Description                      \n--------+---------+-----------------+------------+------------------------------------------------------\n vector | 1.0.0   | 1.0.0           | extensions | vector data type and ivfflat and hnsw access methods\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Version and default version now match. Running the command again only prints <code class=\"inline-code\">NOTICE:  version \"1.0.0\" of extension \"vector\" is already installed</code>, so it is safe to repeat. <b>Check</b> that the data still works: the nearest-product query from Step 9 still returns Running shoes. Sessions that were already open keep the old library loaded until they reconnect."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Plan updates like a release",
+    "text": "Run ALTER EXTENSION UPDATE in a test copy of the database first (Part 22 restore drills are perfect for this). On a streaming replication setup, run it only on the primary; the change reaches the standbys through WAL, but each standby still needs the same package version installed by apt."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Manage extensions across all databases",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Find outdated extensions in every database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Because each database keeps its own version, a server with many databases drifts. The loop below connects to every database and prints extensions whose installed version differs from the default on disk. For the demo, a second database has pg_trgm installed at an older version with the <code class=\"inline-code\">VERSION</code> clause:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- as postgres, in psql\nCREATE DATABASE reportdb OWNER app_owner;\n\\c reportdb\nCREATE EXTENSION pg_trgm VERSION '1.5';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE DATABASE\nYou are now connected to database \"reportdb\" as user \"postgres\".\nCREATE EXTENSION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres OS user (sudo -i -u postgres).</b> "
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "for db in $(psql -XAtc \"SELECT datname FROM pg_database WHERE datallowconn ORDER BY 1\"); do\n  psql -XAt -d \"$db\" -c \"SELECT current_database(), e.extname, e.extversion, a.default_version\n                           FROM pg_extension e\n                           JOIN pg_available_extensions a ON a.name = e.extname\n                          WHERE e.extversion <> a.default_version\"\ndone",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-X",
+      "Does not read ~/.psqlrc, so personal settings cannot change the output"
+     ],
+     [
+      "-A",
+      "Unaligned output (no padding), easy for scripts to read"
+     ],
+     [
+      "-t",
+      "Prints rows only, without headers and row-count footer"
+     ],
+     [
+      "WHERE datallowconn",
+      "Skips databases that refuse connections, such as template0"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "reportdb|pg_trgm|1.5|1.6",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only reportdb is behind. Fix it, then run the loop again; no output means everything is current."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "-- in reportdb, as postgres\nALTER EXTENSION pg_trgm UPDATE TO '1.6';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER EXTENSION",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After a major upgrade with pg_upgrade (Part 44), the generated <code class=\"inline-code\">update_extensions.sql</code> does the same job: it contains the <code class=\"inline-code\">ALTER EXTENSION ... UPDATE</code> commands for every database that needs them."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Know what pg_dump does with extensions",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On the database server, as the postgres OS user.</b> "
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "pg_dump -d shopdb --schema-only | grep 'CREATE EXTENSION'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public;\nCREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;\nCREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;\nCREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA extensions;",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The dump contains one line per extension, not its 47 functions. That keeps dumps small, but it means the <b>target server must have the same extension packages installed</b> before you restore (Part 17), or the restore fails at these lines. Note there is no version in the line: the restore installs whatever default version the target server has."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Remove an extension safely",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Drop an extension and handle dependencies",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Read before you drop",
+    "text": "DROP EXTENSION removes every object of the extension. With CASCADE it also drops everything that depends on it, including table columns and their data. Never run DROP EXTENSION ... CASCADE on a production database without checking the DETAIL lines first and having a tested backup."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>In shopdb, as the postgres user (or the extension owner).</b> "
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP EXTENSION vector;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot drop extension vector because other objects depend on it\nDETAIL:  column embedding of table products depends on type vector\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The default behaviour, <code class=\"inline-code\">RESTRICT</code>, protects you: the <code class=\"inline-code\">embedding</code> column uses the vector type. Decide what to do with that column first (drop or convert it), then drop the extension. Only after the extension is gone from <b>every</b> database should you remove the package with <code class=\"inline-code\">sudo apt-get remove postgresql-18-pgvector</code>; removing it earlier leaves databases that point to files that no longer exist. In this lab we keep vector installed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"extension ... is not available\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  extension \"postgis\" is not available\nHINT:  The extension must first be installed on the system where PostgreSQL is running.",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The files are not on disk. Install the package for your major version, for example <code class=\"inline-code\">sudo apt-get install -y postgresql-18-postgis-3</code>, then run CREATE EXTENSION again. Installing a package built for another version (such as postgresql-17-...) does not help."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"permission denied to create extension\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  permission denied to create extension \"postgres_fdw\"\nHINT:  Must be superuser to create this extension.",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The extension is not trusted. Have a superuser install it, then grant what the application needs (for postgres_fdw, <code class=\"inline-code\">GRANT USAGE ON FOREIGN DATA WRAPPER postgres_fdw TO app_owner;</code>). Do not make the application role a superuser to get around this."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"required extension ... is not installed\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  required extension \"cube\" is not installed\nHINT:  Use CREATE EXTENSION ... CASCADE to install required extensions too.",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Add <code class=\"inline-code\">CASCADE</code>, or install the required extension first into the same schema."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"function ... does not exist\" right after installing",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  function similarity(unknown, unknown) does not exist\nLINE 1: SELECT similarity('postgresql', 'postgres');\n               ^\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The function exists, but in a schema that is not on this session's search_path (here the session had <code class=\"inline-code\">SET search_path = public</code>), or in a different database. Check <code class=\"inline-code\">\\dx</code> in that database, then either schema-qualify the call (<code class=\"inline-code\">SELECT extensions.similarity(...)</code>) or add the schema with <code class=\"inline-code\">ALTER DATABASE ... SET search_path</code> or <code class=\"inline-code\">ALTER ROLE ... SET search_path</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"must be loaded via shared_preload_libraries\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  pg_stat_statements must be loaded via \"shared_preload_libraries\"",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Add the library to <code class=\"inline-code\">shared_preload_libraries</code> and restart the cluster (Step 7). A reload does not apply this setting."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "\"extension ... already exists\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  extension \"pg_trgm\" already exists",
+    "caption": "Error"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use <code class=\"inline-code\">CREATE EXTENSION IF NOT EXISTS pg_trgm;</code> in deployment scripts. The documentation notes that IF NOT EXISTS does not check that the existing extension matches the version or schema you expected, so verify with <code class=\"inline-code\">\\dx</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Make pg_trgm available automatically, in the <code class=\"inline-code\">extensions</code> schema, in every database created from now on. Prove it with a new database called testdb.",
+      "items": []
+     },
+     {
+      "content": "Without changing anything, find out which update scripts would run to take pg_trgm from 1.3 to 1.6.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "1) New databases are copies of template1, so install it there: in <code class=\"inline-code\">sudo -u postgres psql -d template1</code> run <code class=\"inline-code\">CREATE SCHEMA extensions; GRANT USAGE ON SCHEMA extensions TO PUBLIC; CREATE EXTENSION pg_trgm SCHEMA extensions;</code> Then <code class=\"inline-code\">CREATE DATABASE testdb;</code> and <code class=\"inline-code\">\\c testdb</code> followed by <code class=\"inline-code\">\\dx</code> lists pg_trgm 1.6 in schema extensions. Clean up with <code class=\"inline-code\">DROP DATABASE testdb;</code> and, in template1, <code class=\"inline-code\">DROP EXTENSION pg_trgm; DROP SCHEMA extensions;</code> 2) <code class=\"inline-code\">SELECT path FROM pg_extension_update_paths('pg_trgm') WHERE source = '1.3' AND target = '1.6';</code> returns <code class=\"inline-code\">1.3--1.4--1.5--1.6</code>: three update scripts in sequence."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Extension files on disk and the package that owns them\nls /usr/share/postgresql/18/extension/*.control | wc -l\ndpkg -S /usr/share/postgresql/18/extension/pg_trgm.control\n\n# Available and installed extensions (current database)\nsudo -u postgres psql -d shopdb -c \"SELECT name, default_version, installed_version FROM pg_available_extensions ORDER BY name;\"\nsudo -u postgres psql -d shopdb -c \"\\dx\"\n\n# Dedicated schema and search_path for extension objects\nsudo -u postgres psql -d shopdb -c \"CREATE SCHEMA extensions;\"\nsudo -u postgres psql -d shopdb -c \"GRANT USAGE ON SCHEMA extensions TO PUBLIC;\"\nsudo -u postgres psql -d shopdb -c \"ALTER DATABASE shopdb SET search_path = \\\"\\$user\\\", public, extensions;\"\n\n# Install contrib extensions (with dependencies)\nsudo -u postgres psql -d shopdb -c \"CREATE EXTENSION pg_trgm SCHEMA extensions;\"\nsudo -u postgres psql -d shopdb -c \"CREATE EXTENSION earthdistance SCHEMA extensions CASCADE;\"\n\n# Trusted extension as a non-superuser with CREATE on the database\npsql -h localhost -U app_owner -d shopdb -c \"CREATE EXTENSION pgcrypto SCHEMA extensions;\"\n\n# Preloaded library: edit postgresql.conf, then restart\nsudo nano /etc/postgresql/18/main/postgresql.conf   # shared_preload_libraries = 'pg_stat_statements'\nsudo systemctl restart postgresql@18-main\nsudo -u postgres psql -d shopdb -c \"SELECT * FROM pg_get_loaded_modules();\"\n\n# Third-party extension from PGDG\nsudo apt-get install -y postgresql-18-pgvector\nsudo -u postgres psql -d shopdb -c \"CREATE EXTENSION vector SCHEMA extensions;\"\n\n# After an apt upgrade: compare, check the path, update\nsudo apt-get install --only-upgrade -y postgresql-18-pgvector\nsudo -u postgres psql -d shopdb -c \"\\dx vector\"\nsudo -u postgres psql -d shopdb -c \"SELECT * FROM pg_extension_update_paths('vector') WHERE path IS NOT NULL;\"\nsudo -u postgres psql -d shopdb -c \"ALTER EXTENSION vector UPDATE;\"\n\n# Remove an extension (RESTRICT by default), then the package once no database uses it\nsudo -u postgres psql -d shopdb -c \"DROP EXTENSION earthdistance;\"\nsudo apt-get remove postgresql-18-pgvector",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For the all-databases check, use the loop from Step 12 as the postgres OS user."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "An extension has two stages: files on disk (from apt) and objects in one database (from CREATE EXTENSION)",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Contrib extensions ship inside postgresql-18; third-party ones come as postgresql-18-&lt;name&gt; packages from PGDG",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Install into a dedicated, superuser-owned extensions schema and add it to search_path",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use CASCADE for dependencies and check pg_available_extension_versions for trusted, superuser and requires",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Trusted extensions can be installed by roles with CREATE on the database; the rest need a superuser",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Libraries like pg_stat_statements need shared_preload_libraries and a restart",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "After every package upgrade, run ALTER EXTENSION ... UPDATE in each database, and check for drift with the loop",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Install the same extension packages on restore targets and standbys before you need them",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "DROP EXTENSION is RESTRICT by default; read the DETAIL before ever using CASCADE",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 46 we cover routine maintenance: REINDEX CONCURRENTLY, CLUSTER and ANALYZE schedules."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "apt upgraded your PostgreSQL extension, yet the database still runs the old version. That gap catches many DBAs.\n\nPart 45 of my PostgreSQL DBA series is about managing extensions on PostgreSQL 18 (Ubuntu, PGDG packages).\n\n1. Two stages: apt puts the files on disk, CREATE EXTENSION loads the objects into ONE database. Every database needs its own CREATE EXTENSION.\n2. Install into a dedicated schema: CREATE EXTENSION pg_trgm SCHEMA extensions; then add that schema to search_path.\n3. Trusted extensions (pgcrypto, pg_trgm, citext, hstore...) can be installed by any role with CREATE on the database. postgres_fdw cannot: \"Must be superuser\".\n4. pg_stat_statements installs fine but fails until it is in shared_preload_libraries and the server restarts.\n5. After apt upgrades pgvector, \\dx shows Version 0.8.7 and Default version 1.0.0. Fix it with ALTER EXTENSION vector UPDATE; in every database.\n\nBonus: pg_dump writes only CREATE EXTENSION, so the restore server must have the same packages installed.\n\nHow do you track extension versions across many databases today?\n\nFollow the series for Part 46 on routine maintenance.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "Managing PostgreSQL Extensions",
+    "body": "DBA series Part 45: install, trust, update and remove on PostgreSQL 18"
+   },
+   {
+    "title": "Two stages, always",
+    "points": [
+     "apt installs the files under /usr/share/postgresql/18",
+     "CREATE EXTENSION loads objects into one database",
+     "Each database needs its own CREATE EXTENSION"
+    ]
+   },
+   {
+    "title": "Install into its own schema",
+    "code": "CREATE SCHEMA extensions;\nGRANT USAGE ON SCHEMA extensions\n  TO PUBLIC;\nCREATE EXTENSION pg_trgm\n  SCHEMA extensions;\nCREATE EXTENSION earthdistance\n  SCHEMA extensions CASCADE;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Trusted vs untrusted",
+    "points": [
+     "Trusted: any role with CREATE on the database",
+     "pgcrypto, pg_trgm, citext, hstore are trusted",
+     "postgres_fdw needs a superuser",
+     "Check pg_available_extension_versions"
+    ]
+   },
+   {
+    "title": "Some need a restart",
+    "body": "pg_stat_statements, pg_cron and pgaudit must be in shared_preload_libraries. CREATE EXTENSION works, queries fail until you restart postgresql@18-main."
+   },
+   {
+    "title": "Update after every apt upgrade",
+    "code": "SELECT name, default_version,\n       installed_version\n  FROM pg_available_extensions\n WHERE name = 'vector';\n\nALTER EXTENSION vector UPDATE;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Drop with care",
+    "points": [
+     "DROP EXTENSION is RESTRICT by default",
+     "CASCADE also drops dependent columns and data",
+     "Remove the apt package only when no database uses it"
+    ]
+   }
+  ]
+ }
+}
