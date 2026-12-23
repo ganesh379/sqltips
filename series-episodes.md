@@ -217,7 +217,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain durability/latency trade-off and synchronous_commit scope; distinguish synchronous replication settings.
   - Format: Timeline comparison · Level: Advanced
   - Hook: Can PostgreSQL acknowledge a commit before it reaches disk?
-- [ ] Ep 051 | 2026-12-24 | TOAST: Storing Large Values
+- [x] Ep 051 | 2026-12-24 | TOAST: Storing Large Values (posted 2026-12-24 13:00, Buffer 6b2b6223a7f3c17585c0deb7)
   - Objective: Explain out-of-line storage, compression and external storage for large values; inspect relation size.
   - Format: Storage animation · Level: Advanced
   - Hook: Where does PostgreSQL store very large column values?
