@@ -140,3 +140,12 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Ep009.tsx has `Shelf` (13 type tiles in 3 rows that fill in and light per step), `Head` (dashed question box that turns into the
   answer) and real psql blocks with `Dark`. Real output: youtube/ep009/terminal.txt.
 
+- Ep 10: 2,026 characters at `TTS_PACE=1.05` gave 162.5 s (many spelled names: P-S-Q-L, D-U, D-T, conninfo). `words.json` follows `cap`,
+  so cue digits as written there (`w(0, "5")`, not the Telugu number word). Whisper looped on line 12; word times were fixed from
+  silencedetect pauses. When remapping two ranges of one line, remap the later range first, or a word moves twice.
+- Real interactive psql output (prompts included): `(sleep 1; while IFS= read -r l; do printf '%s\n' "$l"; sleep 0.4; done < in.txt) |
+  su postgres -c "PAGER=cat script -q -c 'psql -P pager=off -U postgres -d appdb' /dev/null"`, then strip escapes. Without pager=off the
+  pager eats the input. For a normal-user prompt (`appdb=>`) with peer auth: `useradd -M app_user`, then `su app_user -s /bin/bash -c ...`.
+- Ep010.tsx has `Flow` (you, psql, server with state text), a command `Shelf`, `Bar` (dark command bar that types the command of each
+  line and shows the real prompt: appdb=#, appdb-#, "# = superuser" badge) and `Term` (Dark without mono ligatures). Real output:
+  youtube/ep010/terminal.txt. An empty Dark block waiting for its cue looks broken: show a dashed grey "?" box until then.
