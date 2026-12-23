@@ -149,3 +149,4 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Ep010.tsx has `Flow` (you, psql, server with state text), a command `Shelf`, `Bar` (dark command bar that types the command of each
   line and shows the real prompt: appdb=#, appdb-#, "# = superuser" badge) and `Term` (Dark without mono ligatures). Real output:
   youtube/ep010/terminal.txt. An empty Dark block waiting for its cue looks broken: show a dashed grey "?" box until then.
+- Buffer refuses a YouTube description that contains < or > (400 "cannot contain < or > characters"): write "greater-than sign".

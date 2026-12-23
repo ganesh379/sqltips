@@ -11,3 +11,4 @@
 | 2026-12-22 | 19:00 | 7 | Inside the Data Directory (PGDATA) | 6b2845d2f2c012c1b780e914 |
 | 2026-12-23 | 19:00 | 8 | Tables, Rows, Pages and Tuples | 6b2996dabbee64b4564c0763 |
 | 2026-12-24 | 19:00 | 9 | PostgreSQL Data Types You Should Know | 6b2ae9fea7f3c17585920062 |
+| 2026-12-25 | 19:00 | 10 | psql: The Essential PostgreSQL Command-Line Tool | 6b2c3973a67e7d5caa4e99c1 |
