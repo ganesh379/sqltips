@@ -129,6 +129,8 @@ const PATHS: Record<string, string> = {
   index: "M10 4h4v4h-4zM3 16h4v4H3zM10 16h4v4h-4zM17 16h4v4h-4zM12 8v8M5 16v-3h14v3",
   send: "M21 3L10 14M21 3l-7 18-4-7-7-4z",
   bulb: "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z",
+  map: "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
 };
 export const Icon: React.FC<{ n: string; size?: number; color?: string; sw?: number; style?: React.CSSProperties }> = ({ n, size = 34, color = K.ink, sw = 1.8, style }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round" style={{ flex: "none", ...style }}><path d={PATHS[n]} /></svg>
