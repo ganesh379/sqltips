@@ -150,3 +150,13 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   line and shows the real prompt: appdb=#, appdb-#, "# = superuser" badge) and `Term` (Dark without mono ligatures). Real output:
   youtube/ep010/terminal.txt. An empty Dark block waiting for its cue looks broken: show a dashed grey "?" box until then.
 - Buffer refuses a YouTube description that contains < or > (400 "cannot contain < or > characters"): write "greater-than sign".
+- Ep 11: 2,047 characters (2,142 after respelling) at `TTS_PACE=1.07` gave 166.0 s, 168.0 s video. Compare the respelled length
+  (`speakable_te`) with earlier episodes, not the raw one: about 12.8 respelled characters a second at pace 1.05 to 1.07.
+  The plain clone in the prompt timed out again; `--depth 1 --filter=blob:limit=5m` with a 10-minute timeout took 4.5 minutes.
+  `git add` stops on an ignored file (script.json) and commits nothing: add only timing.json, words.json, terminal.txt.
+- Ep011.tsx has a config map (`LocBar`: data directory or /etc path with a chip; `Files`: 3 file tiles with an error state;
+  auto.conf tile plus a server box whose state follows the story: reload, restart needed, not reloaded, old rules stay),
+  `Row` (one-line Later with text left and right) and a pg_hba first-match scan (`MatchS`). Real output: youtube/ep011/terminal.txt.
+- Ubuntu postgresql.conf: line 130 `shared_buffers = 128MB  # min 128kB`, line 818 `include_dir = 'conf.d'`. pg_reload_conf()
+  returns t even when pg_hba.conf has an error; only the log says "was not reloaded". Restore pg_hba.conf after such a demo.
+- Ep 8 (post 6b2996dabbee64b4564c0763) is in Buffer with status error (daily posting limit); Ganesh has to re-queue it.
