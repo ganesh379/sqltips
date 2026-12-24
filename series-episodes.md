@@ -221,7 +221,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain out-of-line storage, compression and external storage for large values; inspect relation size.
   - Format: Storage animation · Level: Advanced
   - Hook: Where does PostgreSQL store very large column values?
-- [ ] Ep 052 | 2026-12-25 | Free Space Map and Visibility Map
+- [x] Ep 052 | 2026-12-25 | Free Space Map and Visibility Map (posted 2026-12-25 13:00, Buffer 6b2cb0f9fbf01ead73f1b65f)
   - Objective: Explain FSM and VM roles in locating free space and enabling index-only scans/vacuum optimization.
   - Format: Page map animation · Level: Advanced
   - Hook: Two hidden maps that help PostgreSQL work efficiently.

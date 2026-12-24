@@ -85,3 +85,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-22 | 13:00 | Instagram | Series Ep 049 | WAL Retention and Replication Slots | reels/2026-12-22-1300 | 6b28bd7c544619e16062f9dc
 - 2026-12-23 | 13:00 | Instagram | Series Ep 050 | Synchronous vs Asynchronous Commit | reels/2026-12-23-1300 | 6b2a0eabb3fbd43a63b86ef9
 - 2026-12-24 | 13:00 | Instagram | Series Ep 051 | TOAST: Storing Large Values | reels/2026-12-24-1300 | 6b2b6223a7f3c17585c0deb7
+- 2026-12-25 | 13:00 | Instagram | Series Ep 052 | Free Space Map and Visibility Map | reels/2026-12-25-1300 | 6b2cb0f9fbf01ead73f1b65f
