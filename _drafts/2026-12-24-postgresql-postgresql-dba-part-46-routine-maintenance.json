@@ -1,0 +1,1468 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 46: REINDEX CONCURRENTLY, CLUSTER, ANALYZE",
+ "slug": "postgresql-dba-part-46-routine-maintenance",
+ "category": "postgresql",
+ "description": "Rebuild sparse indexes online with REINDEX CONCURRENTLY, re-order tables with CLUSTER, analyze partitioned tables and schedule it all with cron.",
+ "focusKeyword": "postgresql reindex concurrently",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "reindex",
+  "maintenance",
+  "analyze"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-13-table-index-bloat/",
+  "/posts/postgresql/postgresql-dba-part-32-planner-statistics/",
+  "/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Chapter 24. Routine Database Maintenance Tasks",
+   "url": "https://www.postgresql.org/docs/18/maintenance.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 24.1 Routine Vacuuming (24.1.3 Updating Planner Statistics)",
+   "url": "https://www.postgresql.org/docs/18/routine-vacuuming.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 24.2 Routine Reindexing",
+   "url": "https://www.postgresql.org/docs/18/routine-reindex.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: REINDEX",
+   "url": "https://www.postgresql.org/docs/18/sql-reindex.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: reindexdb",
+   "url": "https://www.postgresql.org/docs/18/app-reindexdb.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CLUSTER",
+   "url": "https://www.postgresql.org/docs/18/sql-cluster.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: clusterdb",
+   "url": "https://www.postgresql.org/docs/18/app-clusterdb.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ANALYZE",
+   "url": "https://www.postgresql.org/docs/18/sql-analyze.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: vacuumdb",
+   "url": "https://www.postgresql.org/docs/18/app-vacuumdb.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 27.4 Progress Reporting",
+   "url": "https://www.postgresql.org/docs/18/progress-reporting.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Resource Consumption (maintenance_work_mem)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Client Connection Defaults (lock_timeout)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-client.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE INDEX (B-tree default fillfactor 90)",
+   "url": "https://www.postgresql.org/docs/18/sql-createindex.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pgstattuple",
+   "url": "https://www.postgresql.org/docs/18/pgstattuple.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Release 18 (ANALYZE ONLY, vacuumdb --missing-stats-only)",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  }
+ ],
+ "reviewNotes": "Series part 46. Publish Part 45 first (Parts 44 and 45 are still drafts; Part 45 is named in the intro without a link). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS. Documentation followed: PostgreSQL 18 docs at /docs/18/ (postgresql.org/docs/current/ now serves PostgreSQL 19, so the routine prompt's 'current = 18' assumption needs updating). All outputs are real, from one run in the order shown, except the cron/syslog line in Step 15, captioned '(expected output)': the sandbox has no cron daemon (and the Ubuntu archive was unreachable), so the script was run by hand in both modes instead. Outputs captioned 'shortened' had lines removed (marked ...). Sandbox notes: postgresql-18 needed a stub liburing2 package (io_method = worker, the PostgreSQL 18 default); the sandbox has no systemd, which this part does not need. Editor checks: (1) Finding to verify: on 18.7, vacuumdb --analyze-only selects only relkind r/m, so partitioned parents are skipped (confirmed with --echo); a bare ANALYZE in psql does include them (tested). (2) ANALYZE ONLY and vacuumdb --missing-stats-only are new in 18 per the release notes. (3) The cron.d rules (root-owned, not group/world-writable, no dot in the file name) come from Debian/Ubuntu cron's man page, not the PostgreSQL docs. (4) /etc/logrotate.d/postgresql-common rotating /var/log/postgresql/*.log weekly was read from the installed package. (5) The monthly section's reindexdb line names the lab table (maintdb.orders) on purpose; the text tells readers to list their own measured tables. (6) Step 3 used three terminals; the output timings depend on the 6-second pg_sleep.",
+ "linkedin": {
+  "post": "Your table lost two thirds of its rows, VACUUM ran, and the indexes are still exactly the same size. Here is why, and the fix.\n\nA B-tree page is only recycled when every key on it is gone. Delete most keys but not all, and the page stays, mostly empty.\n\nWhat I tested on PostgreSQL 18:\n→ pgstatindex() showed avg_leaf_density of 29% on the primary key. A fresh B-tree is about 90%.\n→ REINDEX INDEX CONCURRENTLY rebuilt it while reads and writes continued. 70 MB of indexes became 24 MB.\n→ A cancelled concurrent rebuild leaves an INVALID index ending in _ccnew. Find it in pg_index (WHERE NOT indisvalid) and drop it.\n→ CLUSTER cut a customer range query from 1,159 buffers to 14, but it locks the table for reads and writes. Maintenance window only.\n→ Autovacuum never analyzes partitioned parents. PostgreSQL 18 adds ANALYZE ONLY for exactly this.\n\nThis is Part 46 of my PostgreSQL DBA series, follow along for the rest.\n\nHow often do you rebuild indexes in production: never, on a schedule, or only after measuring?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "Routine maintenance autovacuum skips",
+    "body": "REINDEX CONCURRENTLY, CLUSTER and ANALYZE on PostgreSQL 18"
+   },
+   {
+    "title": "What autovacuum leaves to you",
+    "points": [
+     "Shrinking sparse B-tree index pages",
+     "Keeping rows in index order (CLUSTER)",
+     "ANALYZE on partitioned parent tables",
+     "ANALYZE on foreign tables"
+    ]
+   },
+   {
+    "title": "Step 1: measure before you rebuild",
+    "code": "SELECT indexrelname,\n  (pgstatindex(indexrelid))\n    .avg_leaf_density\nFROM pg_stat_user_indexes\nWHERE relname = 'orders';",
+    "lang": "postgresql",
+    "body": "About 90 is healthy for a fresh B-tree. Ours showed 29 after a big purge."
+   },
+   {
+    "title": "Step 2: rebuild online",
+    "code": "REINDEX INDEX CONCURRENTLY\n  orders_pkey;",
+    "lang": "postgresql",
+    "points": [
+     "Reads and writes keep working",
+     "Waits for older transactions to finish",
+     "Cannot run inside BEGIN ... COMMIT"
+    ]
+   },
+   {
+    "title": "Step 3: clean up failed rebuilds",
+    "code": "SELECT indexrelid::regclass\nFROM pg_index\nWHERE NOT indisvalid;",
+    "lang": "postgresql",
+    "body": "An INVALID index ending in _ccnew is a leftover: drop it with DROP INDEX CONCURRENTLY and rebuild again."
+   },
+   {
+    "title": "CLUSTER: big win, big lock",
+    "points": [
+     "Range query went from 1,159 buffers to 14",
+     "Locks the table for reads and writes",
+     "Needs free disk of table plus indexes",
+     "Run ANALYZE afterwards"
+    ]
+   },
+   {
+    "title": "Step 4: analyze partitioned parents",
+    "code": "-- new in PostgreSQL 18\nANALYZE ONLY payments;",
+    "lang": "postgresql",
+    "body": "Autovacuum analyzes partitions but never the parent. Schedule this weekly with cron."
+   }
+  ]
+ },
+ "generatedAt": "2026-12-24T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 46 of the PostgreSQL DBA series. Autovacuum takes care of most day-to-day cleanup, but three jobs are still yours: rebuilding indexes that have become sparse, physically re-ordering a table with <code class=\"inline-code\">CLUSTER</code>, and analyzing the tables autovacuum never analyzes. The short answer for indexes is <code class=\"inline-code\">REINDEX INDEX CONCURRENTLY name;</code>: it rebuilds the index while the application keeps reading and writing the table. By the end of this part you will know when each job is worth doing, how to run it safely on a live server, and how to schedule it with a small script and cron."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 45 we covered managing extensions. Here we use one of them, pgstattuple, to measure indexes before and after a rebuild. Every command below was run on Ubuntu 24.04 with PostgreSQL 18 from the official PostgreSQL apt repository (PGDG), and every output is real."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Which maintenance jobs autovacuum does for you, and which ones it leaves to the DBA",
+      "items": []
+     },
+     {
+      "content": "How to spot a sparse B-tree index and rebuild it online with <code class=\"inline-code\">REINDEX CONCURRENTLY</code> and <code class=\"inline-code\">reindexdb</code>",
+      "items": []
+     },
+     {
+      "content": "How to watch a rebuild in <code class=\"inline-code\">pg_stat_progress_create_index</code> and clean up the INVALID <code class=\"inline-code\">_ccnew</code> index a failed rebuild leaves behind",
+      "items": []
+     },
+     {
+      "content": "What <code class=\"inline-code\">CLUSTER</code> does, what it costs, and how to re-cluster on a schedule with <code class=\"inline-code\">clusterdb</code>",
+      "items": []
+     },
+     {
+      "content": "Why partitioned tables need a manual <code class=\"inline-code\">ANALYZE</code>, and the PostgreSQL 18 tools that help: <code class=\"inline-code\">ANALYZE ONLY</code> and <code class=\"inline-code\">vacuumdb --missing-stats-only</code>",
+      "items": []
+     },
+     {
+      "content": "How to put it all into one maintenance script run by cron",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Parts 1 to 45 of this series, especially <a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">Part 12 (VACUUM and autovacuum)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-13-table-index-bloat/\">Part 13 (table and index bloat)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-32-planner-statistics/\">Part 32 (planner statistics)</a>. This part builds a routine on top of them rather than repeating them.",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server with PostgreSQL 18 (cluster 18/main on port 5432) and sudo access.",
+      "items": []
+     },
+     {
+      "content": "About 300 MB of free disk space for the lab database.",
+      "items": []
+     },
+     {
+      "content": "The pgstattuple extension, which ships with the <code class=\"inline-code\">postgresql-18</code> package (no extra apt package needed).",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Think of a database like a busy warehouse. Autovacuum is the cleaning crew that comes every night: it sweeps away dead rows (old row versions left behind by UPDATE and DELETE) and keeps the planner statistics fresh on ordinary tables. But the crew never re-arranges the shelves, never rebuilds a shelf that has become mostly empty, and never counts stock in a few special rooms. Those are the DBA's routine jobs."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The PostgreSQL documentation says these tasks are required but repetitive, can be automated with tools such as cron, and that it is the DBA's job to set up the scripts and check that they run successfully. Here is what is covered automatically and what is not:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Task",
+      "Autovacuum does it?",
+      "Your routine job"
+     ],
+     [
+      "Remove dead rows from tables and indexes",
+      "Yes",
+      "Monitor it (Part 12)"
+     ],
+     [
+      "ANALYZE ordinary tables and partitions",
+      "Yes, after enough rows change",
+      "Nothing, unless a column's distribution changes faster than its row count"
+     ],
+     [
+      "ANALYZE partitioned parent tables",
+      "No, never",
+      "Run ANALYZE on them (weekly is a sensible start)"
+     ],
+     [
+      "ANALYZE foreign tables",
+      "No",
+      "Run ANALYZE on them if queries need statistics"
+     ],
+     [
+      "Shrink sparse B-tree index pages",
+      "No (only completely empty pages are recycled)",
+      "REINDEX CONCURRENTLY when an index gets sparse"
+     ],
+     [
+      "Keep rows in index order",
+      "No",
+      "CLUSTER, in a maintenance window"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Why indexes need rebuilding.</b> A B-tree index is a sorted tree of pages. When every key on a page is deleted, VACUUM recycles the page. But if most keys on a page are deleted and a few remain, the page stays allocated, mostly empty. The documentation calls out exactly this pattern: when most, but not all, keys in each range are eventually deleted, periodic reindexing is recommended. A freshly built B-tree is also slightly faster to read because neighbouring pages sit next to each other on disk."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Why REINDEX CONCURRENTLY.</b> A plain <code class=\"inline-code\">REINDEX</code> blocks writes to the table and takes an ACCESS EXCLUSIVE lock on the index, which in practice blocks almost every query on the table too. <code class=\"inline-code\">REINDEX CONCURRENTLY</code> only takes a SHARE UPDATE EXCLUSIVE lock, so normal reads and writes continue. The price: it scans the table twice, waits for older transactions to finish, and takes longer overall. On a live server it is almost always the right choice."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Why CLUSTER.</b> <code class=\"inline-code\">CLUSTER</code> rewrites a table so its rows are physically stored in the order of one index. Queries that read a range of that index (all orders for customer 1000 to 1100) then touch far fewer table pages. It is a one-time sort: new and updated rows are not kept in order, so you repeat it periodically. Unlike REINDEX CONCURRENTLY, it locks the table against reads and writes for the whole run."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Lab setup: a table with a delete-heavy pattern",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Create the lab database and an orders table",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on the database server, as the postgres OS user (through <code class=\"inline-code\">sudo -u postgres psql</code>). Save the SQL below as <code class=\"inline-code\">lab.sql</code> and run it."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE DATABASE maintdb;\n\\c maintdb\nCREATE TABLE orders (\n    order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer_id integer        NOT NULL,\n    order_date  date           NOT NULL,\n    amount      numeric(10,2)  NOT NULL,\n    status      text           NOT NULL\n);\nINSERT INTO orders (customer_id, order_date, amount, status)\nSELECT (random() * 49999)::int + 1,\n       date '2026-01-01' + (g % 365),\n       round((random() * 5000)::numeric, 2),\n       (ARRAY['new','paid','shipped','cancelled'])[1 + g % 4]\n  FROM generate_series(1, 2000000) AS g;\nCREATE INDEX orders_customer_id_idx ON orders (customer_id);\nCREATE INDEX orders_order_date_idx  ON orders (order_date);\nVACUUM ANALYZE orders;",
+    "caption": "lab.sql: 2 million orders with three indexes"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -X -f lab.sql",
+    "caption": "Run the lab script"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE DATABASE\nYou are now connected to database \"maintdb\" as user \"postgres\".\nCREATE TABLE\nINSERT 0 2000000\nCREATE INDEX\nCREATE INDEX\nVACUUM",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">-X</code> option tells psql not to read your <code class=\"inline-code\">~/.psqlrc</code> file, so the output looks the same for everyone. <b>Check:</b> <code class=\"inline-code\">sudo -u postgres psql -d maintdb -c '\\d orders'</code> lists the table with three indexes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Purge old orders and measure the indexes",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> in psql connected to maintdb as postgres (<code class=\"inline-code\">sudo -u postgres psql -d maintdb</code>). We note the index sizes, then delete 9 out of every 10 of the oldest 1.5 million orders. This is the 'most but not all keys deleted' pattern: every index page keeps a few live keys, so VACUUM cannot recycle it."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT indexrelname AS index_name,\n       pg_size_pretty(pg_relation_size(indexrelid)) AS size\n  FROM pg_stat_user_indexes\n WHERE relname = 'orders'\n ORDER BY indexrelname;\n\nDELETE FROM orders\n WHERE order_id <= 1500000\n   AND order_id % 10 <> 0;\nVACUUM orders;\n\nCREATE EXTENSION IF NOT EXISTS pgstattuple;\nSELECT indexrelname AS index_name,\n       pg_size_pretty(pg_relation_size(indexrelid)) AS size,\n       (pgstatindex(indexrelid)).avg_leaf_density,\n       (pgstatindex(indexrelid)).leaf_fragmentation\n  FROM pg_stat_user_indexes\n WHERE relname = 'orders'\n ORDER BY indexrelname;",
+    "caption": "Sizes before, purge, then measure leaf density"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       index_name       | size  \n------------------------+-------\n orders_customer_id_idx | 14 MB\n orders_order_date_idx  | 13 MB\n orders_pkey            | 43 MB\n(3 rows)\n\nDELETE 1350000\nVACUUM\nCREATE EXTENSION\n       index_name       | size  | avg_leaf_density | leaf_fragmentation \n------------------------+-------+------------------+--------------------\n orders_customer_id_idx | 14 MB |            35.29 |                  0\n orders_order_date_idx  | 13 MB |             53.7 |                  0\n orders_pkey            | 43 MB |            29.43 |                  0\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After deleting two thirds of the rows and running VACUUM, the indexes are exactly the same size. <code class=\"inline-code\">avg_leaf_density</code> is the average percentage of each leaf page that holds data. A freshly built B-tree index is about 90% full (the default fillfactor for B-tree indexes is 90), so 29% on the primary key means roughly two thirds of that index is empty space. That is the signal that a rebuild will pay off."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "",
+    "text": "<code class=\"inline-code\">pgstatindex()</code> reads the whole index. On a very large production index run it at a quiet time, or use the cheaper estimates from Part 13 first and measure exactly only the candidates."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Rebuilding indexes online with REINDEX CONCURRENTLY",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Rebuild one index and watch its progress",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> two terminals on the server, both as postgres. To make the waiting phase visible, terminal 1 holds an open transaction for six seconds, the way a long report query would. Terminal 2 runs the rebuild, and a third quick query reads the progress view."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Terminal 1: a long-running transaction (simulates a report query)\nsudo -u postgres psql -X -d maintdb -c \"BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM orders; SELECT pg_sleep(6); COMMIT;\"\n\n# Terminal 2: rebuild the index\nsudo -u postgres psql -X -d maintdb -c \"REINDEX (VERBOSE) INDEX CONCURRENTLY orders_customer_id_idx;\"\n\n# Terminal 3 (while the rebuild runs): progress\nsudo -u postgres psql -X -d maintdb -c \"SELECT pid, command, phase, lockers_total, lockers_done, current_locker_pid FROM pg_stat_progress_create_index;\"",
+    "caption": "Rebuild an index while another transaction is open"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "<code class=\"inline-code\">INDEX name</code>",
+      "Recreate only the named index"
+     ],
+     [
+      "<code class=\"inline-code\">CONCURRENTLY</code>",
+      "Rebuild without taking locks that block inserts, updates or deletes on the table"
+     ],
+     [
+      "<code class=\"inline-code\">(VERBOSE)</code>",
+      "Print a progress report at INFO level as each index is reindexed"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  pid  |       command        |           phase           | lockers_total | lockers_done | current_locker_pid \n-------+----------------------+---------------------------+---------------+--------------+--------------------\n 22509 | REINDEX CONCURRENTLY | waiting for old snapshots |             1 |            0 |              22502\n(1 row)",
+    "caption": "Output (terminal 3)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INFO:  index \"public.orders_customer_id_idx\" was reindexed\nDETAIL:  CPU: user: 0.23 s, system: 0.02 s, elapsed: 5.02 s.\nREINDEX",
+    "caption": "Output (terminal 2)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The rebuild itself needed a fraction of a second of CPU, but it took 5 seconds in total: it sat in the phase <i>waiting for old snapshots</i> until process 22502 (terminal 1) finished. This is the most common reason a concurrent rebuild seems stuck in production. <code class=\"inline-code\">current_locker_pid</code> tells you exactly which session it waits for; look that pid up in <code class=\"inline-code\">pg_stat_activity</code> (Part 10)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Rebuild every index of a table with reindexdb",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on the server, as the postgres OS user, from the shell. <code class=\"inline-code\">reindexdb</code> is a command-line wrapper around REINDEX, which makes it the natural tool for scripts and cron."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres reindexdb --concurrently --verbose --table=orders maintdb",
+    "caption": "Rebuild all indexes on orders, online"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "<code class=\"inline-code\">--concurrently</code>",
+      "Use the CONCURRENTLY option of REINDEX, with all its caveats"
+     ],
+     [
+      "<code class=\"inline-code\">--verbose</code>",
+      "Print detailed information during processing"
+     ],
+     [
+      "<code class=\"inline-code\">-t, --table=table</code>",
+      "Reindex this table only; repeat the switch for several tables"
+     ],
+     [
+      "<code class=\"inline-code\">-j, --jobs=njobs</code>",
+      "Run njobs reindex commands in parallel; opens njobs connections, so check max_connections (not used here, one table)"
+     ],
+     [
+      "<code class=\"inline-code\">maintdb</code>",
+      "The database to connect to"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INFO:  index \"public.orders_order_date_idx\" was reindexed\nINFO:  index \"public.orders_pkey\" was reindexed\nINFO:  index \"public.orders_customer_id_idx\" was reindexed\nINFO:  index \"pg_toast.pg_toast_16414_index\" was reindexed\nINFO:  table \"public.orders\" was reindexed\nDETAIL:  CPU: user: 0.55 s, system: 0.06 s, elapsed: 0.65 s.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "REINDEX TABLE also rebuilds the index of the table's TOAST table (the side table PostgreSQL uses for large values). <b>Check</b> by running the measuring query from Step 2 again:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT indexrelname AS index_name,\n       pg_size_pretty(pg_relation_size(indexrelid)) AS size,\n       (pgstatindex(indexrelid)).avg_leaf_density\n  FROM pg_stat_user_indexes\n WHERE relname = 'orders'\n ORDER BY indexrelname;",
+    "caption": "Verify sizes after the rebuild"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       index_name       |  size   | avg_leaf_density \n------------------------+---------+------------------\n orders_customer_id_idx | 5536 kB |            90.42\n orders_order_date_idx  | 4584 kB |             86.8\n orders_pkey            | 14 MB   |            90.04\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The three indexes went from 70 MB to about 24 MB in total, and leaf pages are around 90% full again. Smaller indexes mean fewer pages to read and more of the index fitting in shared_buffers."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Find and clean up invalid indexes from a failed rebuild",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If a concurrent rebuild fails or is cancelled (a statement timeout, a lock timeout, a cancelled session, a uniqueness violation), PostgreSQL leaves behind a half-built index with the suffix <code class=\"inline-code\">_ccnew</code>, marked INVALID. Queries ignore it, but every INSERT and UPDATE still has to maintain it. Here we cause a failure on purpose with a very short statement timeout. <b>Where:</b> as postgres in the shell."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -X -d maintdb -c \"SET statement_timeout = '20ms'\" -c \"REINDEX INDEX CONCURRENTLY orders_customer_id_idx;\"\nsudo -u postgres psql -X -d maintdb -c \"\\d orders\"",
+    "caption": "Interrupt a rebuild, then describe the table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SET\nERROR:  canceling statement due to statement timeout\n...\nIndexes:\n    \"orders_pkey\" PRIMARY KEY, btree (order_id)\n    \"orders_customer_id_idx\" btree (customer_id)\n    \"orders_customer_id_idx_ccnew\" btree (customer_id) INVALID\n    \"orders_order_date_idx\" btree (order_date)",
+    "caption": "Output (shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To find every invalid index in a database, not only on one table, use this query. Put it in your monitoring; it should always return zero rows."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT n.nspname AS schema_name,\n       c.relname AS index_name,\n       t.relname AS table_name,\n       pg_size_pretty(pg_relation_size(c.oid)) AS size\n  FROM pg_index i\n  JOIN pg_class c     ON c.oid = i.indexrelid\n  JOIN pg_class t     ON t.oid = i.indrelid\n  JOIN pg_namespace n ON n.oid = c.relnamespace\n WHERE NOT i.indisvalid;",
+    "caption": "List invalid indexes"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " schema_name |          index_name          | table_name |  size   \n-------------+------------------------------+------------+---------\n public      | orders_customer_id_idx_ccnew | orders     | 0 bytes\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation gives the fix: for an index ending in <code class=\"inline-code\">_ccnew</code>, drop it and run REINDEX CONCURRENTLY again. For one ending in <code class=\"inline-code\">_ccold</code>, the rebuild itself succeeded and only the old index could not be dropped, so just drop it. A number may follow the suffix (<code class=\"inline-code\">_ccnew1</code>, <code class=\"inline-code\">_ccold2</code>)."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Check the name carefully before you drop. Drop only the index whose name ends in <code class=\"inline-code\">_ccnew</code> or <code class=\"inline-code\">_ccold</code> and which the query above shows as invalid, never the original index. Use <code class=\"inline-code\">DROP INDEX CONCURRENTLY</code> so the drop does not block queries on the table."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -X -d maintdb -c \"DROP INDEX CONCURRENTLY orders_customer_id_idx_ccnew;\" -c \"REINDEX INDEX CONCURRENTLY orders_customer_id_idx;\"",
+    "caption": "Drop the leftover, then rebuild again"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DROP INDEX\nREINDEX",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> the invalid-index query now returns <code class=\"inline-code\">(0 rows)</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Re-ordering a table with CLUSTER",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Measure how scattered the rows are",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> psql on maintdb as postgres. The planner keeps a <code class=\"inline-code\">correlation</code> value for every column in <code class=\"inline-code\">pg_stats</code>: 1 means the rows are stored in perfect ascending order of that column, near 0 means they are scattered. Then we look at a range query on customer_id with EXPLAIN (Part 26)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ANALYZE orders;\nSELECT attname, correlation\n  FROM pg_stats\n WHERE tablename = 'orders'\n   AND attname IN ('order_id', 'customer_id', 'order_date');\n\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)\nSELECT sum(amount)\n  FROM orders\n WHERE customer_id BETWEEN 1000 AND 1100;",
+    "caption": "Correlation and a range query before CLUSTER"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   attname   | correlation  \n-------------+--------------\n order_id    |            1\n customer_id | 0.0060854605\n order_date  | 0.0035496196\n(3 rows)\n\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared hit=1092 read=67\n   ->  Bitmap Heap Scan on orders (actual rows=1271.00 loops=1)\n         Recheck Cond: ((customer_id >= 1000) AND (customer_id <= 1100))\n         Heap Blocks: exact=1155\n         ...\n Execution Time: 1.986 ms",
+    "caption": "Output (shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The table is in order_id order (correlation 1) because rows were inserted that way. The 1,271 matching rows for 101 customers are spread over 1,155 different table pages: nearly one page per row."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Cluster the table on the customer index",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> psql on maintdb as postgres, inside a maintenance window. First check that you have enough free disk: the documentation says CLUSTER needs free space of at least the table size plus the index sizes, and up to about double the table size plus the indexes when it uses a sort."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_size_pretty(pg_table_size('orders'))   AS table_size,\n       pg_size_pretty(pg_indexes_size('orders')) AS indexes_size,\n       pg_size_pretty(pg_total_relation_size('orders')) AS total_size;",
+    "caption": "How much space will the rewrite need?"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " table_size | indexes_size | total_size \n------------+--------------+------------\n 119 MB     | 24 MB        | 143 MB\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "df -h /var/lib/postgresql/18/main",
+    "caption": "Free space on the data directory's file system"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda        252G  9.9G   59G  15% /",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "",
+    "text": "CLUSTER takes an ACCESS EXCLUSIVE lock: no other session can read or write the table until it finishes, and on a large table that can be hours. Do not run it on a busy production table outside an agreed maintenance window. Running out of disk space during the rewrite can stop the whole cluster, so check free space first."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET maintenance_work_mem = '256MB';\nCLUSTER (VERBOSE) orders USING orders_customer_id_idx;",
+    "caption": "Rewrite orders in customer_id order"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "<code class=\"inline-code\">(VERBOSE)</code>",
+      "Print a progress report at INFO level as each table is clustered"
+     ],
+     [
+      "<code class=\"inline-code\">orders</code>",
+      "The table to cluster"
+     ],
+     [
+      "<code class=\"inline-code\">USING orders_customer_id_idx</code>",
+      "The index whose order the rows are written in; PostgreSQL remembers it for later runs"
+     ],
+     [
+      "<code class=\"inline-code\">SET maintenance_work_mem</code>",
+      "Memory for the sort, for this session only; the documentation advises a reasonably large value before clustering (default 64MB)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SET\nINFO:  clustering \"public.orders\" using index scan on \"orders_customer_id_idx\"\nINFO:  \"public.orders\": found 0 removable, 650000 nonremovable row versions in 15263 pages\nDETAIL:  0 dead row versions cannot be removed yet.\nCPU: user: 0.49 s, system: 0.04 s, elapsed: 0.56 s.\nCLUSTER",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL chose an index scan for the re-sort; it can also do a sequential scan plus sort, whichever its cost estimate says is faster. While CLUSTER runs on a big table you can follow it in <code class=\"inline-code\">pg_stat_progress_cluster</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Analyze and verify",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation advises running ANALYZE after CLUSTER, because the planner's ordering statistics are now wrong. Then run the queries from Step 6 and Step 7 again."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " table_size | indexes_size | total_size \n------------+--------------+------------\n 38 MB      | 24 MB        | 62 MB\n(1 row)\n\nANALYZE\n   attname   |  correlation  \n-------------+---------------\n order_id    | -0.0027546852\n customer_id |             1\n order_date  |   0.008631522\n(3 rows)\n\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared read=14\n   ->  Index Scan using orders_customer_id_idx on orders (actual rows=1271.00 loops=1)\n         Index Cond: ((customer_id >= 1000) AND (customer_id <= 1100))\n         Index Searches: 1\n         Buffers: shared read=14\n Execution Time: 0.237 ms",
+    "caption": "Output (shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Three things changed. The same query now reads 14 buffers instead of 1,159, and the planner switched to a plain index scan. The table shrank from 119 MB to 38 MB, because CLUSTER writes a new copy without dead space, like VACUUM FULL. And order_id lost its correlation: you can store a table in only one order, so choose the index your most important range queries use."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Re-cluster on a schedule with clusterdb",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL records the clustering index in <code class=\"inline-code\">pg_index.indisclustered</code>. Plain <code class=\"inline-code\">CLUSTER</code> with no table name re-clusters every previously clustered table in the database, and <code class=\"inline-code\">clusterdb</code> does the same from the shell."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT c.relname AS index_name, i.indisclustered\n  FROM pg_index i\n  JOIN pg_class c ON c.oid = i.indexrelid\n WHERE i.indrelid = 'orders'::regclass;",
+    "caption": "Which index is the table clustered on?"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       index_name       | indisclustered \n------------------------+----------------\n orders_order_date_idx  | f\n orders_pkey            | f\n orders_customer_id_idx | t\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres clusterdb --verbose maintdb",
+    "caption": "Re-cluster all previously clustered tables in maintdb"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "<code class=\"inline-code\">-v, --verbose</code>",
+      "Print detailed information during processing"
+     ],
+     [
+      "<code class=\"inline-code\">-a, --all</code>",
+      "Cluster all databases (used in the script later)"
+     ],
+     [
+      "<code class=\"inline-code\">-t, --table=table</code>",
+      "Cluster this table only"
+     ],
+     [
+      "<code class=\"inline-code\">-q, --quiet</code>",
+      "Do not display progress messages"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INFO:  clustering \"public.orders\" using index scan on \"orders_customer_id_idx\"\nINFO:  \"public.orders\": found 0 removable, 650000 nonremovable row versions in 4914 pages\nDETAIL:  0 dead row versions cannot be removed yet.\nCPU: user: 0.09 s, system: 0.08 s, elapsed: 0.20 s.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Tables never clustered are not touched. To change or remove the remembered index, use <code class=\"inline-code\">ALTER TABLE orders CLUSTER ON other_index;</code> or <code class=\"inline-code\">ALTER TABLE orders SET WITHOUT CLUSTER;</code> (the undo for this section)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ANALYZE schedules: the tables autovacuum skips",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: See that a partitioned parent is never analyzed",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> psql on maintdb as postgres. Partitioning was covered in Part 31. The documentation is direct: the autovacuum daemon does not issue ANALYZE for partitioned tables, and changes in partitions do not trigger an analyze on the parent. Without parent statistics, the planner guesses for queries that span partitions, joins in particular."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE payments (\n    payment_id  bigint        NOT NULL,\n    paid_on     date          NOT NULL,\n    method      text          NOT NULL,\n    amount      numeric(10,2) NOT NULL\n) PARTITION BY RANGE (paid_on);\nCREATE TABLE payments_2026_h1 PARTITION OF payments\n    FOR VALUES FROM ('2026-01-01') TO ('2026-07-01');\nCREATE TABLE payments_2026_h2 PARTITION OF payments\n    FOR VALUES FROM ('2026-07-01') TO ('2027-01-01');\nINSERT INTO payments\nSELECT g,\n       date '2026-01-01' + (g % 365),\n       (ARRAY['upi','card','netbanking'])[1 + g % 3],\n       round((random() * 2000)::numeric, 2)\n  FROM generate_series(1, 300000) AS g;",
+    "caption": "A partitioned payments table"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Wait a little over a minute (<code class=\"inline-code\">autovacuum_naptime</code> defaults to 1min), then check:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT c.relname, c.relkind, s.last_analyze, s.last_autoanalyze\n  FROM pg_class c\n  LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid\n WHERE c.relname LIKE 'payments%'\n   AND c.relkind IN ('r', 'p')\n ORDER BY c.relname;\n\nSELECT count(*) AS parent_stats_rows\n  FROM pg_stats\n WHERE tablename = 'payments';",
+    "caption": "When was each table analyzed?"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     relname      | relkind |         last_analyze          |       last_autoanalyze        \n------------------+---------+-------------------------------+-------------------------------\n payments         | p       |                               | \n payments_2026_h1 | r       |                               | 2026-12-24 12:41:35.200333+00\n payments_2026_h2 | r       |                               | 2026-12-24 12:41:35.288856+00\n(3 rows)\n\n parent_stats_rows \n-------------------\n                 0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Autovacuum analyzed both partitions (relkind r) within a minute. The parent (relkind p) has no statistics at all, and it never will unless you analyze it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Analyze the parent, with ANALYZE ONLY (new in PostgreSQL 18)",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Plain <code class=\"inline-code\">ANALYZE payments;</code> analyzes the parent and then every partition again. Since autovacuum already looks after the partitions, PostgreSQL 18 adds the <code class=\"inline-code\">ONLY</code> keyword: it collects statistics for the parent (still sampling rows from all partitions) without re-analyzing each partition."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ANALYZE ONLY payments;",
+    "caption": "Refresh only the parent's statistics"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ANALYZE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> run the Step 10 queries again. The parent now has a <code class=\"inline-code\">last_analyze</code> time, the partitions keep their old times, and <code class=\"inline-code\">parent_stats_rows</code> is 4 (one row per column)."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "Before PostgreSQL 18 there is no <code class=\"inline-code\">ONLY</code> for ANALYZE: use <code class=\"inline-code\">ANALYZE payments;</code>, which also re-analyzes every partition. Also, <code class=\"inline-code\">vacuumdb --analyze-only</code> does not process partitioned parents on PostgreSQL 18: when we ran it on maintdb with <code class=\"inline-code\">--echo</code>, it analyzed orders and both partitions but not payments. A database-wide <code class=\"inline-code\">ANALYZE;</code> in psql does include them."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Catch tables with no statistics using --missing-stats-only",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Also new in PostgreSQL 18, <code class=\"inline-code\">vacuumdb --missing-stats-only</code> analyzes only tables that are missing statistics for a column, an index expression or an extended statistics object. That makes it cheap enough to run often. <b>Where:</b> as postgres in the shell."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres vacuumdb --all --analyze-only --missing-stats-only",
+    "caption": "Analyze only what has no statistics, in every database"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "<code class=\"inline-code\">-a, --all</code>",
+      "Process all databases"
+     ],
+     [
+      "<code class=\"inline-code\">-Z, --analyze-only</code>",
+      "Only calculate statistics for the optimizer (no vacuum)"
+     ],
+     [
+      "<code class=\"inline-code\">--missing-stats-only</code>",
+      "Only analyze relations missing statistics; works only with --analyze-only or --analyze-in-stages and needs superuser (it reads pg_statistic)"
+     ],
+     [
+      "<code class=\"inline-code\">-j, --jobs=njobs</code>",
+      "Run njobs commands in parallel (each opens a connection)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "vacuumdb: vacuuming database \"maintdb\"\nvacuumdb: vacuuming database \"postgres\"\nvacuumdb: vacuuming database \"template1\"",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The message says 'vacuuming' even with --analyze-only; with --echo you can see it only sends ANALYZE commands. On maintdb it picked a few empty system catalogs that had never been analyzed, and none of our tables, because they all had statistics already."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Putting it on a schedule",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Write the maintenance script",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on the database server, as a user with sudo. Create <code class=\"inline-code\">/usr/local/bin/pg-maintenance.sh</code>. It has two modes: <b>weekly</b> (safe at any time: only ANALYZE and a report) and <b>monthly</b> (the online index rebuild plus CLUSTER, for the maintenance window). It runs as postgres, so it connects through peer authentication over the local socket (Part 6) and needs no password."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "#!/bin/bash\n# Routine PostgreSQL maintenance for cluster 18/main.\n# Usage: pg-maintenance.sh weekly | monthly\nset -u\nMODE=\"${1:-weekly}\"\nLOG=/var/log/postgresql/maintenance.log\n\n# Give maintenance commands more memory, and give up on a lock\n# after 10 seconds instead of queueing behind application queries.\nexport PGOPTIONS=\"-c maintenance_work_mem=512MB -c lock_timeout=10s\"\n\nlog() { echo \"$(date '+%F %T') [$MODE] $*\" >> \"$LOG\"; }\n\nlog \"start\"\nstatus=0\n\nif [ \"$MODE\" = \"weekly\" ]; then\n    # 1. Tables that have no statistics at all (new in PostgreSQL 18).\n    vacuumdb --all --analyze-only --missing-stats-only --quiet >> \"$LOG\" 2>&1 || status=1\n\n    # 2. Partitioned parents: autovacuum never analyzes them.\n    for db in $(psql -XAtc \"SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate\"); do\n        psql -X -d \"$db\" -v ON_ERROR_STOP=1 -q >> \"$LOG\" 2>&1 <<'SQL' || status=1\nSELECT format('ANALYZE ONLY %I.%I', n.nspname, c.relname)\n  FROM pg_class c\n  JOIN pg_namespace n ON n.oid = c.relnamespace\n WHERE c.relkind = 'p'\n\\gexec\nSQL\n    done\n\n    # 3. Report invalid indexes left by failed concurrent builds.\n    for db in $(psql -XAtc \"SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate\"); do\n        psql -XAt -d \"$db\" -c \"SELECT 'INVALID INDEX: ' || current_database() || '.' || indexrelid::regclass FROM pg_index WHERE NOT indisvalid\" >> \"$LOG\" 2>&1\n    done\nfi\n\nif [ \"$MODE\" = \"monthly\" ]; then\n    # Rebuild the indexes of tables with a delete-heavy pattern, online.\n    reindexdb --concurrently --dbname=maintdb --table=orders >> \"$LOG\" 2>&1 || status=1\n\n    # Re-cluster tables clustered before. Takes ACCESS EXCLUSIVE locks:\n    # run only inside the agreed maintenance window.\n    clusterdb --all --quiet >> \"$LOG\" 2>&1 || status=1\n    vacuumdb --all --analyze-only --quiet >> \"$LOG\" 2>&1 || status=1\nfi\n\nlog \"end (status=$status)\"\nexit $status",
+    "caption": "/usr/local/bin/pg-maintenance.sh"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<code class=\"inline-code\">PGOPTIONS</code> passes server settings to every connection the script opens. <code class=\"inline-code\">maintenance_work_mem</code> (default 64MB) speeds up index builds and sorts; <code class=\"inline-code\">lock_timeout</code> (default 0, meaning wait forever) makes a command give up if it cannot get its lock within 10 seconds, instead of queueing and blocking application queries behind it.",
+      "items": []
+     },
+     {
+      "content": "<code class=\"inline-code\">\\gexec</code> is a psql meta-command (Part 4): it runs each row of the query result as a SQL statement, here one <code class=\"inline-code\">ANALYZE ONLY</code> per partitioned table. <code class=\"inline-code\">format()</code> with <code class=\"inline-code\">%I</code> quotes names safely.",
+      "items": []
+     },
+     {
+      "content": "List in the monthly section only the tables where you have measured sparse indexes (Step 2), not the whole database. Rebuilding healthy indexes only costs I/O and WAL.",
+      "items": []
+     },
+     {
+      "content": "A REINDEX CONCURRENTLY cancelled by lock_timeout leaves an invalid <code class=\"inline-code\">_ccnew</code> index; the weekly report catches it.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo nano /usr/local/bin/pg-maintenance.sh\nsudo chmod 755 /usr/local/bin/pg-maintenance.sh\nsudo -u postgres touch /var/log/postgresql/maintenance.log",
+    "caption": "Install the script and create its log file"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The log lives in <code class=\"inline-code\">/var/log/postgresql/</code> on purpose: Ubuntu's postgresql-common package already rotates <code class=\"inline-code\">/var/log/postgresql/*.log</code> weekly through <code class=\"inline-code\">/etc/logrotate.d/postgresql-common</code>, so the file will not grow forever."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Run it by hand and check the log",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> as the postgres OS user. Always test a cron job by hand first. To prove the invalid-index report works, we first leave a broken rebuild behind on purpose."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -X -d maintdb -c \"SET statement_timeout='20ms'\" -c \"REINDEX INDEX CONCURRENTLY orders_pkey\"\nsudo -u postgres /usr/local/bin/pg-maintenance.sh weekly; echo \"exit=$?\"\nsudo tail -3 /var/log/postgresql/maintenance.log",
+    "caption": "Run the weekly mode"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SET\nERROR:  canceling statement due to statement timeout\nexit=0\n2026-12-24 12:43:27 [weekly] start\nINVALID INDEX: maintdb.orders_pkey_ccnew\n2026-12-24 12:43:27 [weekly] end (status=0)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The report found the leftover index. Clean it up with <code class=\"inline-code\">DROP INDEX CONCURRENTLY orders_pkey_ccnew;</code> as in Step 5. Then test the monthly mode the same way:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/local/bin/pg-maintenance.sh monthly; echo \"exit=$?\"\nsudo tail -2 /var/log/postgresql/maintenance.log",
+    "caption": "Run the monthly mode"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "exit=0\n2026-12-24 12:43:30 [monthly] start\n2026-12-24 12:43:32 [monthly] end (status=0)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check</b> that the weekly run really analyzed the parent: the Step 10 query showed <code class=\"inline-code\">payments</code> with a new <code class=\"inline-code\">last_analyze</code> time (12:43:22 in our run) while both partitions kept their earlier times. That is <code class=\"inline-code\">ANALYZE ONLY</code> at work."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Schedule it with cron",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> as a user with sudo. Files in <code class=\"inline-code\">/etc/cron.d/</code> have an extra field, the user to run as. Times are in the server's time zone (check with <code class=\"inline-code\">timedatectl</code>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# /etc/cron.d/postgresql-maintenance\n# m  h  dom mon dow  user      command\n30   1  *   *   0    postgres  /usr/local/bin/pg-maintenance.sh weekly\n30   2  1   *   *    postgres  /usr/local/bin/pg-maintenance.sh monthly",
+    "caption": "/etc/cron.d/postgresql-maintenance"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Weekly: every Sunday at 01:30 (day of week 0 is Sunday).",
+      "items": []
+     },
+     {
+      "content": "Monthly: on the 1st of every month at 02:30. Move it to the night your maintenance window really is.",
+      "items": []
+     },
+     {
+      "content": "The file must be owned by root, must not be group- or world-writable, and its name must not contain a dot, or cron ignores it.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo nano /etc/cron.d/postgresql-maintenance\nsudo chmod 644 /etc/cron.d/postgresql-maintenance\ngrep CRON /var/log/syslog | grep pg-maintenance | tail -2",
+    "caption": "Install the cron file and confirm it ran (the morning after)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "... CRON[...]: (postgres) CMD (/usr/local/bin/pg-maintenance.sh weekly)",
+    "caption": "Output (expected output)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each run also adds start and end lines to <code class=\"inline-code\">maintenance.log</code>. Check it every Monday, or better, have your monitoring alert when the last line does not say <code class=\"inline-code\">status=0</code>. <b>Undo:</b> <code class=\"inline-code\">sudo rm /etc/cron.d/postgresql-maintenance</code> stops the schedule."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: Clean up the lab",
+    "level": 3
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "These commands delete the lab database and the script. Run them only on your lab server, and double-check the database name: DROP DATABASE cannot be undone."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -X -c \"DROP DATABASE maintdb;\"\nsudo rm /usr/local/bin/pg-maintenance.sh /etc/cron.d/postgresql-maintenance",
+    "caption": "Remove the lab"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DROP DATABASE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR:  REINDEX CONCURRENTLY cannot run inside a transaction block",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You ran it after <code class=\"inline-code\">BEGIN</code>, or from a tool that wraps every statement in a transaction. REINDEX CONCURRENTLY, REINDEX SCHEMA/DATABASE and CLUSTER without a table name cannot run in a transaction block. Run them on their own with autocommit on (psql's default), or use reindexdb and clusterdb."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR:  canceling statement due to lock timeout",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Seen when the script's <code class=\"inline-code\">lock_timeout</code> fires, for example CLUSTER waiting behind an open transaction. This is the setting doing its job: the command gave up instead of blocking the application. Find the long transaction in <code class=\"inline-code\">pg_stat_activity</code> and rerun later. For REINDEX CONCURRENTLY, also drop the <code class=\"inline-code\">_ccnew</code> index it left behind."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR:  there is no previously clustered index for table \"payments\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">CLUSTER payments;</code> without <code class=\"inline-code\">USING</code> only works on a table that was clustered before. Name the index the first time: <code class=\"inline-code\">CLUSTER payments USING index_name;</code>. For a partitioned table the index can never be omitted."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Rebuilding everything every night",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A nightly <code class=\"inline-code\">reindexdb --all</code> rebuilds healthy indexes for no gain, generates a lot of WAL that standbys and backups must absorb (Part 15), and adds load. Measure first (Step 2), then rebuild only indexes that are clearly sparse. Most tables never need it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Running CLUSTER from cron without a window",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "CLUSTER locks the table for reads and writes for the whole rewrite. Scheduling <code class=\"inline-code\">clusterdb --all</code> at 02:00 on a 24x7 system means a nightly outage for those tables. If you cannot afford the lock, consider pg_repack (Part 13), or skip CLUSTER: a BRIN index or a better B-tree often helps range queries enough."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "In maintdb, delete every order whose customer_id is not divisible by 3, then run VACUUM.",
+      "items": []
+     },
+     {
+      "content": "Write one query that lists every B-tree index in the public schema with avg_leaf_density below 50, largest first.",
+      "items": []
+     },
+     {
+      "content": "Rebuild the indexes it finds without blocking writes, and confirm the density is back near 90.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answer",
+    "text": "Answer: <code class=\"inline-code\">DELETE FROM orders WHERE customer_id % 3 <> 0; VACUUM orders;</code> Then: <code class=\"inline-code\">SELECT i.indexrelid::regclass AS index_name, pg_size_pretty(pg_relation_size(i.indexrelid)) AS size, s.avg_leaf_density FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam CROSS JOIN LATERAL pgstatindex(i.indexrelid) AS s WHERE a.amname = 'btree' AND c.relnamespace = 'public'::regnamespace AND s.avg_leaf_density < 50 ORDER BY pg_relation_size(i.indexrelid) DESC;</code> In our run all three orders indexes came back with a density of about 30. Fix them with <code class=\"inline-code\">sudo -u postgres reindexdb --concurrently --table=orders maintdb</code> and run the query again: it should now return no rows."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Measure B-tree leaf density (needs pgstattuple)\nsudo -u postgres psql -d maintdb -c \"CREATE EXTENSION IF NOT EXISTS pgstattuple;\"\nsudo -u postgres psql -d maintdb -c \"SELECT indexrelname, pg_size_pretty(pg_relation_size(indexrelid)), (pgstatindex(indexrelid)).avg_leaf_density FROM pg_stat_user_indexes WHERE relname = 'orders';\"\n\n# Rebuild one index online, and watch progress from another session\nsudo -u postgres psql -d maintdb -c \"REINDEX (VERBOSE) INDEX CONCURRENTLY orders_customer_id_idx;\"\nsudo -u postgres psql -d maintdb -c \"SELECT pid, command, phase, current_locker_pid FROM pg_stat_progress_create_index;\"\n\n# Rebuild all indexes of a table online from the shell\nsudo -u postgres reindexdb --concurrently --verbose --table=orders maintdb\n\n# Find invalid indexes, drop a _ccnew leftover, rebuild again\nsudo -u postgres psql -d maintdb -c \"SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;\"\nsudo -u postgres psql -d maintdb -c \"DROP INDEX CONCURRENTLY orders_customer_id_idx_ccnew;\"\nsudo -u postgres psql -d maintdb -c \"REINDEX INDEX CONCURRENTLY orders_customer_id_idx;\"\n\n# Check free space, then CLUSTER (maintenance window only) and ANALYZE\ndf -h /var/lib/postgresql/18/main\nsudo -u postgres psql -d maintdb -c \"SET maintenance_work_mem = '256MB';\" -c \"CLUSTER (VERBOSE) orders USING orders_customer_id_idx;\" -c \"ANALYZE orders;\"\n\n# Re-cluster previously clustered tables; remove the clustering mark\nsudo -u postgres clusterdb --verbose maintdb\nsudo -u postgres psql -d maintdb -c \"ALTER TABLE orders SET WITHOUT CLUSTER;\"\n\n# Analyze a partitioned parent only (PostgreSQL 18)\nsudo -u postgres psql -d maintdb -c \"ANALYZE ONLY payments;\"\n\n# Analyze only tables missing statistics (PostgreSQL 18)\nsudo -u postgres vacuumdb --all --analyze-only --missing-stats-only\n\n# Install and test the maintenance script, then schedule it\nsudo chmod 755 /usr/local/bin/pg-maintenance.sh\nsudo -u postgres /usr/local/bin/pg-maintenance.sh weekly\nsudo tail /var/log/postgresql/maintenance.log\nsudo chmod 644 /etc/cron.d/postgresql-maintenance",
+    "caption": "Every command from this part, in order"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Autovacuum handles dead rows and statistics on ordinary tables; index rebuilds, CLUSTER and partitioned parents are your job",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Measure avg_leaf_density with pgstatindex before you rebuild; around 90 is healthy for a fresh B-tree",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use REINDEX CONCURRENTLY or reindexdb --concurrently on live systems, and watch pg_stat_progress_create_index",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Check for INVALID _ccnew / _ccold indexes after any failed rebuild and drop them",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Run CLUSTER only in a maintenance window, with enough free disk, and ANALYZE afterwards",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Analyze partitioned parents yourself; ANALYZE ONLY and vacuumdb --missing-stats-only are new in PostgreSQL 18",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Wrap it all in a tested script with lock_timeout, log every run, and schedule it with cron",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 47 we handle disk-full situations and other emergencies, such as WAL piling up and runaway queries."
+   }
+  }
+ ]
+}
