@@ -160,3 +160,11 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Ubuntu postgresql.conf: line 130 `shared_buffers = 128MB  # min 128kB`, line 818 `include_dir = 'conf.d'`. pg_reload_conf()
   returns t even when pg_hba.conf has an error; only the log says "was not reloaded". Restore pg_hba.conf after such a demo.
 - Ep 8 (post 6b2996dabbee64b4564c0763) is in Buffer with status error (daily posting limit); Ganesh has to re-queue it.
+- Ep 12: 2,146 characters (2,168 respelled) at `TTS_PACE=1.08` gave 157.5 s, 159.7 s video. The plain clone in the prompt worked
+  this time with a 9-minute timeout. Ep012.tsx has a version card (`VerCard`: major box and minor box whose value follows the story,
+  status pill) and `Tiles` (majors 14 to 18: current, from / to, read notes, until year, end of life), plus `Rows` (n rows that fill
+  the lower zone). Real output: youtube/ep012/terminal.txt.
+- Check time-bound claims in the English script against the PGDG repository (`apt-cache madison postgresql-NN` after
+  apt.postgresql.org.sh): on 2026-12-26 it had 16.16, 14.25, 18.7 and 19.0, so "PostgreSQL 19 is at release candidate stage" was
+  dropped, and the local test server already runs 16.16 (the English said 16.15, one minor behind).
+- `studio_te.sh` rewrites src/studio-te/current.tsx: commit it, or `git pull --rebase` refuses. Do not pull while a render runs.
