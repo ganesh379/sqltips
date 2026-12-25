@@ -99,3 +99,4 @@
 - 2026-12-22 [PostgreSQL] postgresql upgrade 16 to 18 -> _drafts/2026-12-22-postgresql-postgresql-dba-part-44-upgrades-pg-upgrade.json
 - 2026-12-23 [PostgreSQL] postgresql create extension -> _drafts/2026-12-23-postgresql-postgresql-dba-part-45-managing-extensions.json
 - 2026-12-24 [PostgreSQL] postgresql reindex concurrently -> _drafts/2026-12-24-postgresql-postgresql-dba-part-46-routine-maintenance.json
+- 2026-12-25 [PostgreSQL] postgresql disk full -> _drafts/2026-12-25-postgresql-postgresql-dba-part-47-disk-full-emergencies.json

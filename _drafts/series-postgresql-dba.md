@@ -45,3 +45,4 @@
 - Part 44 | postgresql-dba-part-44-upgrades-pg-upgrade | 2026-12-22
 - Part 45 | postgresql-dba-part-45-managing-extensions | 2026-12-23
 - Part 46 | postgresql-dba-part-46-routine-maintenance | 2026-12-24
+- Part 47 | postgresql-dba-part-47-disk-full-emergencies | 2026-12-25
