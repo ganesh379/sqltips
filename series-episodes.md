@@ -225,7 +225,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain FSM and VM roles in locating free space and enabling index-only scans/vacuum optimization.
   - Format: Page map animation · Level: Advanced
   - Hook: Two hidden maps that help PostgreSQL work efficiently.
-- [ ] Ep 053 | 2026-12-26 | Relation Files, Forks and Segment Files
+- [x] Ep 053 | 2026-12-26 | Relation Files, Forks and Segment Files (posted 2026-12-26 13:00, Buffer 6b2e071d2b0a871074b1c9d1)
   - Objective: Explain main, FSM, VM and init forks plus relation file segmentation; use pg_relation_filepath safely.
   - Format: File system tour · Level: Advanced
   - Hook: Why can one PostgreSQL table have multiple files?
