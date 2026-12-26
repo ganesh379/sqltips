@@ -1,0 +1,668 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="Send PostgreSQL 18 reads to standbys: libpq target_session_attrs and load_balance_hosts, HAProxy with Patroni checks, pgpool-II, and lag and conflicts.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II">
+<meta property="og:description" content="Send PostgreSQL 18 reads to standbys: libpq target_session_attrs and load_balance_hosts, HAProxy with Patroni checks, pgpool-II, and lag and conflicts.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="postgresql">
+<meta property="article:tag" content="load-balancing">
+<meta property="article:tag" content="haproxy">
+<meta property="article:tag" content="pgpool">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II">
+<meta property="article:published_time" content="2026-12-23T16:23:26+05:30">
+<meta property="article:modified_time" content="2026-12-23T16:23:26+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II">
+<meta name="twitter:description" content="Send PostgreSQL 18 reads to standbys: libpq target_session_attrs and load_balance_hosts, HAProxy with Patroni checks, pgpool-II, and lag and conflicts.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="28 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/","name":"PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-12-23T16:23:26+05:30","dateModified":"2026-12-23T16:23:26+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/#article","headline":"PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"Send PostgreSQL 18 reads to standbys: libpq target_session_attrs and load_balance_hosts, HAProxy with Patroni checks, pgpool-II, and lag and conflicts.","datePublished":"2026-12-23T16:23:26+05:30","dateModified":"2026-12-23T16:23:26+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, postgresql, load-balancing, haproxy, pgpool"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-39-read-scaling-load-balancing" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-12-23T16:23:26+05:30" itemprop="datePublished">23/12/2026</time></span><span class="st-read-time">28 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-39-read-scaling-with-haproxy-a-6v9ej-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#part-a-check-that-the-standbys-are-ready-for-reads">Part A: Check that the standbys are ready for reads</a></li><li><a href="#part-b-route-connections-in-the-client-with-libpq">Part B: Route connections in the client with libpq</a></li><li><a href="#part-c-load-balancing-with-haproxy">Part C: Load balancing with HAProxy</a></li><li><a href="#part-d-pgpool-ii-overview">Part D: pgpool-II overview</a></li><li><a href="#part-e-keep-standby-reads-correct">Part E: Keep standby reads correct</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is Part 39 of the PostgreSQL DBA series. The quickest way to take read load off a busy primary is to send <strong>read-only queries to your standby servers</strong> and keep every write on the primary. By the end of this part you will be able to do that three ways: with nothing but a libpq connection string, with <strong>HAProxy</strong> as a TCP load balancer, and with <strong>pgpool-II</strong>, which reads each SQL statement and routes it for you. You will also know the two problems that come with standby reads, stale data and cancelled queries, and how to control them.</p>
+<p>In Part 38 we covered high availability with Patroni, where three servers keep one primary running even when a node dies. Those standbys sit mostly idle. This part puts them to work.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>What read scaling is, what a hot standby can and cannot run, and why standby data can be a little old</li><li>How to route writes to the primary and spread reads over standbys with libpq options <code class="inline-code">target_session_attrs</code> and <code class="inline-code">load_balance_hosts</code></li><li>How to put HAProxy in front of a Patroni cluster with one port for writes and one port for reads</li><li>How pgpool-II splits reads and writes per query, and how to see where each query went</li><li>How to check replication lag before trusting a standby, and how <code class="inline-code">max_standby_streaming_delay</code> and <code class="inline-code">hot_standby_feedback</code> control query cancellations</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 33 to 36 of this series (streaming replication, replication slots, synchronous replication, failover). The HAProxy section also uses the Patroni REST API from Part 38.</li><li>One primary and two streaming standbys running PostgreSQL 18 on Ubuntu 24.04 LTS from the PGDG repository: db1 (10.0.0.11, primary), db2 (10.0.0.12) and db3 (10.0.0.13), all on port 5432, built as in Part 33 with the replication user replicator.</li><li>One extra Ubuntu server for the load balancer, lb1 (10.0.0.20). You can also run HAProxy or pgpool-II on an application server.</li><li>A test database <code class="inline-code">shop</code> owned by a login role <code class="inline-code">app_user</code>, with an <code class="inline-code">orders</code> table (shown below), and pg_hba.conf rules on all three database servers that let <code class="inline-code">app_user</code> connect from 10.0.0.0/24 with scram-sha-256 (Part 6).</li><li>If you only have one machine, you can follow along with three clusters on ports 5432, 5433 and 5434. That is how this article was tested.</li></ul>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE orders (
+    order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id int           NOT NULL,
+    amount      numeric(10,2) NOT NULL,
+    created_at  timestamptz   NOT NULL DEFAULT now()
+);
+
+INSERT INTO orders (customer_id, amount)
+SELECT (g % 500) + 1, round((random() * 900 + 100)::numeric, 2)
+  FROM generate_series(1, 100000) AS g;</code></pre><figcaption class="st-code-caption">Run on db1 as app_user in the shop database</figcaption></figure>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p><strong>Read scaling</strong> means adding servers that answer read queries, so the primary has more CPU, memory and disk time left for writes. In PostgreSQL those extra servers are standbys. A standby that accepts queries while it replays WAL from the primary is called a <strong>hot standby</strong>. The parameter <code class="inline-code">hot_standby</code> is <code class="inline-code">on</code> by default, so every standby you built in Part 33 is already a hot standby.</p>
+<p>A hot standby is strictly read-only. You can run <code class="inline-code">SELECT</code>, <code class="inline-code">COPY TO</code>, cursors, <code class="inline-code">SET</code> and <code class="inline-code">SHOW</code>. You cannot run <code class="inline-code">INSERT</code>, <code class="inline-code">UPDATE</code>, <code class="inline-code">DELETE</code>, any DDL, <code class="inline-code">SELECT ... FOR UPDATE</code>, <code class="inline-code">nextval()</code>, or even create a temporary table. Writes always go to the one primary. Read scaling helps read-heavy applications such as reports, dashboards, search pages and APIs; it does nothing for a write bottleneck.</p>
+<p>The second fact to understand is that a standby is <strong>eventually consistent</strong>. The documentation uses exactly this term. WAL takes a short time to travel from the primary and be replayed, so a query on a standby can return slightly older data than the same query on the primary. Think of a standby as a colleague reading a shared notebook over your shoulder: they see what you wrote, but a moment later. The usual trap is <strong>read-your-writes</strong>: a user saves a form (write on the primary), the next page reads from a standby, and the new row is not there yet.</p>
+<p>Something has to decide which server each connection or query goes to. There are three places to put that decision:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Layer</th><th>Example</th><th>How it decides</th><th>Reads and writes split</th></tr></thead><tbody><tr><td>Client driver</td><td>libpq connection string</td><td>Tries hosts in a list and checks if each is primary or standby</td><td>Per connection: use one string for writes and one for reads</td></tr><tr><td>TCP load balancer</td><td>HAProxy</td><td>Health checks tell it which server is primary; it forwards bytes and never reads SQL</td><td>Per port: for example 5000 for writes, 5001 for reads</td></tr><tr><td>SQL-aware middleware</td><td>pgpool-II</td><td>Parses every statement and sends writes to the primary, reads to standbys</td><td>Per query, inside one connection</td></tr></tbody></table></figure>
+<p>The diagram below shows the lab used in this part. Applications connect either directly with libpq, or through lb1.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">          application servers
+            |              |
+   libpq multi-host     lb1 10.0.0.20
+   connection string    HAProxy :5000 write / :5001 read
+            |           or pgpool-II :9999
+            v              v
+  db1 10.0.0.11:5432  primary (all writes)
+     |--WAL stream--&gt; db2 10.0.0.12:5432  hot standby (reads)
+     |--WAL stream--&gt; db3 10.0.0.13:5432  hot standby (reads)</code></pre><figcaption class="st-code-caption">Read scaling lab</figcaption></figure>
+<p>PgBouncer, which you met in <a href="/posts/postgresql/postgresql-dba-part-30-pgbouncer-connection-pooling/">Part 30</a>, is a connection pooler, not a read/write splitter. It routes by database name only. You can still place PgBouncer in front of each server and combine it with any of the three methods here.</p>
+<h2 class="wp-block-heading" id="part-a-check-that-the-standbys-are-ready-for-reads">Part A: Check that the standbys are ready for reads</h2>
+<h3 class="wp-block-heading" id="step-1-confirm-both-standbys-are-streaming">Step 1: Confirm both standbys are streaming</h3>
+<p><strong>On the primary (db1), as the postgres user.</strong> Before sending traffic to a standby, make sure it is connected and replaying WAL.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SELECT application_name, client_addr, state, replay_lag,
+       pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_lag_bytes
+  FROM pg_stat_replication ORDER BY application_name;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> application_name | client_addr |   state   |   replay_lag    | replay_lag_bytes
+------------------+-------------+-----------+-----------------+------------------
+ db2              | 10.0.0.12   | streaming | 00:00:00.000447 |                0
+ db3              | 10.0.0.13   | streaming | 00:00:00.000445 |                0
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Both standbys are in state <code class="inline-code">streaming</code> and have replayed everything the primary has written (0 bytes behind). <code class="inline-code">replay_lag</code> is the time between a commit on the primary and its replay on the standby. <strong>Verify:</strong> you should see one row per standby. A missing row means that standby is not connected; check its log in /var/log/postgresql/postgresql-18-main.log on that server.</p>
+<h3 class="wp-block-heading" id="step-2-see-what-a-standby-allows">Step 2: See what a standby allows</h3>
+<p><strong>On db2, as any Linux user with the psql client.</strong> Connect to the standby as <code class="inline-code">app_user</code> and try a read, then some writes. The password comes from your ~/.pgpass file (Part 4).</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">psql &quot;host=10.0.0.12 dbname=shop user=app_user&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_is_in_recovery();
+SHOW in_hot_standby;
+SELECT count(*) FROM orders;
+INSERT INTO orders (customer_id, amount) VALUES (1, 10);
+CREATE TEMP TABLE t (x int);
+SELECT nextval(&#39;orders_order_id_seq&#39;);</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pg_is_in_recovery
+-------------------
+ t
+(1 row)
+
+ in_hot_standby
+----------------
+ on
+(1 row)
+
+ count
+--------
+ 100000
+(1 row)
+
+ERROR:  cannot execute INSERT in a read-only transaction
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+ERROR:  cannot execute nextval() in a read-only transaction</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">pg_is_in_recovery()</code> returns <code class="inline-code">t</code> on a standby and <code class="inline-code">f</code> on the primary. The read works; every write fails, even the temporary table and the sequence call. Any application code you send to a standby must avoid these statements. <strong>Verify:</strong> run <code class="inline-code">SHOW in_hot_standby;</code> on db1 and you will get <code class="inline-code">off</code>.</p>
+<h2 class="wp-block-heading" id="part-b-route-connections-in-the-client-with-libpq">Part B: Route connections in the client with libpq</h2>
+<p>libpq is the C client library behind psql and most drivers built on it (psycopg for Python, the pg gem for Ruby, PHP's pgsql). It can take a <strong>list of hosts</strong> and choose one based on what you ask for. No extra server is needed. Java's JDBC driver does not use libpq and has its own, similar options.</p>
+<h3 class="wp-block-heading" id="step-3-send-writes-to-the-primary-with-target-session-attrs">Step 3: Send writes to the primary with target_session_attrs</h3>
+<p><strong>On an application server (or any machine with the PostgreSQL 18 client), as your normal Linux user.</strong> List all three servers and ask for a read-write session. libpq tries the hosts in order and skips any that is not the primary.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">psql &quot;host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=read-write&quot; \
+     -Atc &quot;SELECT inet_server_addr(), pg_is_in_recovery();&quot;</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>host=a,b,c</td><td>Comma-separated list of hosts, tried in the given order until one is acceptable</td></tr><tr><td>port=5432</td><td>One port applies to every host; or give a list of the same length as the host list</td></tr><tr><td>target_session_attrs=read-write</td><td>Session must accept read-write transactions (not in hot standby, default_transaction_read_only off)</td></tr><tr><td>-At</td><td>psql: unaligned output without headers, handy in scripts</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">10.0.0.11|f</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The connection landed on db1, the primary. If db2 is promoted after a failover, the same string finds the new primary without any change, which is why this is the simplest way to follow a primary that moves. The modes for <code class="inline-code">target_session_attrs</code> are:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Value</th><th>Accepts a server when</th></tr></thead><tbody><tr><td>any (default)</td><td>Any successful connection</td></tr><tr><td>read-write</td><td>It accepts read-write transactions by default</td></tr><tr><td>read-only</td><td>It does not accept read-write transactions by default</td></tr><tr><td>primary</td><td>It is not in hot standby mode</td></tr><tr><td>standby</td><td>It is in hot standby mode</td></tr><tr><td>prefer-standby</td><td>A standby if one is available, otherwise any server</td></tr></tbody></table></figure>
+<p>The values other than <code class="inline-code">any</code> and <code class="inline-code">read-write</code> need a libpq 14 or later client. <strong>Verify:</strong> put a standby first in the list (<code class="inline-code">host=10.0.0.12,10.0.0.11</code>) and run the command again. It still returns 10.0.0.11, because libpq rejected db2 and moved on.</p>
+<h3 class="wp-block-heading" id="step-4-spread-reads-over-the-standbys-with-load-balance-hosts">Step 4: Spread reads over the standbys with load_balance_hosts</h3>
+<p><strong>On the application server, as your normal Linux user.</strong> To use the standbys for reads, ask for <code class="inline-code">standby</code> and add <code class="inline-code">load_balance_hosts=random</code> so each new connection tries the hosts in a random order. The loop opens 20 separate connections and counts where each one landed.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">for i in $(seq 20); do
+  psql &quot;host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=standby load_balance_hosts=random connect_timeout=3&quot; \
+       -Atc &quot;SELECT inet_server_addr();&quot;
+done | sort | uniq -c</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>target_session_attrs=standby</td><td>Accept only a server in hot standby mode</td></tr><tr><td>load_balance_hosts=random</td><td>Try hosts (and their addresses) in random order; the default disable tries them in the listed order</td></tr><tr><td>connect_timeout=3</td><td>Wait at most 3 seconds per host, so a dead host does not stall the connection; the timeout applies to each host separately</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">     11 10.0.0.12
+      9 10.0.0.13</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The 20 connections were split 11 and 9 between the two standbys, and none went to the primary. Without <code class="inline-code">load_balance_hosts=random</code> all 20 would go to db2, the first standby in the list. The same settings work as a URI, which many frameworks prefer:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">postgresql://app_user@10.0.0.11:5432,10.0.0.12:5432,10.0.0.13:5432/shop?target_session_attrs=read-only&amp;load_balance_hosts=random</code></pre><figcaption class="st-code-caption">Read-only connection URI</figcaption></figure>
+<p><code class="inline-code">load_balance_hosts</code> was added in libpq 16, so the <strong>client</strong> library must be version 16 or later; the server version does not matter. Balancing happens once per connection. Every query on that connection goes to the same server, so with an application connection pool the spread depends on how often the pool opens new connections.</p>
+<h3 class="wp-block-heading" id="step-5-test-what-happens-when-standbys-are-down">Step 5: Test what happens when standbys are down</h3>
+<p><strong>On db2, then db3, as a user with sudo.</strong> Stop db2 and repeat the loop from Step 4 with six connections; all six go to db3. Then stop db3 too and try again.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># on db2
+sudo systemctl stop postgresql@18-main
+# on db3
+sudo systemctl stop postgresql@18-main
+# on the application server
+psql &quot;host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=standby connect_timeout=3&quot; -Atc &quot;SELECT 1;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">psql: error: connection to server at &quot;10.0.0.11&quot;, port 5432 failed: server is not in hot standby mode
+connection to server at &quot;10.0.0.12&quot;, port 5432 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?
+connection to server at &quot;10.0.0.13&quot;, port 5432 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>With <code class="inline-code">standby</code> there is no fallback: if no standby is up, the connection fails, and libpq prints the reason for every host. If your reads may run on the primary when needed, use <code class="inline-code">prefer-standby</code>: the same command with <code class="inline-code">target_session_attrs=prefer-standby</code> returned <code class="inline-code">10.0.0.11|f</code>, the primary. <strong>Cleanup:</strong> start both standbys again with <code class="inline-code">sudo systemctl start postgresql@18-main</code> on db2 and db3, and check Step 1 shows both rows.</p>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Two connection strings, two pools</p><div class="st-callout-body"><p>In the application, keep one pool with target_session_attrs=read-write for writes and anything that must see the latest data, and a second pool with prefer-standby and load_balance_hosts=random for reports and listings. The code then chooses a pool, not a server.</p></div></aside>
+<h2 class="wp-block-heading" id="part-c-load-balancing-with-haproxy">Part C: Load balancing with HAProxy</h2>
+<p>HAProxy is a widely used TCP and HTTP load balancer. In TCP mode it simply forwards bytes, so it cannot tell a SELECT from an INSERT. Instead you give it two ports: one that only forwards to the primary and one that forwards to healthy standbys. Applications then use port 5000 for writes and port 5001 for reads.</p>
+<p>To know which server is the primary, HAProxy needs a health check that answers that question. HAProxy's own <code class="inline-code">pgsql-check</code> only tests that PostgreSQL accepts a connection, which is true for the primary and the standbys alike. The common answer is the Patroni REST API from Part 38: on port 8008 every Patroni node answers <code class="inline-code">GET /primary</code> with HTTP 200 only on the leader, and <code class="inline-code">GET /replica</code> with 200 only on a healthy, running replica. Every other node answers 503.</p>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">Expected output in this section</p><div class="st-callout-body"><p>The Ubuntu archive was not reachable from the test sandbox, so HAProxy could not be installed there. The output blocks in Part C are captioned (expected output). Run these steps on your lb1 server before relying on them.</p></div></aside>
+<h3 class="wp-block-heading" id="step-6-install-haproxy-and-check-the-patroni-endpoints">Step 6: Install HAProxy and check the Patroni endpoints</h3>
+<p><strong>On lb1, as a user with sudo.</strong> HAProxy comes from Ubuntu's own repository. Before configuring it, check by hand that each node answers its role correctly.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo apt-get update
+sudo apt-get install -y haproxy
+for h in 10.0.0.11 10.0.0.12 10.0.0.13; do
+  echo &quot;$h primary=$(curl -s -o /dev/null -w &#39;%{http_code}&#39; http://$h:8008/primary) replica=$(curl -s -o /dev/null -w &#39;%{http_code}&#39; http://$h:8008/replica)&quot;
+done</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">10.0.0.11 primary=200 replica=503
+10.0.0.12 primary=503 replica=200
+10.0.0.13 primary=503 replica=200</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>Only db1 says yes to <code class="inline-code">/primary</code>, and only db2 and db3 say yes to <code class="inline-code">/replica</code>. This is exactly the decision HAProxy will make every few seconds. If you get <code class="inline-code">000</code>, port 8008 is blocked by a firewall or Patroni's <code class="inline-code">restapi.listen</code> address is 127.0.0.1.</p>
+<h3 class="wp-block-heading" id="step-7-configure-a-write-port-and-a-read-port">Step 7: Configure a write port and a read port</h3>
+<p><strong>On lb1, as a user with sudo.</strong> Keep Ubuntu's default <code class="inline-code">global</code> and <code class="inline-code">defaults</code> sections and add three <code class="inline-code">listen</code> sections at the end of /etc/haproxy/haproxy.cfg.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">listen postgres_write
+    bind *:5000
+    mode tcp
+    option tcplog
+    timeout client 30m
+    timeout server 30m
+    option httpchk GET /primary
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
+    server db1 10.0.0.11:5432 check port 8008
+    server db2 10.0.0.12:5432 check port 8008
+    server db3 10.0.0.13:5432 check port 8008
+
+listen postgres_read
+    bind *:5001
+    mode tcp
+    option tcplog
+    balance roundrobin
+    timeout client 30m
+    timeout server 30m
+    option httpchk GET /replica?lag=10MB
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
+    server db1 10.0.0.11:5432 check port 8008
+    server db2 10.0.0.12:5432 check port 8008
+    server db3 10.0.0.13:5432 check port 8008
+
+listen stats
+    bind *:7000
+    mode http
+    stats enable
+    stats uri /</code></pre><figcaption class="st-code-caption">/etc/haproxy/haproxy.cfg (added at the end)</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Setting</th><th>What it does</th></tr></thead><tbody><tr><td>bind *:5000</td><td>Port the applications connect to</td></tr><tr><td>mode tcp</td><td>Forward the PostgreSQL protocol as raw TCP; HAProxy does not read the SQL</td></tr><tr><td>timeout client / server 30m</td><td>Close idle connections only after 30 minutes; Ubuntu's defaults section uses 50 seconds, which would drop idle psql sessions</td></tr><tr><td>option httpchk GET /primary</td><td>Health check is an HTTP request to the Patroni REST API</td></tr><tr><td>http-check expect status 200</td><td>A server is healthy only if the check returns 200</td></tr><tr><td>check port 8008</td><td>Run the check against Patroni's port, but send traffic to 5432</td></tr><tr><td>inter 3s fall 3 rise 2</td><td>Check every 3 seconds; mark down after 3 failures, up after 2 successes</td></tr><tr><td>on-marked-down shutdown-sessions</td><td>Cut existing connections to a server that fails its check, so clients reconnect to the new primary</td></tr><tr><td>balance roundrobin</td><td>Give new read connections to the standbys in turn</td></tr><tr><td>/replica?lag=10MB</td><td>Patroni returns 200 only if the replica is less than 10 MB of WAL behind</td></tr></tbody></table></figure>
+<p>All three servers are listed in both sections on purpose. After a failover the roles change, and the health checks move traffic without any edit to this file.</p>
+<h3 class="wp-block-heading" id="step-8-validate-reload-and-test">Step 8: Validate, reload and test</h3>
+<p><strong>On lb1, as a user with sudo.</strong> Check the syntax before applying it, then reload. A reload keeps current connections open.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo haproxy -c -f /etc/haproxy/haproxy.cfg
+sudo systemctl reload haproxy</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Configuration file is valid</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p><strong>Verify on the application server:</strong> port 5000 should always reach db1, and new connections on port 5001 should alternate between the standbys.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">psql &quot;host=10.0.0.20 port=5000 dbname=shop user=app_user&quot; -Atc &quot;SELECT inet_server_addr();&quot;
+for i in 1 2 3 4; do
+  psql &quot;host=10.0.0.20 port=5001 dbname=shop user=app_user&quot; -Atc &quot;SELECT inet_server_addr();&quot;
+done</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">10.0.0.11
+10.0.0.12
+10.0.0.13
+10.0.0.12
+10.0.0.13</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The statistics page at http://10.0.0.20:7000/ shows each server as UP or DOWN in each section. Restrict that port with a firewall rule; it shows your topology to anyone who can reach it. <strong>Undo:</strong> remove the three sections and run <code class="inline-code">sudo systemctl reload haproxy</code>.</p>
+<p>Note that lb1 is itself a single point of failure. Production setups run two load balancers with a floating IP address (for example with keepalived), or install HAProxy on each application server.</p>
+<h2 class="wp-block-heading" id="part-d-pgpool-ii-overview">Part D: pgpool-II overview</h2>
+<p>pgpool-II is middleware that speaks the PostgreSQL protocol. Applications connect to it as if it were PostgreSQL, and it parses each statement. Writes, <code class="inline-code">SELECT ... FOR UPDATE</code>, <code class="inline-code">nextval()</code> and similar go to the primary; plain SELECTs can go to a standby. That means an application with a single connection string still gets its reads spread, which libpq and HAProxy cannot do. pgpool-II also has connection pooling, failover scripts, online recovery, a query cache and a watchdog for its own high availability. This overview covers only read load balancing; leave failover to Patroni or your Part 36 procedure.</p>
+<h3 class="wp-block-heading" id="step-9-install-pgpool-ii-and-create-its-monitoring-user">Step 9: Install pgpool-II and create its monitoring user</h3>
+<p><strong>On lb1, as a user with sudo.</strong> The <code class="inline-code">pgpool2</code> package is in the PGDG repository; add the repository on lb1 first exactly as in Part 2. Then, <strong>on db1 as the postgres user</strong>, create the role pgpool-II uses to check which server is primary and how far the standbys lag. The role replicates to the standbys like everything else.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># on lb1
+sudo apt-get install -y pgpool2
+pgpool --version
+# on db1
+sudo -u postgres psql -c &quot;CREATE ROLE pgpool LOGIN PASSWORD &#39;Pgpool_2026&#39;;&quot; \
+                      -c &quot;GRANT pg_monitor TO pgpool;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">pgpool-II version 4.7.4 (tasukiboshi)
+CREATE ROLE
+GRANT ROLE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The documentation requires the <code class="inline-code">sr_check_user</code> to be a superuser or a member of <code class="inline-code">pg_monitor</code>; <code class="inline-code">pg_monitor</code> is the safer choice. The package installs a systemd unit <code class="inline-code">pgpool2</code> that runs <code class="inline-code">/usr/sbin/pgpool -n</code> as the postgres user, with its configuration in /etc/pgpool2/. <strong>Verify:</strong> <code class="inline-code">systemctl status pgpool2</code> shows the unit is loaded.</p>
+<h3 class="wp-block-heading" id="step-10-store-passwords-in-pool-passwd">Step 10: Store passwords in pool_passwd</h3>
+<p><strong>On lb1.</strong> With scram-sha-256, pgpool-II has to log in to PostgreSQL on the client's behalf, so it needs each user's password. It keeps them in /etc/pgpool2/pool_passwd, AES-encrypted with a key stored in the postgres user's ~/.pgpoolkey file. The package creates pool_passwd owned by root, so give it to postgres first.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo chown postgres:postgres /etc/pgpool2/pool_passwd
+sudo chmod 600 /etc/pgpool2/pool_passwd
+sudo -u postgres bash -c &#39;echo &quot;S3cret-Pgpool-Key&quot; &gt; ~/.pgpoolkey &amp;&amp; chmod 600 ~/.pgpoolkey&#39;
+sudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u pgpool Pgpool_2026
+sudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u app_user App_2026
+sudo cat /etc/pgpool2/pool_passwd</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>-m</td><td>Create or update the encrypted password entry in the pool_passwd file</td></tr><tr><td>-f /etc/pgpool2/pgpool.conf</td><td>Configuration file that tells pg_enc where pool_passwd is</td></tr><tr><td>-u app_user</td><td>The database user name for the entry</td></tr><tr><td>App_2026</td><td>The password, which must match the one in PostgreSQL</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">trying to read key from file /var/lib/postgresql/.pgpoolkey
+
+trying to read key from file /var/lib/postgresql/.pgpoolkey
+
+pgpool:AESk9zRx7nGx6QEcIqErXLrKw==
+app_user:AESLVPZCm8M67ty+bYDztJQyA==</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Each line holds a user name and an AES-encrypted password. Every user that connects through pgpool-II needs a line here. Use your own key and passwords; anyone with both the key file and pool_passwd can decrypt them.</p>
+<p>Next, make pgpool-II's own client authentication match PostgreSQL. In /etc/pgpool2/pool_hba.conf (same format as pg_hba.conf), the package trusts connections from 127.0.0.1; add a scram-sha-256 rule for your network:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+host    all         all         127.0.0.1/32          trust
+# after
+host    all         all         127.0.0.1/32          scram-sha-256
+host    all         all         10.0.0.0/24           scram-sha-256</code></pre><figcaption class="st-code-caption">/etc/pgpool2/pool_hba.conf</figcaption></figure>
+<h3 class="wp-block-heading" id="step-11-configure-backends-and-load-balancing">Step 11: Configure backends and load balancing</h3>
+<p><strong>On lb1, as a user with sudo.</strong> Keep a copy of the original file, then add these settings at the end of /etc/pgpool2/pgpool.conf. The package already sets <code class="inline-code">backend_clustering_mode = streaming_replication</code>, the mode for a primary with streaming standbys.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo cp /etc/pgpool2/pgpool.conf /etc/pgpool2/pgpool.conf.orig</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">listen_addresses = &#39;*&#39;
+port = 9999
+backend_hostname0 = &#39;10.0.0.11&#39;
+backend_port0 = 5432
+backend_weight0 = 0
+backend_flag0 = &#39;ALLOW_TO_FAILOVER&#39;
+backend_application_name0 = &#39;db1&#39;
+backend_hostname1 = &#39;10.0.0.12&#39;
+backend_port1 = 5432
+backend_weight1 = 1
+backend_flag1 = &#39;ALLOW_TO_FAILOVER&#39;
+backend_application_name1 = &#39;db2&#39;
+backend_hostname2 = &#39;10.0.0.13&#39;
+backend_port2 = 5432
+backend_weight2 = 1
+backend_flag2 = &#39;ALLOW_TO_FAILOVER&#39;
+backend_application_name2 = &#39;db3&#39;
+load_balance_mode = on
+sr_check_user = &#39;pgpool&#39;
+sr_check_period = 10
+delay_threshold_by_time = 5000
+health_check_period = 5
+health_check_user = &#39;pgpool&#39;
+enable_pool_hba = on</code></pre><figcaption class="st-code-caption">/etc/pgpool2/pgpool.conf (added at the end)</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Parameter</th><th>What it does</th></tr></thead><tbody><tr><td>port</td><td>Port pgpool-II listens on; default 9999</td></tr><tr><td>backend_hostnameN / backend_portN</td><td>Address of PostgreSQL server number N (0, 1, 2 ...)</td></tr><tr><td>backend_weightN</td><td>Share of read load; weight 0 keeps reads off db1 so the primary only does writes</td></tr><tr><td>backend_application_nameN</td><td>Must match application_name in the standby's primary_conninfo; used to read replay_lag</td></tr><tr><td>load_balance_mode</td><td>Spread SELECTs over the backends; default on; server start only</td></tr><tr><td>sr_check_user / sr_check_period</td><td>Role and interval (seconds, default 10) for finding the primary and measuring lag</td></tr><tr><td>delay_threshold_by_time</td><td>Stop sending reads to a standby whose replay_lag exceeds this (milliseconds here, 5 seconds); default 0, off</td></tr><tr><td>health_check_period / health_check_user</td><td>Check every backend every 5 seconds; default 0, off</td></tr><tr><td>enable_pool_hba</td><td>Use pool_hba.conf for client authentication; default off</td></tr></tbody></table></figure>
+<p>The passwords for <code class="inline-code">sr_check_user</code> and <code class="inline-code">health_check_user</code> are left empty here; pgpool-II then reads them from pool_passwd. Leave <code class="inline-code">failover_command</code> empty: when a backend fails its health check, pgpool-II just stops using it and runs no promotion script.</p>
+<h3 class="wp-block-heading" id="step-12-start-pgpool-ii-and-watch-queries-spread">Step 12: Start pgpool-II and watch queries spread</h3>
+<p><strong>On lb1, as a user with sudo.</strong> Restart the service so it reads the new file, and check the log.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl restart pgpool2
+sudo journalctl -u pgpool2 --no-pager | grep -E &quot;find_primary_node|successfully started&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">main pid 3460: LOG:  find_primary_node: primary node is 0
+main pid 3460: LOG:  find_primary_node: standby node is 1
+main pid 3460: LOG:  find_primary_node: standby node is 2
+main pid 3460: LOG:  pgpool-II successfully started. version 4.7.4 (tasukiboshi)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>pgpool-II found db1 (node 0) as primary and the two standbys. <strong>Verify from the application server:</strong> open 30 connections to port 9999, run a SELECT in each, then one INSERT, and ask pgpool-II for its node table with <code class="inline-code">SHOW pool_nodes</code>, a pgpool-II command that PostgreSQL itself does not have.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">for i in $(seq 30); do
+  psql &quot;host=10.0.0.20 port=9999 dbname=shop user=app_user&quot; -Atc &quot;SELECT inet_server_addr();&quot;
+done | sort | uniq -c
+psql &quot;host=10.0.0.20 port=9999 dbname=shop user=app_user&quot; \
+     -c &quot;INSERT INTO orders (customer_id, amount) VALUES (7, 250.00) RETURNING order_id, inet_server_addr();&quot;
+psql &quot;host=10.0.0.20 port=9999 dbname=shop user=app_user&quot; -c &quot;SHOW pool_nodes;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">     14 10.0.0.12
+     16 10.0.0.13
+ order_id | inet_server_addr
+----------+------------------
+   100001 | 10.0.0.11
+(1 row)
+
+INSERT 0 1</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>node_id</th><th>hostname</th><th>status</th><th>lb_weight</th><th>role</th><th>select_cnt</th><th>replication_delay</th></tr></thead><tbody><tr><td>0</td><td>10.0.0.11</td><td>up</td><td>0.000000</td><td>primary</td><td>0</td><td>0</td></tr><tr><td>1</td><td>10.0.0.12</td><td>up</td><td>0.500000</td><td>standby</td><td>14</td><td>0.000000 second</td></tr><tr><td>2</td><td>10.0.0.13</td><td>up</td><td>0.500000</td><td>standby</td><td>16</td><td>0.000000 second</td></tr></tbody></table></figure>
+<p>The table shows some of the columns of <code class="inline-code">SHOW pool_nodes</code> (it also lists port, pg_status, pg_role, load_balance_node, replication_state and more). The 30 SELECTs went 14 and 16 to the standbys, <code class="inline-code">select_cnt</code> counts them, and the INSERT went to db1. Because <code class="inline-code">delay_threshold_by_time</code> is set, <code class="inline-code">replication_delay</code> is shown in seconds.</p>
+<p>pgpool-II also protects read-your-writes inside a transaction. Connected through port 9999 with the default <code class="inline-code">disable_load_balance_on_write = transaction</code> setting, once a transaction writes, its later reads go to the primary:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">BEGIN;
+SELECT inet_server_addr() AS read_before_write;
+INSERT INTO orders (customer_id, amount) VALUES (8, 99.00);
+SELECT inet_server_addr() AS read_after_write;
+COMMIT;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> read_before_write
+-------------------
+ 10.0.0.12
+
+INSERT 0 1
+ read_after_write
+------------------
+ 10.0.0.11</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Reads outside an explicit transaction are not protected by this setting. The stricter values <code class="inline-code">trans_transaction</code> and <code class="inline-code">always</code> keep more reads on the primary, at the cost of less load balancing.</p>
+<h3 class="wp-block-heading" id="step-13-bring-a-stopped-standby-back-into-rotation">Step 13: Bring a stopped standby back into rotation</h3>
+<p><strong>On lb1.</strong> When db3 was stopped in a test, the health check detached it within seconds, and all reads went to db2. The log showed <code class="inline-code">received degenerate backend request for node_id: 2</code> and <code class="inline-code">=== Failover done. shutdown host 10.0.0.13(5432) ===</code>. This is pgpool-II's word for removing a node; nothing was promoted. When db3 is running again, pgpool-II does not take it back by itself; you attach it with the PCP (pgpool control) tool. PCP has its own users in /etc/pgpool2/pcp.conf, with the password stored as an MD5 hash made by <code class="inline-code">pg_md5</code>.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">echo &quot;pgpool:$(pg_md5 Pcp_2026)&quot; | sudo tee -a /etc/pgpool2/pcp.conf
+echo &quot;localhost:9898:pgpool:Pcp_2026&quot; &gt; ~/.pcppass &amp;&amp; chmod 600 ~/.pcppass
+pcp_attach_node -h localhost -p 9898 -U pgpool -w -n 2</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>-h localhost -p 9898</td><td>Host and port of the PCP interface (default port 9898)</td></tr><tr><td>-U pgpool</td><td>PCP user name from pcp.conf</td></tr><tr><td>-w</td><td>Never prompt for a password; take it from ~/.pcppass</td></tr><tr><td>-n 2</td><td>Index of the backend node to attach</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">pgpool:4c0e8a8459b127a3c162bec8d922cabe
+pcp_attach_node -- Command Successful</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Verify:</strong> <code class="inline-code">SHOW pool_nodes</code> shows node 2 with status <code class="inline-code">up</code> again. <strong>Undo for the whole of Part D:</strong> <code class="inline-code">sudo systemctl stop pgpool2</code>, then <code class="inline-code">sudo cp /etc/pgpool2/pgpool.conf.orig /etc/pgpool2/pgpool.conf</code>.</p>
+<h2 class="wp-block-heading" id="part-e-keep-standby-reads-correct">Part E: Keep standby reads correct</h2>
+<h3 class="wp-block-heading" id="step-14-measure-lag-before-you-trust-a-standby">Step 14: Measure lag before you trust a standby</h3>
+<p><strong>On a standby (db2), as the postgres user.</strong> These recovery functions show how far behind the standby is. Monitoring tools, HAProxy's <code class="inline-code">?lag=</code> check and pgpool-II's <code class="inline-code">delay_threshold_by_time</code> all rely on the same information.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -x -c &quot;SELECT pg_last_wal_receive_lsn(),
+       pg_last_wal_replay_lsn(),
+       pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() AS caught_up,
+       now() - pg_last_xact_replay_timestamp() AS since_last_replayed_commit;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">-[ RECORD 1 ]--------------+----------------
+pg_last_wal_receive_lsn    | 0/59BB220
+pg_last_wal_replay_lsn     | 0/59BB220
+caught_up                  | t
+since_last_replayed_commit | 00:00:03.382347</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The standby has replayed all the WAL it received, so it is caught up. Be careful with <code class="inline-code">since_last_replayed_commit</code>: it keeps growing when the primary is idle, because there are no new commits to replay. For alerting, prefer <code class="inline-code">replay_lag</code> in <code class="inline-code">pg_stat_replication</code> on the primary (Step 1), as covered in Part 34. For pages that must show a user's own fresh data, the safest rule is simple: read them from the primary.</p>
+<h3 class="wp-block-heading" id="step-15-handle-query-conflicts-with-max-standby-streaming-delay-and-hot-standby-feedback">Step 15: Handle query conflicts with max_standby_streaming_delay and hot_standby_feedback</h3>
+<p>When VACUUM on the primary removes old row versions, the standby must replay that cleanup too. If a long query on the standby still needs those rows, there is a <strong>conflict</strong>. The standby waits up to <code class="inline-code">max_standby_streaming_delay</code> (default 30 seconds) and then cancels the query, so that replay does not fall further behind. Reports on a standby are the usual victims.</p>
+<p><strong>On db2, as a user with sudo</strong>, shorten the delay to 5 seconds to see this quickly in a lab. The setting is reloadable.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#max_standby_streaming_delay = 30s
+# after (lab only)
+max_standby_streaming_delay = 5s</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf on db2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main</code></pre></figure>
+<p>Now start a long read on db2 in one terminal, and while it sleeps, delete rows and vacuum on db1 in another:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">-- terminal 1: db2, as app_user
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM orders;
+SELECT pg_sleep(15);
+SELECT count(*) FROM orders;
+COMMIT;
+
+-- terminal 2: db1, as postgres in shop, during the sleep
+DELETE FROM orders WHERE order_id &lt;= 20000;
+VACUUM orders;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> count
+--------
+ 100000
+(1 row)
+
+ERROR:  canceling statement due to conflict with recovery
+DETAIL:  User query might have needed to see row versions that must be removed.</code></pre><figcaption class="st-code-caption">Output (terminal 1)</figcaption></figure>
+<p>The repeatable read snapshot still needed the 20,000 deleted rows, VACUUM removed them on the primary, and after 5 seconds the standby cancelled the query. <strong>Verify on db2</strong> that the cancellation was counted:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -d shop -c &quot;SELECT datname, confl_snapshot, confl_lock, confl_bufferpin
+  FROM pg_stat_database_conflicts WHERE datname = &#39;shop&#39;;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> datname | confl_snapshot | confl_lock | confl_bufferpin
+---------+----------------+------------+-----------------
+ shop    |              1 |          0 |               0
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>You have two levers. Raising <code class="inline-code">max_standby_streaming_delay</code> lets queries finish but lets replay fall behind, so every reader on that standby sees older data. Turning on <code class="inline-code">hot_standby_feedback</code> (default <code class="inline-code">off</code>, also reloadable) makes the standby tell the primary which rows its queries still need, so VACUUM keeps them:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#hot_standby_feedback = off
+# after
+hot_standby_feedback = on</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf on db2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -c &quot;SELECT name, setting, unit, context FROM pg_settings
+  WHERE name IN (&#39;hot_standby_feedback&#39;, &#39;max_standby_streaming_delay&#39;);&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">            name             | setting | unit | context
+-----------------------------+---------+------+---------
+ hot_standby_feedback        | on      |      | sighup
+ max_standby_streaming_delay | 5000    | ms   | sighup
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Context <code class="inline-code">sighup</code> means a reload is enough. Running the same test again (deleting the next 20,000 rows) the report finished and returned 80000 twice, and <code class="inline-code">VACUUM (VERBOSE) orders</code> on db1 reported <code class="inline-code">tuples: 0 removed, 83903 remain, 20000 are dead but not yet removable</code>. On db1, the standby's request shows up in its replication slot:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SELECT slot_name, xmin, active FROM pg_replication_slots ORDER BY 1;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | xmin | active
+-----------+------+--------
+ db2_slot  |  773 | t
+ db3_slot  |      | t
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Because db2 uses a physical replication slot, its feedback is stored in the slot's <code class="inline-code">xmin</code> column. Without a slot it appears in <code class="inline-code">pg_stat_replication.backend_xmin</code>. The cost is bloat: dead rows on the primary stay until the standby's queries end, as if those queries ran on the primary (see <a href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/">Part 12</a>). <strong>Undo:</strong> put both lines back to their commented defaults and reload. A common production pattern is a short delay and no feedback on the standby used for failover, and feedback on a separate reporting standby.</p>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="error-cannot-execute-insert-in-a-read-only-transaction">ERROR: cannot execute INSERT in a read-only transaction</h3>
+<p>A write reached a standby, usually through the HAProxy read port or a connection string with <code class="inline-code">prefer-standby</code>. Fix the application so writes use the read-write connection (port 5000, or <code class="inline-code">target_session_attrs=read-write</code>). Watch for hidden writes: a SELECT that calls <code class="inline-code">nextval()</code> or a function that inserts audit rows.</p>
+<h3 class="wp-block-heading" id="psql-error-failed-session-is-read-only">psql: error: ... failed: session is read-only</h3>
+<p>You asked for <code class="inline-code">target_session_attrs=read-write</code> but listed only standbys, or the primary is down. Add every server to the host list; libpq then finds whichever one is primary now.</p>
+<h3 class="wp-block-heading" id="reads-go-only-to-the-first-standby">Reads go only to the first standby</h3>
+<p><code class="inline-code">load_balance_hosts</code> is missing, so libpq uses its default <code class="inline-code">disable</code> and always tries the hosts in the listed order. Note that a client libpq older than 16 does not know this option at all and refuses the connection string with an invalid connection option error; check the client with <code class="inline-code">psql --version</code> or your driver's libpq version. With HAProxy, check that <code class="inline-code">balance roundrobin</code> is in the read section.</p>
+<h3 class="wp-block-heading" id="error-canceling-statement-due-to-conflict-with-recovery">ERROR: canceling statement due to conflict with recovery</h3>
+<p>A standby query needed rows that replay had to remove (Step 15). Retry the query, raise <code class="inline-code">max_standby_streaming_delay</code> on a reporting standby, or turn on <code class="inline-code">hot_standby_feedback</code> and watch bloat on the primary.</p>
+<h3 class="wp-block-heading" id="pgpool-ii-scram-authentication-failed-pool-passwd-file-does-not-contain-an-entry">pgpool-II: SCRAM authentication failed, pool_passwd file does not contain an entry</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">psql: error: connection to server at &quot;10.0.0.20&quot;, port 9999 failed: FATAL:  SCRAM authentication failed
+DETAIL:  pool_passwd file does not contain an entry for &quot;report_user&quot;</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Every user that connects through pgpool-II needs a pool_passwd line. Run <code class="inline-code">sudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u report_user Rep_2026</code> and reload pgpool-II with <code class="inline-code">sudo systemctl reload pgpool2</code>. Repeat this whenever the user's password changes in PostgreSQL.</p>
+<h3 class="wp-block-heading" id="pg-enc-failed-to-open-file-etc-pgpool2-pool-passwd">pg_enc: failed to open file "/etc/pgpool2/pool_passwd"</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR: pid 3424: initializing pool password, failed to open file:&quot;/etc/pgpool2/pool_passwd&quot;</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The file is owned by root and pg_enc runs as postgres. Run the <code class="inline-code">chown</code> and <code class="inline-code">chmod</code> commands from Step 10.</p>
+<h3 class="wp-block-heading" id="using-haproxy-pgsql-check-to-find-the-primary">Using HAProxy pgsql-check to find the primary</h3>
+<p>That check only proves PostgreSQL is accepting connections, which standbys also do, so writes can land on a standby. Use a role-aware check such as the Patroni REST API <code class="inline-code">/primary</code> and <code class="inline-code">/replica</code> endpoints.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>Write one libpq connection string for a reporting tool that should use a standby when one is available, fall back to the primary otherwise, spread connections over the standbys, and give up on a dead host after 2 seconds. Test it with db2 and db3 stopped.</li><li>In pgpool-II, give db2 twice the read load of db3. What do you change, and how do you confirm it?</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answers</p><div class="st-callout-body"><p>1) "host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=prefer-standby load_balance_hosts=random connect_timeout=2". With both standbys stopped, SELECT inet_server_addr() returns 10.0.0.11. 2) Set backend_weight1 = 2 (keep backend_weight2 = 1) in /etc/pgpool2/pgpool.conf and run sudo systemctl reload pgpool2; a weight change takes effect on reload, for newly opened sessions. SHOW pool_nodes then shows lb_weight 0.666667 for node 1 and 0.333333 for node 2. In the test run, 60 new connections went 41 to db2 and 19 to db3.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># db1: are the standbys streaming and how far behind?
+sudo -u postgres psql -c &quot;SELECT application_name, state, replay_lag FROM pg_stat_replication;&quot;
+
+# any standby: am I a hot standby?
+psql &quot;host=10.0.0.12 dbname=shop user=app_user&quot; -c &quot;SHOW in_hot_standby;&quot;
+
+# libpq: always reach the current primary
+psql &quot;host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=read-write&quot;
+
+# libpq: random standby, primary as fallback (libpq 16+ for load_balance_hosts)
+psql &quot;host=10.0.0.11,10.0.0.12,10.0.0.13 port=5432 dbname=shop user=app_user target_session_attrs=prefer-standby load_balance_hosts=random connect_timeout=3&quot;
+
+# lb1: check Patroni roles, then HAProxy config
+curl -s -o /dev/null -w &#39;%{http_code}\n&#39; http://10.0.0.11:8008/primary
+sudo haproxy -c -f /etc/haproxy/haproxy.cfg
+sudo systemctl reload haproxy
+
+# lb1: pgpool-II install, passwords, start
+sudo apt-get install -y pgpool2
+sudo chown postgres:postgres /etc/pgpool2/pool_passwd &amp;&amp; sudo chmod 600 /etc/pgpool2/pool_passwd
+sudo -u postgres pg_enc -m -f /etc/pgpool2/pgpool.conf -u app_user App_2026
+sudo systemctl restart pgpool2
+psql &quot;host=10.0.0.20 port=9999 dbname=shop user=app_user&quot; -c &quot;SHOW pool_nodes;&quot;
+pcp_attach_node -h localhost -p 9898 -U pgpool -w -n 2
+
+# standby: lag and conflicts
+sudo -u postgres psql -c &quot;SELECT pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() AS caught_up;&quot;
+sudo -u postgres psql -d shop -c &quot;SELECT confl_snapshot FROM pg_stat_database_conflicts WHERE datname = &#39;shop&#39;;&quot;
+
+# standby: after editing hot_standby_feedback / max_standby_streaming_delay
+sudo systemctl reload postgresql@18-main</code></pre></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Standbys are read-only and eventually consistent; send them reads that can tolerate a little delay</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>libpq target_session_attrs finds the primary or a standby from one host list; load_balance_hosts=random (libpq 16+) spreads connections</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>HAProxy splits by port and needs a role-aware health check such as Patroni's /primary and /replica</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>pgpool-II splits per query, keeps writes and in-transaction reads after a write on the primary, and needs every user in pool_passwd</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Check lag with pg_stat_replication or the pg_last_wal_* functions before trusting a standby</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Balance max_standby_streaming_delay and hot_standby_feedback against stale data and primary bloat</li></ul>
+<p>In Part 40 we move to security and set up SSL/TLS for client connections.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, postgresql, load-balancing, haproxy, pgpool</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-38-patroni-high-availability/" rel="prev">PostgreSQL DBA Part 38: High Availability with Patroni and etcd</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/" rel="next">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-30-pgbouncer-connection-pooling/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 30: Connection Pooling with PgBouncer</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 12: VACUUM and Autovacuum Tuning</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 10: Connections, Sessions and pg_stat_activity</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

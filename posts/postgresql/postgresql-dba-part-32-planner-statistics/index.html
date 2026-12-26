@@ -1,0 +1,736 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 32: Planner Statistics and ANALYZE</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="How PostgreSQL planner statistics work: run ANALYZE, read pg_stats, raise default_statistics_target and fix estimates with CREATE STATISTICS.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 32: Planner Statistics and ANALYZE">
+<meta property="og:description" content="How PostgreSQL planner statistics work: run ANALYZE, read pg_stats, raise default_statistics_target and fix estimates with CREATE STATISTICS.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="analyze">
+<meta property="article:tag" content="planner-statistics">
+<meta property="article:tag" content="query-tuning">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 32: Planner Statistics and ANALYZE">
+<meta property="article:published_time" content="2026-12-17T07:23:29+05:30">
+<meta property="article:modified_time" content="2026-12-17T07:23:29+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 32: Planner Statistics and ANALYZE">
+<meta name="twitter:description" content="How PostgreSQL planner statistics work: run ANALYZE, read pg_stats, raise default_statistics_target and fix estimates with CREATE STATISTICS.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="27 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/","name":"PostgreSQL DBA Part 32: Planner Statistics and ANALYZE","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-12-17T07:23:29+05:30","dateModified":"2026-12-17T07:23:29+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/#article","headline":"PostgreSQL DBA Part 32: Planner Statistics and ANALYZE","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"How PostgreSQL planner statistics work: run ANALYZE, read pg_stats, raise default_statistics_target and fix estimates with CREATE STATISTICS.","datePublished":"2026-12-17T07:23:29+05:30","dateModified":"2026-12-17T07:23:29+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, analyze, planner-statistics, query-tuning"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 32: Planner Statistics and ANALYZE","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-32-planner-statistics/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-32-planner-statistics" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 32: Planner Statistics and ANALYZE</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-12-17T07:23:29+05:30" itemprop="datePublished">17/12/2026</time></span><span class="st-read-time">27 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 32: Planner Statistics and ANALYZE" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-32-planner-statistics-and-anal-11krw-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#see-the-statistics-postgresql-keeps">See the statistics PostgreSQL keeps</a></li><li><a href="#when-statistics-go-stale">When statistics go stale</a></li><li><a href="#raise-the-statistics-target-for-skewed-columns">Raise the statistics target for skewed columns</a></li><li><a href="#extended-statistics-for-related-columns">Extended statistics for related columns</a></li><li><a href="#statistics-in-daily-dba-work">Statistics in daily DBA work</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is <strong>Part 32 of the PostgreSQL DBA series</strong>. PostgreSQL chooses how to run every query (which index, which join method, how much memory) from <strong>planner statistics</strong>: small summaries of your data that the <code class="inline-code">ANALYZE</code> command collects. When those summaries are missing, out of date or too coarse, the planner guesses row counts badly and picks slow plans. By the end of this part you will be able to read the statistics PostgreSQL keeps, refresh them with ANALYZE, raise the detail for skewed columns with <code class="inline-code">default_statistics_target</code> and <code class="inline-code">SET STATISTICS</code>, and fix estimates for related columns with extended statistics.</p>
+<p>In Part 31 we covered table partitioning for large tables. This part builds on <a href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/">Part 12: VACUUM and autovacuum</a>, because autovacuum is also what runs ANALYZE for you in the background, and on the EXPLAIN skills from Part 26.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>What planner statistics are, where PostgreSQL stores them, and how to read them in <code class="inline-code">pg_class</code>, <code class="inline-code">pg_stats</code> and <code class="inline-code">pg_stats_ext</code></li><li>How to run ANALYZE (whole table, single columns, VERBOSE) and how autovacuum decides when to run it</li><li>How to spot stale statistics by comparing estimated and actual rows in EXPLAIN</li><li>When and how to raise the statistics target, per column or for the whole server</li><li>How extended statistics (dependencies, ndistinct, mcv and expressions) fix estimates for related columns</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 31 of this series, especially Part 4 (psql), Part 5 (postgresql.conf and reload), Part 12 (VACUUM and autovacuum) and Part 26 (reading EXPLAIN).</li><li>An Ubuntu server (we call it db1, 10.0.0.11) with PostgreSQL 18 from the PGDG repository and the cluster 18 main running on port 5432 (Part 2).</li><li>sudo access, so you can run commands as the postgres operating system user. Everything in this part runs on this one server.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>Before PostgreSQL runs a query, the <strong>planner</strong> (also called the optimizer) builds several possible plans and estimates the cost of each. The most important input to that cost is a guess: how many rows will each step return? The planner cannot count rows for every query, so it looks them up in statistics collected earlier.</p>
+<p>Think of statistics as a short census report about each table. Instead of visiting every house, a census takes a random sample and writes down totals and the most common answers. ANALYZE does the same: it reads a random sample of rows and stores a summary. The planner then reads the summary, not the table.</p>
+<p>PostgreSQL keeps three kinds of statistics for the planner:</p>
+<figure class="wp-block-table"><table><thead><tr><th>What</th><th>Where it is stored</th><th>What it holds</th></tr></thead><tbody><tr><td>Table size</td><td>pg_class (reltuples, relpages)</td><td>Estimated number of rows and number of 8 kB disk pages, for tables and indexes</td></tr><tr><td>Per-column statistics</td><td>pg_statistic, readable through the view pg_stats</td><td>Fraction of NULLs, number of distinct values, most common values and their frequencies, a histogram, and correlation with the physical row order</td></tr><tr><td>Extended statistics</td><td>pg_statistic_ext_data, readable through the view pg_stats_ext</td><td>Facts about groups of columns that you ask for with CREATE STATISTICS: dependencies, distinct combinations, common combinations</td></tr></tbody></table></figure>
+<p>Two terms appear everywhere in this part. The <strong>most common values</strong> list (MCV) is the list of values that appear most often in a column, with the fraction of rows each one has. The <strong>histogram</strong> splits the remaining values into buckets that each hold roughly the same number of rows. The <strong>statistics target</strong> (default 100) is the maximum number of entries in the MCV list and the number of histogram buckets.</p>
+<p>Statistics are not updated as rows change. They are refreshed by ANALYZE, by <code class="inline-code">VACUUM ANALYZE</code>, and partly by plain VACUUM and some commands such as CREATE INDEX, which update the table size in pg_class. In normal operation the autovacuum daemon runs ANALYZE on a table once enough rows have changed. The rule from the documentation is:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">analyze threshold = autovacuum_analyze_threshold
+                  + autovacuum_analyze_scale_factor * number of rows
+
+defaults:           50 + 0.1 * number of rows</code></pre><figcaption class="st-code-caption">When autovacuum runs ANALYZE on a table</figcaption></figure>
+<p>When the number of rows inserted, updated or deleted since the last ANALYZE passes this threshold, autovacuum analyzes the table. For a 500,000-row table that is 50 + 50,000 = 50,050 changed rows. Remember one big limitation: per-column statistics treat each column on its own. If your WHERE clause has conditions on two related columns, the planner multiplies their selectivities as if they were independent, which is exactly what extended statistics fix.</p>
+<h2 class="wp-block-heading" id="see-the-statistics-postgresql-keeps">See the statistics PostgreSQL keeps</h2>
+<h3 class="wp-block-heading" id="step-1-create-a-sample-database-and-orders-table">Step 1: Create a sample database and orders table</h3>
+<p>On db1, as the postgres operating system user, create a scratch database called shop, then connect to it with psql.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres createdb shop
+sudo -u postgres psql -d shop</code></pre><figcaption class="st-code-caption">Create the database and connect</figcaption></figure>
+<p>Now create an orders table and load 500,000 rows. The data is built on purpose so that each problem in this part shows up clearly: <code class="inline-code">status</code> is heavily skewed (95% delivered), <code class="inline-code">customer_id</code> has 2,000 customers where a few order very often, and each <code class="inline-code">city</code> always belongs to the same <code class="inline-code">state</code>. We also turn autovacuum off for this one table, so that it does not run ANALYZE in the background while you follow along. Step 16 turns it back on.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE orders (
+    order_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id  int     NOT NULL,
+    city         text    NOT NULL,
+    state        text    NOT NULL,
+    status       text    NOT NULL,
+    order_date   date    NOT NULL,
+    amount       numeric(10,2) NOT NULL
+) WITH (autovacuum_enabled = off);
+
+CREATE INDEX orders_order_date_idx ON orders (order_date);
+
+SELECT setseed(0.42);
+INSERT INTO orders (customer_id, city, state, status, order_date, amount)
+SELECT 1 + floor(2000 * power(random(), 3))::int,
+       (ARRAY[&#39;Mumbai&#39;,&#39;Pune&#39;,&#39;Nagpur&#39;,&#39;Nashik&#39;,
+              &#39;Bengaluru&#39;,&#39;Mysuru&#39;,&#39;Mangaluru&#39;,&#39;Hubballi&#39;,
+              &#39;Chennai&#39;,&#39;Coimbatore&#39;,&#39;Madurai&#39;,&#39;Salem&#39;,
+              &#39;Hyderabad&#39;,&#39;Warangal&#39;,&#39;Karimnagar&#39;,&#39;Nizamabad&#39;,
+              &#39;Kolkata&#39;,&#39;Howrah&#39;,&#39;Durgapur&#39;,&#39;Siliguri&#39;])[c],
+       (ARRAY[&#39;MH&#39;,&#39;KA&#39;,&#39;TN&#39;,&#39;TS&#39;,&#39;WB&#39;])[(c + 3) / 4],
+       CASE WHEN g % 100 = 0 THEN &#39;cancelled&#39;
+            WHEN g % 100 &lt; 5 THEN &#39;shipped&#39;
+            ELSE &#39;delivered&#39; END,
+       DATE &#39;2026-01-01&#39; + (g % 334),
+       round((100 + random() * 4900)::numeric, 2)
+FROM generate_series(1, 500000) AS g,
+     LATERAL (SELECT 1 + (g * 7) % 20 AS c) AS pick;</code></pre><figcaption class="st-code-caption">Sample table with skewed and related columns</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE TABLE
+CREATE INDEX
+ setseed 
+---------
+ 
+(1 row)
+
+INSERT 0 500000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The table has 20 cities, 4 in each of 5 states (MH, KA, TN, TS, WB), and dates from 1 January to 30 November 2026. To check it worked, count the rows: <code class="inline-code">SELECT count(*) FROM orders;</code> should return 500000.</p>
+<h3 class="wp-block-heading" id="step-2-look-at-a-table-that-has-never-been-analyzed">Step 2: Look at a table that has never been analyzed</h3>
+<p>In the same psql session, check what the planner knows about the new table. <code class="inline-code">pg_class</code> holds the size estimates and <code class="inline-code">pg_stat_user_tables</code> (Part 24) shows when the table was last analyzed and how many rows changed since then.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT relname, reltuples, relpages
+FROM pg_class
+WHERE relname IN (&#39;orders&#39;, &#39;orders_pkey&#39;, &#39;orders_order_date_idx&#39;);
+
+SELECT relname, n_live_tup, n_mod_since_analyze, last_analyze, last_autoanalyze
+FROM pg_stat_user_tables
+WHERE relname = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">What the planner knows before ANALYZE</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">        relname        | reltuples | relpages
+-----------------------+-----------+----------
+ orders                |        -1 |        0
+ orders_pkey           |         0 |        1
+ orders_order_date_idx |         0 |        1
+(3 rows)
+
+ relname | n_live_tup | n_mod_since_analyze | last_analyze | last_autoanalyze
+---------+------------+---------------------+--------------+------------------
+ orders  |     500000 |              500000 |              |
+(1 row)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>A <code class="inline-code">reltuples</code> of -1 means the table has never been vacuumed or analyzed. Both analyze times are empty, and all 500,000 rows count as modified since the last (never run) ANALYZE. <code class="inline-code">SELECT count(*) FROM pg_stats WHERE tablename = 'orders';</code> returns 0: there are no column statistics yet.</p>
+<p>Now ask the planner to estimate a simple query. We switch off parallel query for this session only, so the plans stay short; it does not change the estimates.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SET max_parallel_workers_per_gather = 0;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE status = &#39;cancelled&#39;;</code></pre><figcaption class="st-code-caption">Estimate without statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                       QUERY PLAN
+-----------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..7710.45 rows=1215 width=128) (actual rows=5000 loops=1)
+   Filter: (status = &#39;cancelled&#39;::text)
+   Rows Removed by Filter: 495000
+(3 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>Compare <code class="inline-code">rows=1215</code> (the estimate) with <code class="inline-code">actual rows=5000</code>. Without statistics the planner falls back to built-in default guesses, and even <code class="inline-code">width=128</code> (the average row size in bytes) is a guess. On PostgreSQL 18 the actual row count is printed with two decimals, for example <code class="inline-code">actual rows=5000.00</code>.</p>
+<h3 class="wp-block-heading" id="step-3-run-analyze">Step 3: Run ANALYZE</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ANALYZE (VERBOSE) orders;</code></pre><figcaption class="st-code-caption">Collect statistics for one table</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  analyzing &quot;public.orders&quot;
+INFO:  &quot;orders&quot;: scanned 4673 of 4673 pages, containing 500000 live rows and 0 dead rows; 30000 rows in sample, 500000 estimated total rows
+ANALYZE</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>ANALYZE read a random sample of 30,000 rows, not all 500,000. The sample size depends on the largest statistics target among the columns being analyzed; the documentation says raising the target increases the time and space ANALYZE needs in proportion. PostgreSQL 18 prints extra lines here with WAL, CPU and read statistics.</p>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>VERBOSE</td><td>Prints progress messages at INFO level</td></tr><tr><td>SKIP_LOCKED</td><td>Skips a table that cannot be locked immediately instead of waiting</td></tr><tr><td>BUFFER_USAGE_LIMIT size</td><td>Size of the ring buffer ANALYZE uses in shared buffers; defaults to vacuum_buffer_usage_limit</td></tr><tr><td>ONLY table_name</td><td>Analyzes only that table, not its partitions or inheritance children</td></tr><tr><td>table_name (column, ...)</td><td>Analyzes only the listed columns; without a table name, ANALYZE processes every table in the current database</td></tr></tbody></table></figure>
+<p>ANALYZE takes only a read lock on the table (SHARE UPDATE EXCLUSIVE), so it runs alongside normal SELECT, INSERT, UPDATE and DELETE traffic. You need the MAINTAIN privilege on the table, or be the database owner.</p>
+<h3 class="wp-block-heading" id="step-4-read-the-statistics-in-pg-class-and-pg-stats">Step 4: Read the statistics in pg_class and pg_stats</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT relname, reltuples, relpages
+FROM pg_class
+WHERE relname IN (&#39;orders&#39;, &#39;orders_pkey&#39;, &#39;orders_order_date_idx&#39;);
+
+SELECT attname, null_frac, avg_width, n_distinct, correlation
+FROM pg_stats
+WHERE schemaname = &#39;public&#39; AND tablename = &#39;orders&#39;
+ORDER BY attname;</code></pre><figcaption class="st-code-caption">Table size and per-column statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">        relname        | reltuples | relpages
+-----------------------+-----------+----------
+ orders                |    500000 |     4673
+ orders_pkey           |    500000 |     1374
+ orders_order_date_idx |    500000 |      673
+(3 rows)
+
+   attname   | null_frac | avg_width | n_distinct |  correlation
+-------------+-----------+-----------+------------+---------------
+ amount      |         0 |         6 |  -0.495304 | -0.0027076963
+ city        |         0 |         8 |         20 |    0.04787644
+ customer_id |         0 |         4 |       2000 |   0.013384986
+ order_date  |         0 |         4 |        334 |   0.004955687
+ order_id    |         0 |         8 |         -1 |             1
+ state       |         0 |         3 |          5 |    0.20157635
+ status      |         0 |         9 |          3 |     0.9052628
+(7 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>Here is how to read the columns of <code class="inline-code">pg_stats</code>:</p>
+<ul class="wp-block-list"><li><strong>null_frac</strong>: fraction of rows where the column is NULL (0 here, every column is NOT NULL).</li><li><strong>avg_width</strong>: average size of the value in bytes.</li><li><strong>n_distinct</strong>: a positive number is the estimated count of distinct values (20 cities, 5 states). A negative number is minus the ratio of distinct values to rows, used when the count grows with the table: -1 for order_id means every value is unique, -0.495 for amount means the number of distinct amounts is about 49.5% of the row count.</li><li><strong>correlation</strong>: from -1 to +1, how closely the physical row order follows the sorted order of the column. order_id is 1 because rows were inserted in id order. Values near 1 or -1 make index range scans look cheaper.</li></ul>
+<p>Now look at the most common values for status:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT most_common_vals, most_common_freqs
+FROM pg_stats
+WHERE tablename = &#39;orders&#39; AND attname = &#39;status&#39;;</code></pre><figcaption class="st-code-caption">Most common values of one column</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">       most_common_vals        |        most_common_freqs
+-------------------------------+----------------------------------
+ {delivered,shipped,cancelled} | {0.9496,0.039833333,0.010566667}
+(1 row)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The sample found delivered in 94.96% of rows and cancelled in about 1.06%. The real figures are 95% and 1%: close, but not exact, because ANALYZE works from a sample. Columns with many values (such as amount) also get a <code class="inline-code">histogram_bounds</code> array of 101 values that splits the rest of the data into 100 buckets of roughly equal size.</p>
+<h3 class="wp-block-heading" id="step-5-check-the-estimate-again">Step 5: Check the estimate again</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE status = &#39;cancelled&#39;;</code></pre><figcaption class="st-code-caption">Estimate with statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                       QUERY PLAN
+-----------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..10923.00 rows=5283 width=42) (actual rows=5000 loops=1)
+   Filter: (status = &#39;cancelled&#39;::text)
+   Rows Removed by Filter: 495000
+(3 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The estimate is now 5,283 against 5,000 actual rows: 0.010566667 (from most_common_freqs) times 500,000 rows. The row width is now the real 42 bytes. This is what good statistics look like: estimates within a small margin of the truth.</p>
+<h2 class="wp-block-heading" id="when-statistics-go-stale">When statistics go stale</h2>
+<h3 class="wp-block-heading" id="step-6-load-new-data-and-watch-the-estimates-go-wrong">Step 6: Load new data and watch the estimates go wrong</h3>
+<p>Statistics describe the table at the moment ANALYZE ran. A common real situation is a nightly bulk load or a new month of data. Insert 60,000 December orders with a new status value, pending:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">INSERT INTO orders (customer_id, city, state, status, order_date, amount)
+SELECT 1 + (g % 2000), &#39;Mumbai&#39;, &#39;MH&#39;, &#39;pending&#39;,
+       DATE &#39;2026-12-01&#39; + (g % 3), 999.00
+FROM generate_series(1, 60000) AS g;
+
+SELECT relname, n_live_tup, n_mod_since_analyze, last_analyze
+FROM pg_stat_user_tables
+WHERE relname = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">Bulk load without ANALYZE</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INSERT 0 60000
+ relname | n_live_tup | n_mod_since_analyze |         last_analyze
+---------+------------+---------------------+-------------------------------
+ orders  |     560000 |               60000 | 2026-12-04 12:47:45.624837+00
+(1 row)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>60,000 rows changed since the last ANALYZE. That is more than the 50,050 threshold, so on a table with autovacuum enabled, autovacuum would analyze it on one of its next rounds (it checks every <code class="inline-code">autovacuum_naptime</code>, 1 minute by default). Until that happens, queries are planned with the old picture:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE status = &#39;pending&#39;;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE order_date &gt;= DATE &#39;2026-12-01&#39;;</code></pre><figcaption class="st-code-caption">Estimates with stale statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                      QUERY PLAN
+---------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..12234.33 rows=1 width=42) (actual rows=60000 loops=1)
+   Filter: (status = &#39;pending&#39;::text)
+   Rows Removed by Filter: 500000
+(3 rows)
+
+                                                     QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on orders  (cost=47.57..5014.37 rows=3502 width=42) (actual rows=60000 loops=1)
+   Recheck Cond: (order_date &gt;= &#39;2026-12-01&#39;::date)
+   Heap Blocks: exact=562
+   -&gt;  Bitmap Index Scan on orders_order_date_idx  (cost=0.00..46.69 rows=3502 width=0) (actual rows=60000 loops=1)
+         Index Cond: (order_date &gt;= &#39;2026-12-01&#39;::date)
+(5 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The planner expects 1 pending row because pending was not in the table when statistics were collected. For the new dates it expects 3,502 rows instead of 60,000, because the histogram ends at 30 November. In a bigger query, an estimate of 1 row often makes the planner choose a nested loop join that then runs 60,000 times. This is the classic "the query was fast yesterday" problem after a data load.</p>
+<h3 class="wp-block-heading" id="step-7-refresh-the-statistics">Step 7: Refresh the statistics</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ANALYZE orders;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE status = &#39;pending&#39;;</code></pre><figcaption class="st-code-caption">ANALYZE fixes stale estimates</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ANALYZE
+                                        QUERY PLAN
+-------------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..12234.00 rows=61152 width=42) (actual rows=60000 loops=1)
+   Filter: (status = &#39;pending&#39;::text)
+   Rows Removed by Filter: 500000
+(3 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The estimate is now 61,152 against 60,000. To verify, <code class="inline-code">n_mod_since_analyze</code> in pg_stat_user_tables is back to 0 and <code class="inline-code">last_analyze</code> shows the new time. The lesson for batch jobs: run <code class="inline-code">ANALYZE table_name</code> as the last step of any large load, instead of waiting for autovacuum.</p>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">Partitioned tables need a manual ANALYZE</p><div class="st-callout-body"><p>Autovacuum analyzes each partition, but never the partitioned parent table, because the parent stores no rows itself. Run ANALYZE on the parent after the first load and whenever the data changes a lot. New in PostgreSQL 18, <code class="inline-code">ANALYZE ONLY orders_partitioned;</code> refreshes the parent's statistics without analyzing every partition again.</p></div></aside>
+<h2 class="wp-block-heading" id="raise-the-statistics-target-for-skewed-columns">Raise the statistics target for skewed columns</h2>
+<h3 class="wp-block-heading" id="step-8-find-a-column-whose-estimates-are-too-coarse">Step 8: Find a column whose estimates are too coarse</h3>
+<p>With the default target of 100, ANALYZE stores at most 100 most common values per column. For a column with thousands of values and a skewed spread, every value outside that list gets the same average estimate. customer_id has 2,000 values where low ids order far more often than high ids:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT customer_id, count(*) AS actual_rows
+FROM orders
+WHERE customer_id IN (150, 1500)
+GROUP BY customer_id ORDER BY customer_id;
+
+EXPLAIN SELECT * FROM orders WHERE customer_id = 150;
+EXPLAIN SELECT * FROM orders WHERE customer_id = 1500;</code></pre><figcaption class="st-code-caption">Same estimate for very different customers</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> customer_id | actual_rows
+-------------+-------------
+         150 |         485
+        1500 |         141
+(2 rows)
+
+                         QUERY PLAN
+-------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..12234.00 rows=197 width=42)
+   Filter: (customer_id = 150)
+(2 rows)
+
+                         QUERY PLAN
+-------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..12234.00 rows=197 width=42)
+   Filter: (customer_id = 1500)
+(2 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>Both customers are estimated at 197 rows, although one has 485 and the other 141. Neither is in the 100-entry MCV list, so the planner spreads the remaining rows evenly over the remaining values. ANALYZE is random, so your numbers will differ slightly.</p>
+<h3 class="wp-block-heading" id="step-9-set-a-higher-target-on-one-column">Step 9: Set a higher target on one column</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER TABLE orders ALTER COLUMN customer_id SET STATISTICS 1000;
+
+ANALYZE (VERBOSE) orders (customer_id);</code></pre><figcaption class="st-code-caption">Per-column statistics target</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ALTER TABLE
+INFO:  analyzing &quot;public.orders&quot;
+INFO:  &quot;orders&quot;: scanned 5234 of 5234 pages, containing 560000 live rows and 0 dead rows; 300000 rows in sample, 560000 estimated total rows
+ANALYZE</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Part of the command</th><th>What it does</th></tr></thead><tbody><tr><td>ALTER COLUMN customer_id</td><td>The column whose detail you change; other columns keep the default</td></tr><tr><td>SET STATISTICS 1000</td><td>Per-column target for later ANALYZE runs. Allowed range 0 to 10000; 0 disables statistics for the column; DEFAULT goes back to default_statistics_target</td></tr><tr><td>ANALYZE ... (customer_id)</td><td>Re-collects statistics for only that column, so you see the effect at once</td></tr></tbody></table></figure>
+<p>The sample grew from 30,000 to 300,000 rows because the target went from 100 to 1000. SET STATISTICS takes a SHARE UPDATE EXCLUSIVE lock, the same light lock ANALYZE uses. To verify, check the column setting and the new estimates:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT attname, attstattarget
+FROM pg_attribute
+WHERE attrelid = &#39;orders&#39;::regclass AND attname IN (&#39;customer_id&#39;, &#39;status&#39;);
+
+EXPLAIN SELECT * FROM orders WHERE customer_id = 150;
+EXPLAIN SELECT * FROM orders WHERE customer_id = 1500;</code></pre><figcaption class="st-code-caption">Verify the target and the estimates</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">   attname   | attstattarget
+-------------+---------------
+ customer_id |          1000
+ status      |
+(2 rows)
+
+                         QUERY PLAN
+-------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..12234.00 rows=480 width=42)
+   Filter: (customer_id = 150)
+(2 rows)
+
+                         QUERY PLAN
+-------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..12234.00 rows=132 width=42)
+   Filter: (customer_id = 1500)
+(2 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>customer_id now has its own target of 1000, while status shows an empty value (NULL), which means it uses the server default. Before PostgreSQL 17 the default was shown as -1. The estimates are now 480 (actual 485) and 132 (actual 141), because the MCV list holds 1,000 customers instead of 100.</p>
+<p>The cost: a bigger sample makes ANALYZE slower, <code class="inline-code">pg_statistic</code> larger, and planning a little slower for every query that uses this column. Raise the target only for columns that appear in WHERE clauses and have irregular data, and only after EXPLAIN shows bad estimates.</p>
+<h3 class="wp-block-heading" id="step-10-change-the-default-for-the-whole-server-only-if-needed">Step 10: Change the default for the whole server (only if needed)</h3>
+<p>If many columns need more detail, raise <code class="inline-code">default_statistics_target</code> instead. On db1, edit the configuration file as root:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo nano /etc/postgresql/18/main/postgresql.conf</code></pre><figcaption class="st-code-caption">Edit postgresql.conf</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#default_statistics_target = 100	# range 1-10000
+
+# after
+default_statistics_target = 200	# range 1-10000</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<p>The default is 100. This setting does not need a restart; a reload is enough. It can even be set per session or per database, but the file keeps it consistent for autovacuum too.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -c &quot;SELECT name, setting, source, sourcefile FROM pg_settings WHERE name = &#39;default_statistics_target&#39;;&quot;</code></pre><figcaption class="st-code-caption">Reload and verify</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">           name            | setting |       source       |               sourcefile
+---------------------------+---------+--------------------+-----------------------------------------
+ default_statistics_target | 200     | configuration file | /etc/postgresql/18/main/postgresql.conf
+(1 row)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The new value applies only from the next ANALYZE of each table, so run <code class="inline-code">vacuumdb --all --analyze-only</code> (Step 15) or wait for autovacuum. To undo, put the # back in front of the line, reload again, and check that setting shows 100 with source default.</p>
+<h2 class="wp-block-heading" id="extended-statistics-for-related-columns">Extended statistics for related columns</h2>
+<h3 class="wp-block-heading" id="step-11-see-the-independence-problem">Step 11: See the independence problem</h3>
+<p>City and state are related: Pune is always in MH. The planner does not know that. For <code class="inline-code">city = 'Pune' AND state = 'MH'</code> it multiplies the fraction of Pune rows by the fraction of MH rows, as if any city could be in any state.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE city = &#39;Pune&#39; AND state = &#39;MH&#39;;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT city, state, count(*) FROM orders GROUP BY city, state;</code></pre><figcaption class="st-code-caption">Estimates for two related columns</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                        QUERY PLAN
+------------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..13634.00 rows=6984 width=42) (actual rows=25000 loops=1)
+   Filter: ((city = &#39;Pune&#39;::text) AND (state = &#39;MH&#39;::text))
+   Rows Removed by Filter: 535000
+(3 rows)
+
+                                            QUERY PLAN
+---------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=15034.00..15035.00 rows=100 width=19) (actual rows=20 loops=1)
+   Group Key: city, state
+   Batches: 1  Memory Usage: 24kB
+   -&gt;  Seq Scan on orders  (cost=0.00..10834.00 rows=560000 width=11) (actual rows=560000 loops=1)
+(4 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The WHERE estimate is 6,984 against 25,000 (too low), and the GROUP BY estimate is 100 groups (20 cities times 5 states) against 20 real combinations (too high). Underestimates lead to nested loops on big inputs; overestimates lead to too much memory planned for hashing or sorting.</p>
+<h3 class="wp-block-heading" id="step-12-create-an-extended-statistics-object">Step 12: Create an extended statistics object</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE STATISTICS orders_city_state_stats (dependencies, ndistinct, mcv)
+    ON city, state FROM orders;
+
+ANALYZE orders;</code></pre><figcaption class="st-code-caption">Tell PostgreSQL the columns are related</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Part of the command</th><th>What it does</th></tr></thead><tbody><tr><td>orders_city_state_stats</td><td>Name of the statistics object; if omitted, PostgreSQL chooses one from the table and column names</td></tr><tr><td>dependencies</td><td>Functional dependency statistics: how strongly one column decides another. Used for equality and IN conditions</td></tr><tr><td>ndistinct</td><td>Number of distinct combinations of the columns. Used for GROUP BY estimates</td></tr><tr><td>mcv</td><td>Most common combinations of values with their frequencies</td></tr><tr><td>ON city, state</td><td>At least two columns or expressions; their order does not matter</td></tr><tr><td>FROM orders</td><td>The table; you must own it</td></tr></tbody></table></figure>
+<p>If you leave out the list of kinds, all supported kinds are built. CREATE STATISTICS only registers your interest: the data is collected by the next ANALYZE, manual or automatic. Verify with the <code class="inline-code">pg_stats_ext</code> view:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT statistics_name, attnames, kinds, n_distinct, dependencies
+FROM pg_stats_ext
+WHERE tablename = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">Read extended statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">     statistics_name     |   attnames   |  kinds  |  n_distinct  |     dependencies
+-------------------------+--------------+---------+--------------+----------------------
+ orders_city_state_stats | {city,state} | {d,f,m} | {&quot;3, 4&quot;: 20} | {&quot;3 =&gt; 4&quot;: 1.000000}
+(1 row)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>The numbers 3 and 4 are the column positions of city and state in the table. <code class="inline-code">"3, 4": 20</code> means 20 distinct (city, state) pairs. <code class="inline-code">"3 =&gt; 4": 1.000000</code> means city fully decides state. In kinds, d is ndistinct, f is functional dependencies and m is mcv. If you run this query before ANALYZE it returns no rows.</p>
+<h3 class="wp-block-heading" id="step-13-check-the-estimates-again">Step 13: Check the estimates again</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE city = &#39;Pune&#39; AND state = &#39;MH&#39;;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT city, state, count(*) FROM orders GROUP BY city, state;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE city = &#39;Pune&#39; AND state = &#39;KA&#39;;</code></pre><figcaption class="st-code-caption">Estimates with extended statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                        QUERY PLAN
+-------------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..13634.00 rows=24896 width=42) (actual rows=25000 loops=1)
+   Filter: ((city = &#39;Pune&#39;::text) AND (state = &#39;MH&#39;::text))
+   Rows Removed by Filter: 535000
+(3 rows)
+
+                                            QUERY PLAN
+---------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=15034.00..15034.20 rows=20 width=19) (actual rows=20 loops=1)
+   Group Key: city, state
+   Batches: 1  Memory Usage: 24kB
+   -&gt;  Seq Scan on orders  (cost=0.00..10834.00 rows=560000 width=11) (actual rows=560000 loops=1)
+(4 rows)
+
+                                    QUERY PLAN
+-----------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..13634.00 rows=1 width=42) (actual rows=0 loops=1)
+   Filter: ((city = &#39;Pune&#39;::text) AND (state = &#39;KA&#39;::text))
+   Rows Removed by Filter: 560000
+(3 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>All three estimates are now right: 24,896 against 25,000, 20 groups against 20, and 1 row for a combination that does not exist. The last one comes from the mcv kind. Functional dependencies alone assume your conditions are compatible, so with a dependencies-only object this query was estimated at 25,054 rows in our test; the documentation calls out this limit.</p>
+<p>Two more limits from the documentation: functional dependencies are used only for equality and IN conditions (not ranges or LIKE), and extended statistics are not used to estimate joins between tables. Create them only for column groups that your queries really filter or group on together, because every object adds work to ANALYZE and to planning.</p>
+<h3 class="wp-block-heading" id="step-14-statistics-on-an-expression">Step 14: Statistics on an expression</h3>
+<p>When a query filters on an expression, such as the month of a date, the planner has no statistics for that expression and uses a fixed guess of 0.5% of the rows:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE extract(month FROM order_date) = 12;
+
+CREATE STATISTICS orders_month_stats ON (extract(month FROM order_date)) FROM orders;
+ANALYZE orders;
+
+EXPLAIN (ANALYZE, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT * FROM orders WHERE extract(month FROM order_date) = 12;</code></pre><figcaption class="st-code-caption">Expression statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                        QUERY PLAN
+------------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..13634.00 rows=2800 width=42) (actual rows=60000 loops=1)
+   Filter: (EXTRACT(month FROM order_date) = &#39;12&#39;::numeric)
+   Rows Removed by Filter: 500000
+(3 rows)
+
+CREATE STATISTICS
+ANALYZE
+                                        QUERY PLAN
+-------------------------------------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..13634.00 rows=59726 width=42) (actual rows=60000 loops=1)
+   Filter: (EXTRACT(month FROM order_date) = &#39;12&#39;::numeric)
+   Rows Removed by Filter: 500000
+(3 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>2,800 is exactly 0.5% of 560,000. After the expression statistics were collected, the estimate is 59,726. An index on the same expression would also give the planner statistics, but it costs index maintenance on every write; expression statistics do not. The expression in the query must match the one in the statistics object.</p>
+<h2 class="wp-block-heading" id="statistics-in-daily-dba-work">Statistics in daily DBA work</h2>
+<h3 class="wp-block-heading" id="step-15-analyze-a-whole-database-or-cluster-with-vacuumdb">Step 15: Analyze a whole database or cluster with vacuumdb</h3>
+<p>On db1, as the postgres user, the <code class="inline-code">vacuumdb</code> command-line tool runs ANALYZE for you, which is handy in cron jobs and after restores.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres vacuumdb --analyze-only --dbname=shop
+sudo -u postgres vacuumdb --all --analyze-in-stages</code></pre><figcaption class="st-code-caption">Analyze one database, then every database in stages</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">vacuumdb: vacuuming database &quot;shop&quot;
+vacuumdb: processing database &quot;postgres&quot;: Generating minimal optimizer statistics (1 target)
+vacuumdb: processing database &quot;shop&quot;: Generating minimal optimizer statistics (1 target)
+vacuumdb: processing database &quot;template1&quot;: Generating minimal optimizer statistics (1 target)
+vacuumdb: processing database &quot;postgres&quot;: Generating medium optimizer statistics (10 targets)
+vacuumdb: processing database &quot;shop&quot;: Generating medium optimizer statistics (10 targets)
+vacuumdb: processing database &quot;template1&quot;: Generating medium optimizer statistics (10 targets)
+vacuumdb: processing database &quot;postgres&quot;: Generating default (full) optimizer statistics
+vacuumdb: processing database &quot;shop&quot;: Generating default (full) optimizer statistics
+vacuumdb: processing database &quot;template1&quot;: Generating default (full) optimizer statistics</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>--analyze-only</td><td>Only updates optimizer statistics; does not vacuum</td></tr><tr><td>--dbname=shop</td><td>The database to process</td></tr><tr><td>--all</td><td>Processes every database in the cluster</td></tr><tr><td>--analyze-in-stages</td><td>Runs three passes with targets 1, 10 and then the default, so usable statistics exist quickly after a restore or upgrade</td></tr><tr><td>--missing-stats-only</td><td>New in PostgreSQL 18: analyzes only tables and columns that have no statistics; used with --analyze-only or --analyze-in-stages, superuser only</td></tr></tbody></table></figure>
+<p>Verify with <code class="inline-code">SELECT relname, last_analyze FROM pg_stat_user_tables;</code>: the times should be a few seconds old. Statistics are not copied by everything: a restore from pg_dump (Part 17) or a new standby from a fresh load starts without them. In PostgreSQL 18, pg_upgrade keeps most optimizer statistics, but not extended statistics created with CREATE STATISTICS, so the documentation tells you to run <code class="inline-code">vacuumdb --all --analyze-in-stages --missing-stats-only</code> and then <code class="inline-code">vacuumdb --all --analyze-only</code> after the upgrade. Before PostgreSQL 18, pg_upgrade copied no planner statistics at all. Part 44 covers upgrades in full.</p>
+<h3 class="wp-block-heading" id="step-16-clean-up">Step 16: Clean up</h3>
+<p>In psql, connected to shop as postgres, put the table back to normal settings so autovacuum looks after it again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER TABLE orders RESET (autovacuum_enabled);
+ALTER TABLE orders ALTER COLUMN customer_id SET STATISTICS DEFAULT;
+DROP STATISTICS orders_month_stats;
+
+SELECT relname, reloptions FROM pg_class WHERE relname = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">Undo the test settings</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ALTER TABLE
+ALTER TABLE
+DROP STATISTICS
+ relname | reloptions
+---------+------------
+ orders  |
+(1 row)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>An empty <code class="inline-code">reloptions</code> means autovacuum uses the server defaults for this table again. <code class="inline-code">SET STATISTICS DEFAULT</code> was added in PostgreSQL 17; on older versions write <code class="inline-code">SET STATISTICS -1</code>. When you are finished with the examples, <code class="inline-code">DROP DATABASE shop;</code> (run from the postgres database) removes everything.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Do not disable autovacuum on production tables</p><div class="st-callout-body"><p>We turned autovacuum off on one practice table only to keep the demo predictable. On a real server, a table with autovacuum disabled gets neither automatic VACUUM nor automatic ANALYZE, which leads to bloat (Part 13) and stale statistics. Always undo it.</p></div></aside>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="expecting-one-column-to-get-extended-statistics">Expecting one column to get extended statistics</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  extended statistics require at least 2 columns</code></pre><figcaption class="st-code-caption">Error</figcaption></figure>
+<p>You ran <code class="inline-code">CREATE STATISTICS ... (dependencies) ON status FROM orders</code>. Multivariate kinds need two or more columns or expressions. For a single column, raise its target with SET STATISTICS; for a single expression, use the form without kinds: <code class="inline-code">CREATE STATISTICS name ON (expression) FROM table</code>.</p>
+<h3 class="wp-block-heading" id="setting-the-target-above-the-maximum">Setting the target above the maximum</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING:  lowering statistics target to 10000</code></pre><figcaption class="st-code-caption">Warning</figcaption></figure>
+<p>The per-column target allows 0 to 10000. PostgreSQL caps the value and continues. Values in the thousands make ANALYZE slow; in practice 500 to 1000 is usually enough for a skewed column.</p>
+<h3 class="wp-block-heading" id="analyze-as-a-user-who-does-not-own-the-table">ANALYZE as a user who does not own the table</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING:  permission denied to analyze &quot;orders&quot;, skipping it
+ERROR:  must be owner of table orders</code></pre><figcaption class="st-code-caption">Warning and error</figcaption></figure>
+<p>The warning comes from ANALYZE, which skips tables you may not maintain. The error comes from CREATE STATISTICS, which requires table ownership. Run them as the table owner, or grant the right with <code class="inline-code">GRANT MAINTAIN ON orders TO report_user;</code> (the MAINTAIN privilege exists from PostgreSQL 17).</p>
+<h3 class="wp-block-heading" id="analyzing-only-some-columns-when-an-extended-statistics-object-exists">Analyzing only some columns when an extended statistics object exists</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING:  statistics object &quot;public.orders_city_state_stats&quot; could not be computed for relation &quot;public.orders&quot;</code></pre><figcaption class="st-code-caption">Warning</figcaption></figure>
+<p>You ran <code class="inline-code">ANALYZE orders (customer_id);</code> while a statistics object covers city and state, which were not in the column list. The extended statistics are not rebuilt. Run <code class="inline-code">ANALYZE orders;</code> without a column list.</p>
+<h3 class="wp-block-heading" id="never-analyzing-a-partitioned-parent-or-a-table-after-a-bulk-load">Never analyzing a partitioned parent or a table after a bulk load</h3>
+<p>Symptoms: EXPLAIN shows estimates like rows=1 against thousands of actual rows, and <code class="inline-code">last_analyze</code> and <code class="inline-code">last_autoanalyze</code> are old or empty. Fix: run ANALYZE on the table (and on partitioned parents), and add ANALYZE to the end of your load scripts.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>In the pg_stats output from Step 4, find the column with the highest correlation and explain in one sentence what that means for index scans.</li><li>Change every shipped order to delivered, check n_mod_since_analyze, and decide whether autovacuum (with default settings and autovacuum enabled) would analyze the table. Then run ANALYZE and compare most_common_vals and most_common_freqs for status before and after.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answers</p><div class="st-callout-body"><p>1. order_id has correlation 1: rows are stored in the same order as the ids, so an index range scan on order_id reads pages almost sequentially and the planner costs it as cheap. 2. Run <code class="inline-code">UPDATE orders SET status = 'delivered' WHERE status = 'shipped';</code> (UPDATE 20000), then <code class="inline-code">SELECT n_mod_since_analyze FROM pg_stat_user_tables WHERE relname = 'orders';</code> shows 20000. The threshold is 50 + 0.1 * 560,000 = 56,050, so autovacuum would not analyze yet and the planner still believes about 3.6% of rows are shipped. After a manual ANALYZE, shipped disappears from most_common_vals and the delivered frequency rises from about 0.85 to about 0.88.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># create the practice database and connect (db1, postgres user)
+sudo -u postgres createdb shop
+sudo -u postgres psql -d shop
+
+# inside psql: table size estimates and last analyze time
+SELECT relname, reltuples, relpages FROM pg_class WHERE relname = &#39;orders&#39;;
+SELECT relname, n_mod_since_analyze, last_analyze, last_autoanalyze FROM pg_stat_user_tables;
+
+# collect statistics for one table, with progress messages
+ANALYZE (VERBOSE) orders;
+
+# read per-column statistics
+SELECT attname, null_frac, n_distinct, most_common_vals, most_common_freqs, correlation
+FROM pg_stats WHERE tablename = &#39;orders&#39;;
+
+# compare estimated and actual rows
+EXPLAIN (ANALYZE, BUFFERS OFF) SELECT * FROM orders WHERE status = &#39;pending&#39;;
+
+# more detail for one skewed column, then re-analyze it
+ALTER TABLE orders ALTER COLUMN customer_id SET STATISTICS 1000;
+ANALYZE orders (customer_id);
+
+# server-wide default: edit the file, then reload (no restart needed)
+sudo nano /etc/postgresql/18/main/postgresql.conf   # default_statistics_target = 200
+sudo systemctl reload postgresql@18-main
+
+# extended statistics for related columns and for an expression
+CREATE STATISTICS orders_city_state_stats (dependencies, ndistinct, mcv) ON city, state FROM orders;
+CREATE STATISTICS orders_month_stats ON (extract(month FROM order_date)) FROM orders;
+ANALYZE orders;
+SELECT statistics_name, kinds, n_distinct, dependencies FROM pg_stats_ext;
+
+# analyze from the shell: one database, or all in stages
+sudo -u postgres vacuumdb --analyze-only --dbname=shop
+sudo -u postgres vacuumdb --all --analyze-in-stages
+
+# after pg_upgrade to 18: fill in missing statistics, then refresh all
+sudo -u postgres vacuumdb --all --analyze-in-stages --missing-stats-only
+sudo -u postgres vacuumdb --all --analyze-only
+
+# undo test settings
+ALTER TABLE orders RESET (autovacuum_enabled);
+ALTER TABLE orders ALTER COLUMN customer_id SET STATISTICS DEFAULT;
+DROP STATISTICS orders_month_stats;</code></pre><figcaption class="st-code-caption">All commands from this part</figcaption></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>The planner estimates row counts from statistics in pg_class, pg_stats and pg_stats_ext, not from the live table</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>ANALYZE samples rows (30,000 at the default target of 100) and takes only a light lock</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Autovacuum analyzes a table after 50 + 10% of its rows change; run ANALYZE yourself after bulk loads and on partitioned parents</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Stale statistics show up in EXPLAIN as estimated rows far from actual rows</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Raise SET STATISTICS on skewed columns used in WHERE clauses before touching default_statistics_target (reload, no restart)</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Use CREATE STATISTICS for columns that are filtered or grouped together, and for expressions in WHERE clauses</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>After restores and upgrades, run vacuumdb --analyze-in-stages; pg_upgrade 18 keeps most statistics but not extended ones</li></ul>
+<p>In Part 33 we move to replication and high availability with streaming replication: setting up a primary and a standby.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, analyze, planner-statistics, query-tuning</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-31-table-partitioning/" rel="prev">PostgreSQL DBA Part 31: Table Partitioning for Large Tables</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-33-streaming-replication/" rel="next">PostgreSQL DBA Part 33: Streaming Replication Primary and Standby</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-lessons -->
+<section class="st-related" aria-labelledby="st-lessons-title">
+<h2 id="st-lessons-title" class="st-related-title">See it move: animated lessons</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/learn/read-a-query-plan/"><span class="st-related-cat">Free lesson</span><span class="st-related-name">Reading a query plan</span></a></li>
+<li><a class="st-related-card" href="/learn/when-indexes-are-ignored/"><span class="st-related-cat">Free lesson</span><span class="st-related-name">When an index is ignored</span></a></li>
+</ul>
+</section>
+<!-- /st-lessons -->
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 12: VACUUM and Autovacuum Tuning</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 5: postgresql.conf, Reload vs Restart</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

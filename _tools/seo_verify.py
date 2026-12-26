@@ -28,7 +28,7 @@ SITE = "https://sqltips.in"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # _templates holds the new-post scaffold with {{PLACEHOLDER}} tokens; it is not
 # a real page and Firebase excludes it from deploys, so it is not verified.
-SKIP_DIRS = {".git", "wp-content", "wp-includes", "_tools", "_templates", "node_modules"}
+SKIP_DIRS = {".git", "wp-content", "wp-includes", "_tools", "_templates", "node_modules", "admin", "functions"}
 
 JSONLD_RE = re.compile(
     r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',
@@ -45,6 +45,11 @@ stats = {
     "og_images": 0,
     "sitemap_urls": 0,
 }
+
+
+# Addresses that firebase.json sends elsewhere are never served from their file
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "firebase.json"), encoding="utf-8") as _f:
+    REDIRECTED = {r.get("source") for r in json.load(_f)["hosting"].get("redirects", [])}
 
 
 def iter_html():
@@ -110,7 +115,7 @@ def check_html():
             href = m.group(1)
             if not href.startswith("http"):
                 errors.append("%s: canonical is not absolute -> %s" % (rel, href))
-            elif href != SITE + url_for(path):
+            elif href != SITE + url_for(path) and url_for(path) not in REDIRECTED:
                 errors.append(
                     "%s: canonical does not self-reference\n     got %s\n     want %s"
                     % (rel, href, SITE + url_for(path))

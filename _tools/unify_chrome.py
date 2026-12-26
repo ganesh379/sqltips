@@ -19,6 +19,7 @@ EXTRA_FILES = ["_templates/new-post-template.html"]
 
 NAV = [
     ("home", "/", "Home"),
+    ("learn", "/learn/", "Learn"),
     ("sql", "/category/sql/", "SQL"),
     ("plsql", "/category/plsql/", "PL/SQL"),
     ("postgresql", "/category/postgresql/", "PostgreSQL"),
@@ -72,6 +73,7 @@ FOOTER = """<footer class="st-footer" aria-label="Site">
         <nav class="st-footer-col" aria-label="Topics">
           <p class="st-footer-title">Topics</p>
           <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
             <li><a href="/category/sql/">SQL Tutorials</a></li>
             <li><a href="/category/plsql/">PL/SQL Guides</a></li>
             <li><a href="/category/postgresql/">PostgreSQL</a></li>
@@ -110,6 +112,8 @@ FOOTER = """<footer class="st-footer" aria-label="Site">
 def section_for(rel):
     """Which menu item is current for a page path like posts/plsql/x/index.html."""
     url = "/" + rel.replace(os.sep, "/").replace("index.html", "").replace("404.html", "")
+    if url.startswith("/learn/"):
+        return "learn"
     m = re.match(r"^/(?:category|posts|tag)/([a-z-]+)/", url)
     if m:
         return {"sql": "sql", "plsql": "plsql", "postgresql": "postgresql", "interview-questions": "interview-questions"}.get(m.group(1))

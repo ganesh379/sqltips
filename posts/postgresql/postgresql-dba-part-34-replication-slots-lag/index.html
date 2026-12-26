@@ -1,0 +1,693 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 34: Replication Slots and Replication Lag</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="Create and monitor PostgreSQL replication slots, measure replication lag in bytes and seconds, and stop slots filling pg_wal. Tested on PostgreSQL 18.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 34: Replication Slots and Replication Lag">
+<meta property="og:description" content="Create and monitor PostgreSQL replication slots, measure replication lag in bytes and seconds, and stop slots filling pg_wal. Tested on PostgreSQL 18.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="postgresql">
+<meta property="article:tag" content="replication">
+<meta property="article:tag" content="replication-slots">
+<meta property="article:tag" content="monitoring">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 34: Replication Slots and Replication Lag">
+<meta property="article:published_time" content="2026-12-17T07:30:45+05:30">
+<meta property="article:modified_time" content="2026-12-17T07:30:45+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 34: Replication Slots and Replication Lag">
+<meta name="twitter:description" content="Create and monitor PostgreSQL replication slots, measure replication lag in bytes and seconds, and stop slots filling pg_wal. Tested on PostgreSQL 18.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="29 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/","name":"PostgreSQL DBA Part 34: Replication Slots and Replication Lag","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-12-17T07:30:45+05:30","dateModified":"2026-12-17T07:30:45+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/#article","headline":"PostgreSQL DBA Part 34: Replication Slots and Replication Lag","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"Create and monitor PostgreSQL replication slots, measure replication lag in bytes and seconds, and stop slots filling pg_wal. Tested on PostgreSQL 18.","datePublished":"2026-12-17T07:30:45+05:30","dateModified":"2026-12-17T07:30:45+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, postgresql, replication, replication-slots, monitoring"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 34: Replication Slots and Replication Lag","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-34-replication-slots-lag/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-34-replication-slots-lag" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 34: Replication Slots and Replication Lag</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-12-17T07:30:45+05:30" itemprop="datePublished">17/12/2026</time></span><span class="st-read-time">29 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 34: Replication Slots and Replication Lag" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F12%2Fpostgresql-dba-part-34-replication-slots-and-repli-flknc-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#part-a-see-and-manage-replication-slots">Part A: See and manage replication slots</a></li><li><a href="#part-b-measure-replication-lag">Part B: Measure replication lag</a></li><li><a href="#part-c-stop-slots-from-filling-the-disk">Part C: Stop slots from filling the disk</a></li><li><a href="#part-d-one-health-check-for-your-monitoring">Part D: One health check for your monitoring</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is Part 34 of the PostgreSQL DBA series. A <strong>replication slot</strong> is a bookmark on the primary that remembers how far a standby has read, so PostgreSQL never deletes WAL the standby still needs. <strong>Replication lag</strong> is how far the standby is behind the primary, measured in bytes of WAL or in time. By the end of this part you will be able to create, inspect and drop slots, measure lag on both servers with the right queries, and stop a forgotten slot from filling the primary's disk.</p>
+<p>In Part 33 (Streaming replication: primary and standby) we built a standby db2 that streams WAL from db1 through a slot called db2_slot. This part uses that exact setup. Every output below is real, taken from PostgreSQL 18 while the steps were run.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>What a physical replication slot is, what it protects, and the one big risk it brings</li><li>How to list, create and drop slots, and read <code class="inline-code">pg_replication_slots</code> column by column</li><li>The four WAL positions (sent, written, flushed, replayed) and what lag at each stage tells you</li><li>How to measure lag in bytes and in seconds, and why the time-based numbers can mislead on a quiet primary</li><li>How to cap slot WAL with <code class="inline-code">max_slot_wal_keep_size</code> and expire idle slots with <code class="inline-code">idle_replication_slot_timeout</code> (new in PostgreSQL 18)</li><li>One health-check query you can run every few minutes from your monitoring tool</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 15 (WAL), 16 (checkpoints) and 33 (streaming replication) of this series. Part 19 (WAL archiving) helps for the section on lost slots.</li><li>A primary db1 (10.0.0.11) and a standby db2 (10.0.0.12), both Ubuntu with PostgreSQL 18 from the PGDG repository, cluster 18 main on port 5432, streaming through the physical slot db2_slot with the role replicator, as built in Part 33.</li><li>A user with sudo on both servers. psql commands run as the postgres OS user.</li></ul>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">One machine is enough</p><div class="st-callout-body"><p>You can follow this part on one Ubuntu machine with two clusters, which is how it was tested: the primary is <code class="inline-code">18 main</code> on port 5432 and the standby is <code class="inline-code">18 standby</code> on port 5433 (created with <code class="inline-code">sudo pg_createcluster 18 standby --port 5433</code> and built as in Part 33). Add <code class="inline-code">-p 5433</code> to every psql command marked "on the standby", and use /var/lib/postgresql/18/standby and /var/log/postgresql/postgresql-18-standby.log as the standby's paths.</p></div></aside>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>Think of WAL as a long notebook the primary writes in before it changes the data files (Part 15). The standby reads the same notebook and repeats every change. At each checkpoint the primary tears out old pages it no longer needs for its own crash recovery and recycles them. The problem: the standby may not have read those pages yet, for example because it was down for maintenance.</p>
+<p>A replication slot fixes this. It is a small record on the primary with a name and a position called <code class="inline-code">restart_lsn</code>: the oldest WAL the standby might still need. (An LSN, log sequence number, is a position in the WAL, written like <code class="inline-code">0/3748260</code>.) While a slot exists, checkpoints keep every WAL file from its <code class="inline-code">restart_lsn</code> onward. When the standby confirms it has the WAL, the slot moves forward and old files can go.</p>
+<p>The official documentation compares slots with the two older methods. <code class="inline-code">wal_keep_size</code> keeps a fixed amount of WAL whether a standby needs it or not, and a WAL archive keeps everything. Slots keep only what is known to be needed. The documentation's warning is the other side of the same promise: a slot keeps WAL <strong>forever</strong> if its standby never comes back, and that can fill the disk that holds pg_wal. When pg_wal fills up, the primary shuts down.</p>
+<p>There are two kinds of slot. A <strong>physical</strong> slot serves a streaming standby or a tool such as pg_basebackup and pg_receivewal; this part is about those. A <strong>logical</strong> slot serves logical replication and change data capture; Part 37 covers it.</p>
+<p>Lag is about where the WAL is on its way from primary to standby. Each WAL record passes through four positions, and the walsender reports each one in pg_stat_replication:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">primary db1 (10.0.0.11:5432)                          standby db2 (10.0.0.12:5432)
+
+pg_current_wal_lsn()  --(1)--&gt;  sent_lsn  --network--&gt;  write_lsn  --(2)--&gt;  flush_lsn  --(3)--&gt;  replay_lsn
+   WAL written on db1          sent by          received and        safe on db2&#39;s       applied to db2&#39;s
+                               walsender        written             disk                data, visible
+                                                                                        to queries</code></pre><figcaption class="st-code-caption">WAL positions on the way from primary to standby</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Gap</th><th>Usually means</th></tr></thead><tbody><tr><td>current LSN minus sent_lsn</td><td>The primary is generating WAL faster than the walsender sends it (heavy load on db1)</td></tr><tr><td>sent_lsn minus flush_lsn</td><td>Network delay, or db2's disk is slow to write</td></tr><tr><td>flush_lsn minus replay_lsn</td><td>db2 receives WAL faster than it can apply it, or replay is held back (long queries, paused replay)</td></tr></tbody></table></figure>
+<p>Lag can also be shown as time. pg_stat_replication has <code class="inline-code">write_lag</code>, <code class="inline-code">flush_lag</code> and <code class="inline-code">replay_lag</code>, and on the standby you can compare <code class="inline-code">now()</code> with <code class="inline-code">pg_last_xact_replay_timestamp()</code>. Bytes tell you how much work is outstanding; time tells you how stale the data is for someone reading from the standby. You need both, and Steps 7 and 8 show where each one can fool you.</p>
+<h2 class="wp-block-heading" id="part-a-see-and-manage-replication-slots">Part A: See and manage replication slots</h2>
+<h3 class="wp-block-heading" id="step-1-list-the-slots-on-the-primary">Step 1: List the slots on the primary</h3>
+<p>On the primary (db1), as the postgres OS user. The view <code class="inline-code">pg_replication_slots</code> has one row per slot. <code class="inline-code">-x</code> prints one column per line, which reads better on a phone.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -x -c &quot;SELECT slot_name, slot_type, active, active_pid, restart_lsn, wal_status, safe_wal_size, inactive_since FROM pg_replication_slots;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">-[ RECORD 1 ]--+----------
+slot_name      | db2_slot
+slot_type      | physical
+active         | t
+active_pid     | 2508
+restart_lsn    | 0/3455CD0
+wal_status     | reserved
+safe_wal_size  |
+inactive_since |</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>db2_slot is in use by db2's walsender (process 2508). Here is what each column means, in the documentation's words where it matters:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>What it tells you</th></tr></thead><tbody><tr><td>active</td><td>t while a standby is streaming through the slot right now</td></tr><tr><td>active_pid</td><td>Process ID of the walsender using the slot; NULL if inactive</td></tr><tr><td>restart_lsn</td><td>Oldest WAL the slot's consumer might still need; checkpoints keep WAL from here on</td></tr><tr><td>wal_status</td><td>reserved (within max_wal_size), extended (beyond max_wal_size but still kept), unreserved (some needed files will be removed at the next checkpoint), lost (the slot is no longer usable)</td></tr><tr><td>safe_wal_size</td><td>Bytes of WAL that can still be written before the slot is in danger of becoming lost; NULL when max_slot_wal_keep_size is -1</td></tr><tr><td>inactive_since</td><td>When the slot became inactive; NULL while it is streaming (PostgreSQL 17 and later)</td></tr><tr><td>invalidation_reason</td><td>Why a slot was invalidated, for example wal_removed or idle_timeout; NULL for a healthy slot (PostgreSQL 17 and later)</td></tr><tr><td>xmin</td><td>Oldest transaction the slot asks the primary to keep rows for; set only with hot_standby_feedback (see Common mistakes)</td></tr></tbody></table></figure>
+<p>Verify: a healthy physical slot for a running standby shows active = t, a non-NULL active_pid and wal_status = reserved.</p>
+<h3 class="wp-block-heading" id="step-2-check-the-settings-that-control-slots">Step 2: Check the settings that control slots</h3>
+<p>On the primary (db1), as the postgres OS user, look at the settings on the primary side:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SELECT name, setting, unit, context FROM pg_settings WHERE name IN (&#39;max_replication_slots&#39;,&#39;max_slot_wal_keep_size&#39;,&#39;idle_replication_slot_timeout&#39;,&#39;wal_keep_size&#39;,&#39;max_wal_size&#39;,&#39;wal_sender_timeout&#39;) ORDER BY name;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">             name              | setting | unit |  context
+-------------------------------+---------+------+------------
+ idle_replication_slot_timeout | 0       | s    | sighup
+ max_replication_slots         | 10      |      | postmaster
+ max_slot_wal_keep_size        | -1      | MB   | sighup
+ max_wal_size                  | 1024    | MB   | sighup
+ wal_keep_size                 | 0       | MB   | sighup
+ wal_sender_timeout            | 60000   | ms   | user
+(6 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>These are the PostgreSQL 18 defaults. A context of postmaster needs a restart; sighup needs only a reload (Part 5).</p>
+<figure class="wp-block-table"><table><thead><tr><th>Setting (default)</th><th>What it does</th></tr></thead><tbody><tr><td>max_replication_slots (10)</td><td>Maximum number of slots. Server start only. Setting it below the number of existing slots stops the server from starting.</td></tr><tr><td>max_slot_wal_keep_size (-1)</td><td>Maximum WAL that slots may keep in pg_wal at checkpoint time. -1 means unlimited. Reload.</td></tr><tr><td>idle_replication_slot_timeout (0)</td><td>New in PostgreSQL 18: invalidate slots that have been inactive longer than this. 0 disables it. Reload.</td></tr><tr><td>wal_keep_size (0)</td><td>Minimum WAL kept for standbys even without a slot. Reload.</td></tr><tr><td>wal_sender_timeout (60s)</td><td>Ends a replication connection that has been silent this long, so the primary notices a dead standby.</td></tr></tbody></table></figure>
+<p>On the standby (db2), as the postgres OS user, check the settings on the receiving side:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SELECT name, setting, unit, context FROM pg_settings WHERE name IN (&#39;primary_slot_name&#39;,&#39;hot_standby_feedback&#39;,&#39;wal_receiver_status_interval&#39;,&#39;wal_receiver_timeout&#39;) ORDER BY name;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">             name             | setting  | unit | context
+------------------------------+----------+------+---------
+ hot_standby_feedback         | off      |      | sighup
+ primary_slot_name            | db2_slot |      | sighup
+ wal_receiver_status_interval | 10       | s    | sighup
+ wal_receiver_timeout         | 60000    | ms   | sighup
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">primary_slot_name</code> is the slot the standby asks for when it connects; pg_basebackup -R wrote it into db2's postgresql.auto.conf in Part 33. <code class="inline-code">wal_receiver_status_interval</code> (10 seconds) is the longest time between progress reports from the standby, which is why the positions in pg_stat_replication can be a few seconds old on a quiet system.</p>
+<h3 class="wp-block-heading" id="step-3-create-a-physical-slot-with-sql">Step 3: Create a physical slot with SQL</h3>
+<p>In Part 33, pg_basebackup created db2_slot for us with <code class="inline-code">-C -S db2_slot</code>. You can also create a slot yourself, for example just before you build a second standby db3. On the primary (db1), in psql as postgres (open it with <code class="inline-code">sudo -u postgres psql</code>):</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT * FROM pg_create_physical_replication_slot(&#39;db3_slot&#39;, true);</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name |    lsn
+-----------+-----------
+ db3_slot  | 0/2000028
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Argument</th><th>What it does</th></tr></thead><tbody><tr><td>slot_name ('db3_slot')</td><td>The slot name. Only lower-case letters, numbers and the underscore are allowed.</td></tr><tr><td>immediately_reserve (true)</td><td>Reserve WAL from now on. With false (the default) the slot reserves nothing until a standby first connects, so it protects nothing before that.</td></tr><tr><td>temporary (not given, false)</td><td>true makes a slot that is not stored on disk and disappears when the session ends or on any error.</td></tr></tbody></table></figure>
+<p>The function returns the slot's reserved position. Only superusers and roles with the REPLICATION attribute may call the slot functions. Verify:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT slot_name, active, restart_lsn, wal_status FROM pg_replication_slots ORDER BY slot_name;</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active | restart_lsn | wal_status
+-----------+--------+-------------+------------
+ db2_slot  | t      | 0/3455CD0   | reserved
+ db3_slot  | f      | 0/2000028   | reserved
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>db3_slot exists and is inactive because no standby uses it yet. Note that it already holds WAL from 0/2000028 onward. A standby would use it with this line in its own configuration (pg_basebackup -R -S db3_slot writes it for you):</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">primary_slot_name = &#39;db3_slot&#39;</code></pre><figcaption class="st-code-caption">postgresql.auto.conf on the new standby</figcaption></figure>
+<p>Two mistakes PostgreSQL stops at once:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  replication slot name &quot;Db3-Slot&quot; contains invalid character
+HINT:  Replication slot names may only contain lower case letters, numbers, and the underscore character.
+
+ERROR:  replication slot &quot;db3_slot&quot; already exists</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Leave db3_slot in place for now: Part C uses it to show what a forgotten slot does. Undo, when you need it: SELECT pg_drop_replication_slot('db3_slot'); (Step 13).</p>
+<h2 class="wp-block-heading" id="part-b-measure-replication-lag">Part B: Measure replication lag</h2>
+<p>First add a sample table so there is real work to replicate. On the primary (db1), in psql as postgres:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE DATABASE shop;
+\c shop
+CREATE TABLE orders (
+    order_id   bigint PRIMARY KEY,
+    customer   text,
+    amount     numeric(10,2),
+    created_at timestamptz DEFAULT now()
+);
+INSERT INTO orders (order_id, customer, amount)
+VALUES (1, &#39;Asha&#39;, 2500.00), (2, &#39;Ravi&#39;, 1200.50), (3, &#39;Meena&#39;, 899.00);
+INSERT INTO orders (order_id, customer, amount)
+SELECT g, &#39;cust_&#39; || g, (g % 5000) / 1.0
+  FROM generate_series(4, 20000) g;</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE DATABASE
+You are now connected to database &quot;shop&quot; as user &quot;postgres&quot;.
+CREATE TABLE
+INSERT 0 3
+INSERT 0 19997</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h3 class="wp-block-heading" id="step-4-read-pg-stat-replication-on-the-primary">Step 4: Read pg_stat_replication on the primary</h3>
+<p>On the primary (db1), as the postgres OS user. pg_stat_replication has one row per walsender, so one row per directly connected standby:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -x -c &quot;SELECT application_name, client_addr, state, sent_lsn, write_lsn, flush_lsn, replay_lsn, write_lag, flush_lag, replay_lag, sync_state, reply_time FROM pg_stat_replication;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">-[ RECORD 1 ]----+------------------------------
+application_name | 18/main
+client_addr      | 10.0.0.12
+state            | streaming
+sent_lsn         | 0/3748260
+write_lsn        | 0/3748260
+flush_lsn        | 0/3748260
+replay_lsn       | 0/3748260
+write_lag        | 00:00:00.004784
+flush_lag        | 00:00:00.007164
+replay_lag       | 00:00:00.021689
+sync_state       | async
+reply_time       | 2026-12-08 12:47:35.250171+00</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>All four positions are equal, so db2 has applied everything db1 sent. <code class="inline-code">state</code> is <code class="inline-code">streaming</code> once the standby has caught up; <code class="inline-code">catchup</code> means it is still catching up after a restart. The three lag columns are the time between db1 flushing recent WAL and hearing that db2 had written, flushed and replayed it. <code class="inline-code">reply_time</code> is when db2 last reported; if it stops moving, the standby is not talking to the primary.</p>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">No row at all?</p><div class="st-callout-body"><p>If pg_stat_replication returns no rows, no standby is connected. Check pg_replication_slots: an inactive slot with a growing inactive_since is the clue, then read the standby's log.</p></div></aside>
+<h3 class="wp-block-heading" id="step-5-turn-positions-into-bytes">Step 5: Turn positions into bytes</h3>
+<p>LSNs are hard to compare by eye. <code class="inline-code">pg_wal_lsn_diff(lsn1, lsn2)</code> returns the difference in bytes. On the primary (db1), in psql as postgres:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT application_name,
+       pg_current_wal_lsn() AS current_lsn,
+       pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn) AS pending_bytes,
+       pg_wal_lsn_diff(sent_lsn, flush_lsn)            AS network_bytes,
+       pg_wal_lsn_diff(flush_lsn, replay_lsn)          AS replay_bytes,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)) AS total_lag
+  FROM pg_stat_replication;</code></pre><figcaption class="st-code-caption">Lag per stage, in bytes (run on db1)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> application_name | current_lsn | pending_bytes | network_bytes | replay_bytes | total_lag
+------------------+-------------+---------------+---------------+--------------+-----------
+ 18/main          | 0/3748260   |             0 |             0 |            0 | 0 bytes
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Each column is one gap from the diagram in How it works, so when lag appears you can see at once whether to look at the primary, the network or the standby. Step 7 shows this query with real lag.</p>
+<h3 class="wp-block-heading" id="step-6-check-lag-from-the-standby">Step 6: Check lag from the standby</h3>
+<p>On the standby (db2), as the postgres OS user. The recovery functions work only meaningfully on a standby:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -x -c &quot;SELECT pg_is_in_recovery() AS in_recovery, pg_last_wal_receive_lsn() AS received_lsn, pg_last_wal_replay_lsn() AS replayed_lsn, pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()) AS replay_backlog_bytes, pg_last_xact_replay_timestamp() AS last_replayed_commit, now() - pg_last_xact_replay_timestamp() AS replay_delay;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">-[ RECORD 1 ]--------+------------------------------
+in_recovery          | t
+received_lsn         | 0/3748260
+replayed_lsn         | 0/3748260
+replay_backlog_bytes | 0
+last_replayed_commit | 2026-12-08 12:47:35.223195+00
+replay_delay         | 00:00:00.134587</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Function</th><th>Returns</th></tr></thead><tbody><tr><td>pg_last_wal_receive_lsn()</td><td>Last WAL position received and synced to disk by streaming replication</td></tr><tr><td>pg_last_wal_replay_lsn()</td><td>Last WAL position replayed during recovery</td></tr><tr><td>pg_last_xact_replay_timestamp()</td><td>Time the last replayed transaction committed on the primary</td></tr></tbody></table></figure>
+<p>The standby has replayed everything it received, and the last commit it applied happened 0.13 seconds before the query. Then look at the WAL receiver itself; <code class="inline-code">pg_stat_wal_receiver</code> has one row while it runs:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -x -c &quot;SELECT status, sender_host, sender_port, slot_name, written_lsn, flushed_lsn, latest_end_lsn, last_msg_receipt_time FROM pg_stat_wal_receiver;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">-[ RECORD 1 ]---------+------------------------------
+status                | streaming
+sender_host           | 10.0.0.11
+sender_port           | 5432
+slot_name             | db2_slot
+written_lsn           | 0/3748260
+flushed_lsn           | 0/3748260
+latest_end_lsn        | 0/3748260
+last_msg_receipt_time | 2026-12-08 12:47:35.233253+00</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Verify: status = streaming and slot_name = db2_slot. No row on a standby means the receiver is not running, so the standby is falling further behind every second.</p>
+<h3 class="wp-block-heading" id="step-7-create-lag-on-purpose-and-watch-it">Step 7: Create lag on purpose and watch it</h3>
+<p>Reading zeros teaches little. To see real lag, pause WAL replay on the standby: db2 keeps receiving WAL but stops applying it. This is safe on a test standby.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Test systems only</p><div class="st-callout-body"><p>Do not pause replay on a production standby that serves reads or is your failover target. Queries there will see old data, and a failover would first have to replay everything that piled up. Always run <code class="inline-code">SELECT pg_wal_replay_resume();</code> afterwards.</p></div></aside>
+<p>On the standby (db2), in psql as postgres:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_wal_replay_pause();
+SELECT pg_get_wal_replay_pause_state();</code></pre><figcaption class="st-code-caption">Run in psql on db2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pg_wal_replay_pause
+---------------------
+
+(1 row)
+
+ pg_get_wal_replay_pause_state
+-------------------------------
+ paused
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>On the primary (db1), in psql connected to shop, change every row, wait two seconds, and run the Step 5 query again with replay_lag added:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">UPDATE orders SET amount = amount + 10;</code></pre><figcaption class="st-code-caption">Run in psql on db1 (database shop)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> application_name |   state   | pending_bytes | network_bytes | replay_bytes | total_lag |   replay_lag
+------------------+-----------+---------------+---------------+--------------+-----------+-----------------
+ 18/main          | streaming |             0 |             0 |      4904224 | 4789 kB   | 00:00:00.014658
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The bytes point straight at the cause: nothing pending on db1, nothing on the network, 4.7 MB waiting to be replayed on db2. But look at <code class="inline-code">replay_lag</code>: 0.01 seconds. It still shows the last value measured before the pause. Twenty seconds later it had caught up with reality:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> replay_lsn |    write_lag    |    flush_lag    |   replay_lag    | total_lag
+------------+-----------------+-----------------+-----------------+-----------
+ 0/3748260  | 00:00:00.000425 | 00:00:00.002436 | 00:00:26.540812 | 5341 kB
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The standby's own view agrees. On db2, the received position is ahead of the replayed one:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">-[ RECORD 1 ]--+----------------
+received_lsn   | 0/3BF5780
+replayed_lsn   | 0/3748260
+replay_backlog | 4789 kB
+replay_delay   | 00:00:08.432915</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>A reader on db2 sees old data: <code class="inline-code">SELECT sum(amount) FROM orders;</code> returned 49994593.50 on db2 and 50194593.50 on db1. Now undo the pause on db2 and check again on db1:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_wal_replay_resume();</code></pre><figcaption class="st-code-caption">Run in psql on db2 (undo)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> replay_lsn |    write_lag    |    flush_lag    |   replay_lag    | total_lag
+------------+-----------------+-----------------+-----------------+-----------
+ 0/3C7F608  | 00:00:00.000425 | 00:00:00.002436 | 00:00:01.031199 | 0 bytes
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>total_lag is back to 0 bytes and pg_get_wal_replay_pause_state() on db2 returns not paused. The lesson: alert on bytes first, because they react at once. The time columns describe WAL that has already been through the pipeline, so they lag behind a sudden problem.</p>
+<h3 class="wp-block-heading" id="step-8-the-quiet-primary-trap">Step 8: The quiet primary trap</h3>
+<p>The opposite mistake happens at night. With no writes on db1 for about a minute, the same standby query on db2 returned:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> replay_backlog_bytes |  replay_delay
+----------------------+-----------------
+                    0 | 00:00:52.080273
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Zero bytes behind, yet <code class="inline-code">now() - pg_last_xact_replay_timestamp()</code> says 52 seconds, because the last transaction really was committed 52 seconds ago. An alert on that number alone would wake someone up for nothing. At the same time, pg_stat_replication on db1 showed empty lag columns:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> application_name | write_lag | flush_lag | replay_lag
+------------------+-----------+-----------+------------
+ 18/main          |           |           |
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The documentation explains this: when a standby has fully caught up and there is no more WAL activity, the lag columns show the last values for a short time and then go NULL. Your monitoring tool must treat NULL as "no lag", not as an error. On the standby, report a delay only when something is waiting to be replayed:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT CASE WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn()
+            THEN interval &#39;0&#39;
+            ELSE now() - pg_last_xact_replay_timestamp()
+       END AS replay_delay;</code></pre><figcaption class="st-code-caption">Run in psql on db2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> replay_delay
+--------------
+ 00:00:00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>This check has one blind spot: if db2 stopped receiving WAL altogether, received and replayed are equal and it reports 0. That is why Step 14 also checks the receiver status and the primary's view.</p>
+<h2 class="wp-block-heading" id="part-c-stop-slots-from-filling-the-disk">Part C: Stop slots from filling the disk</h2>
+<h3 class="wp-block-heading" id="step-9-watch-a-forgotten-slot-hold-wal">Step 9: Watch a forgotten slot hold WAL</h3>
+<p>db3_slot from Step 3 is a typical forgotten slot: created for a standby that was never built. On the primary (db1), generate some WAL (this creates a 1 million row table in shop), then compare the two slots:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE wal_filler AS
+SELECT g AS id, repeat(&#39;x&#39;, 200) AS pad
+  FROM generate_series(1, 1000000) g;
+CHECKPOINT;</code></pre><figcaption class="st-code-caption">Run in psql on db1 (database shop)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT slot_name, active, restart_lsn, wal_status,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal,
+       safe_wal_size, inactive_since
+  FROM pg_replication_slots ORDER BY slot_name;</code></pre><figcaption class="st-code-caption">WAL kept by each slot (run on db1)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active | restart_lsn | wal_status | retained_wal | safe_wal_size |        inactive_since
+-----------+--------+-------------+------------+--------------+---------------+------------------------------
+ db2_slot  | t      | 0/139083C8  | reserved   | 0 bytes      |               |
+ db3_slot  | f      | 0/2000028   | reserved   | 281 MB       |               | 2026-12-08 12:47:27.91378+00
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>db2_slot moved forward with its standby, so it holds nothing. db3_slot never moves, so it held back 281 MB even right after a checkpoint. Confirm on disk, as the postgres OS user on db1:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo du -sh /var/lib/postgresql/18/main/pg_wal
+sudo -u postgres psql -c &quot;SELECT count(*) AS wal_files, pg_size_pretty(sum(size)) AS total FROM pg_ls_waldir();&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">289M	/var/lib/postgresql/18/main/pg_wal
+ wal_files | total
+-----------+--------
+        18 | 288 MB
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Before the test pg_wal was 33 MB. With real traffic and a slot abandoned for weeks, this is how a primary runs out of disk.</p>
+<h3 class="wp-block-heading" id="step-10-cap-slot-wal-with-max-slot-wal-keep-size">Step 10: Cap slot WAL with max_slot_wal_keep_size</h3>
+<p><code class="inline-code">max_slot_wal_keep_size</code> sets a ceiling. If a slot's restart_lsn falls behind the current position by more than this, the next checkpoint may remove WAL the slot needs, and the slot becomes lost. You trade a broken standby for a running primary, which is almost always the right trade. Pick a value that is well below the free space on the pg_wal disk but large enough to cover your longest planned standby outage at your normal WAL rate. The test below uses 100MB only so the effect is quick.</p>
+<p>On the primary (db1), as your sudo user, edit the configuration file:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo nano /etc/postgresql/18/main/postgresql.conf</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#max_slot_wal_keep_size = -1	# in megabytes; -1 disables
+
+# after
+max_slot_wal_keep_size = 100MB</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<p>The default is -1 (unlimited). This setting needs only a reload. As the postgres OS user on db1:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SELECT pg_reload_conf();&quot;
+sudo -u postgres psql -c &quot;SHOW max_slot_wal_keep_size;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pg_reload_conf
+----------------
+ t
+(1 row)
+
+ max_slot_wal_keep_size
+------------------------
+ 100MB
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>(<code class="inline-code">sudo systemctl reload postgresql@18-main</code> does the same reload.) Now safe_wal_size has a value. Check the slots:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT slot_name, active, wal_status, pg_size_pretty(safe_wal_size) AS safe_wal_size, invalidation_reason FROM pg_replication_slots ORDER BY slot_name;</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active | wal_status | safe_wal_size | invalidation_reason
+-----------+--------+------------+---------------+---------------------
+ db2_slot  | t      | reserved   | 103 MB        |
+ db3_slot  | f      | unreserved | -169 MB       |
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>db2_slot can absorb 103 MB more WAL before it is in danger. db3_slot is already 169 MB over the limit, so it is unreserved: its files will be removed at the next checkpoint. Run one (CHECKPOINT;) and query again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active | restart_lsn | wal_status | safe_wal_size | invalidation_reason
+-----------+--------+-------------+------------+---------------+---------------------
+ db2_slot  | t      | 0/13908498  | reserved   | 103 MB        |
+ db3_slot  | f      |             | lost       |               | wal_removed
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The server log on db1 (/var/log/postgresql/postgresql-18-main.log) records the decision:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">LOG:  invalidating obsolete replication slot &quot;db3_slot&quot;
+DETAIL:  The slot&#39;s restart_lsn 0/2000028 exceeds the limit by 184549336 bytes.
+HINT:  You might need to increase &quot;max_slot_wal_keep_size&quot;.
+LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 17 recycled; ...</code></pre><figcaption class="st-code-caption">Output (from the log, timestamps removed)</figcaption></figure>
+<p>"17 recycled" means the old files were renamed for reuse as future WAL rather than deleted, so pg_wal did not shrink right away. Recycled files stay within the limits of min_wal_size and max_wal_size (Part 16). The important part: they no longer grow without limit.</p>
+<p>A lost slot cannot be repaired. Anything that tries to use it gets this error (here from pg_receivewal):</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  can no longer access replication slot &quot;db3_slot&quot;
+DETAIL:  This replication slot has been invalidated due to &quot;wal_removed&quot;.</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Undo: put the line back to #max_slot_wal_keep_size = -1 and reload. In production, keep a limit.</p>
+<h3 class="wp-block-heading" id="step-11-what-the-standby-sees-when-its-slot-is-lost">Step 11: What the standby sees when its slot is lost</h3>
+<p>The cap protects db1 but has a cost for a standby that is down too long. This test stops db2, writes more WAL than the limit on db1, and starts db2 again.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Test systems only</p><div class="st-callout-body"><p>This step deliberately breaks the standby. Do not run it on production. Afterwards db2 must be rebuilt from a new base backup.</p></div></aside>
+<p>On the standby (db2), as your sudo user, stop the cluster: sudo systemctl stop postgresql@18-main. On the primary (db1), in psql connected to shop, the slot is now inactive:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active | wal_status | retained_wal | safe_wal_size |        inactive_since
+-----------+--------+------------+--------------+---------------+-------------------------------
+ db2_slot  | f      | reserved   | 56 bytes     | 103 MB        | 2026-12-08 12:49:34.997293+00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Generate WAL with UPDATE wal_filler SET pad = repeat('y',200); and check again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active | wal_status | retained_wal | safe_wal_size |        inactive_since
+-----------+--------+------------+--------------+---------------+-------------------------------
+ db2_slot  | f      | unreserved | 557 MB       | -454 MB       | 2026-12-08 12:49:34.997293+00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>After CHECKPOINT; the slot is lost with invalidation_reason wal_removed, as in Step 10. Start db2 (sudo systemctl start postgresql@18-main) and read its log, /var/log/postgresql/postgresql-18-main.log on db2:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">FATAL:  could not start WAL streaming: ERROR:  can no longer access replication slot &quot;db2_slot&quot;
+	DETAIL:  This replication slot has been invalidated due to &quot;wal_removed&quot;.
+LOG:  waiting for WAL to become available at 0/13002000</code></pre><figcaption class="st-code-caption">Output (standby log, timestamps removed)</figcaption></figure>
+<p>db2 retries every few seconds and never gets further. Dropping and re-creating the slot does not help, because the WAL db2 needs is gone:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">LOG:  started streaming WAL from primary at 0/13000000 on timeline 1
+FATAL:  could not receive data from WAL stream: ERROR:  requested WAL segment 000000010000000000000013 has already been removed</code></pre><figcaption class="st-code-caption">Output (standby log after re-creating the slot)</figcaption></figure>
+<p>There are two ways back. If you archive WAL (Part 19) and db2 has a <code class="inline-code">restore_command</code> that can read the archive, db2 fetches the missing files from there and carries on. Otherwise, rebuild db2 exactly as in Part 33, Steps 6 to 9. On the primary (db1), drop the lost slot first; then on db2, as the postgres OS user, after stopping the cluster and moving the old data directory aside:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres pg_basebackup -h 10.0.0.11 -p 5432 -U replicator \
+  -D /var/lib/postgresql/18/main -R -X stream -C -S db2_slot -P -c fast</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">505909/505909 kB (100%), 0/1 tablespace
+505909/505909 kB (100%), 1/1 tablespace</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>After sudo systemctl start postgresql@18-main on db2, the slot on db1 is active again with 99 MB of safe_wal_size. A WAL archive is the reason many teams use both: a slot for normal operation, and an archive so a standby that falls past the cap can still catch up.</p>
+<h3 class="wp-block-heading" id="step-12-expire-idle-slots-with-idle-replication-slot-timeout">Step 12: Expire idle slots with idle_replication_slot_timeout</h3>
+<p>New in PostgreSQL 18, <code class="inline-code">idle_replication_slot_timeout</code> invalidates a slot that has been inactive (no replication connection using it) for longer than the given time, measured from <code class="inline-code">inactive_since</code>. The check happens at checkpoints, so invalidation can come up to one checkpoint_timeout later than the limit. It applies only to slots that reserve WAL. It is a second safety net next to max_slot_wal_keep_size: one acts on size, this one on age.</p>
+<p>On the primary (db1), create a slot nobody will use, as the postgres OS user in psql:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT * FROM pg_create_physical_replication_slot(&#39;old_report_slot&#39;, true);</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">    slot_name    |    lsn
+-----------------+------------
+ old_report_slot | 0/5531AA10
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>As your sudo user, set a 1 minute timeout for the test in /etc/postgresql/18/main/postgresql.conf:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#idle_replication_slot_timeout = 0	# in seconds; 0 disables
+
+# after
+idle_replication_slot_timeout = 1min</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<p>Reload with SELECT pg_reload_conf(); then wait more than a minute and run CHECKPOINT; to trigger the check at once. Query the slots:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">    slot_name    | active | wal_status |        inactive_since         | invalidation_reason
+-----------------+--------+------------+-------------------------------+---------------------
+ db2_slot        | t      | reserved   |                               |
+ old_report_slot | f      | lost       | 2026-12-08 12:51:25.913444+00 | idle_timeout
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">LOG:  invalidating obsolete replication slot &quot;old_report_slot&quot;
+DETAIL:  The slot&#39;s idle time of 65s exceeds the configured &quot;idle_replication_slot_timeout&quot; duration of 60s.
+HINT:  You might need to increase &quot;idle_replication_slot_timeout&quot;.</code></pre><figcaption class="st-code-caption">Output (db1 log, timestamps removed)</figcaption></figure>
+<p>The active db2_slot is untouched. In production, never use a value like 1min: the timer also runs while a real standby is down for patching, and it would lose its slot. Choose a value longer than your longest planned standby outage, for example a few days, written as 3d. Undo: set it back to 0 and reload.</p>
+<h3 class="wp-block-heading" id="step-13-drop-slots-safely">Step 13: Drop slots safely</h3>
+<p>On the primary (db1), as the postgres OS user in psql. Drop only slots that are inactive and that you know are not needed:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_drop_replication_slot(&#39;db3_slot&#39;);
+SELECT pg_drop_replication_slot(&#39;old_report_slot&#39;);</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pg_drop_replication_slot
+--------------------------
+
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>PostgreSQL refuses to drop a slot that is in use:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_drop_replication_slot(&#39;db2_slot&#39;);</code></pre><figcaption class="st-code-caption">Run in psql on db1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  replication slot &quot;db2_slot&quot; is active for PID 2816</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<aside class="st-callout st-callout--danger" role="note"><p class="st-callout-title">Before dropping a standby&#39;s slot</p><div class="st-callout-body"><p>If you drop the slot of a standby that is only stopped for a while, the primary may delete WAL it needs and the standby will have to be rebuilt. To retire a standby, stop it first, then drop its slot, as in Part 33, Step 13.</p></div></aside>
+<p>Verify with SELECT slot_name, active FROM pg_replication_slots; only db2_slot should remain.</p>
+<h2 class="wp-block-heading" id="part-d-one-health-check-for-your-monitoring">Part D: One health check for your monitoring</h2>
+<h3 class="wp-block-heading" id="step-14-combine-slots-and-lag-in-one-query">Step 14: Combine slots and lag in one query</h3>
+<p>On the primary (db1), as the postgres OS user (or a monitoring login that is a member of the built-in pg_monitor role). This joins every physical slot to its walsender, so one row shows retained WAL and lag together, including slots with no standby connected:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT s.slot_name,
+       s.active,
+       r.state,
+       s.wal_status,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), s.restart_lsn)) AS retained_wal,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), r.replay_lsn))  AS replay_gap,
+       r.replay_lag,
+       s.inactive_since
+  FROM pg_replication_slots s
+  LEFT JOIN pg_stat_replication r ON r.pid = s.active_pid
+ WHERE s.slot_type = &#39;physical&#39;
+ ORDER BY s.slot_name;</code></pre><figcaption class="st-code-caption">Primary health check (run on db1)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | active |   state   | wal_status | retained_wal | replay_gap |   replay_lag    | inactive_since
+-----------+--------+-----------+------------+--------------+------------+-----------------+----------------
+ db2_slot  | t      | streaming | reserved   | 0 bytes      | 0 bytes    | 00:00:00.001589 |
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>On the standby (db2), as the postgres OS user:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_is_in_recovery() AS standby,
+       (SELECT status FROM pg_stat_wal_receiver) AS receiver,
+       pg_size_pretty(pg_wal_lsn_diff(pg_last_wal_receive_lsn(),
+                                      pg_last_wal_replay_lsn())) AS replay_backlog,
+       CASE WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn()
+            THEN interval &#39;0&#39;
+            ELSE now() - pg_last_xact_replay_timestamp() END AS replay_delay;</code></pre><figcaption class="st-code-caption">Standby health check (run on db2)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> standby | receiver  | replay_backlog | replay_delay
+---------+-----------+----------------+--------------
+ t       | streaming | 0 bytes        | 00:00:00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Alert when any of these is true:</p>
+<ul class="wp-block-list"><li>a slot has active = f (a standby is down or disconnected), or inactive_since keeps getting older</li><li>wal_status is unreserved or lost, or invalidation_reason is not NULL</li><li>retained_wal grows steadily, or approaches the free space of the pg_wal disk</li><li>replay_gap stays high for several checks in a row (one spike during a big batch job is normal)</li><li>on the standby, receiver is NULL instead of streaming</li></ul>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="replication-slot-does-not-exist">replication slot "..." does not exist</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">FATAL:  could not start WAL streaming: ERROR:  replication slot &quot;db2_slott&quot; does not exist</code></pre><figcaption class="st-code-caption">Output (standby log)</figcaption></figure>
+<p>primary_slot_name on the standby names a slot that is not on the primary, here because of a typo. Fix the name on the standby (ALTER SYSTEM SET primary_slot_name = 'db2_slot'; then SELECT pg_reload_conf();) or create the slot on the primary. A change to primary_slot_name restarts the WAL receiver on its own; no server restart is needed.</p>
+<h3 class="wp-block-heading" id="all-replication-slots-are-in-use">all replication slots are in use</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  all replication slots are in use
+HINT:  Free one or increase &quot;max_replication_slots&quot;.</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>You have max_replication_slots slots already (10 by default). Drop unused ones first. If you really need more, raise max_replication_slots in postgresql.conf and restart (sudo systemctl restart postgresql@18-main); this setting cannot be changed by a reload.</p>
+<h3 class="wp-block-heading" id="replication-slot-is-active-for-pid">replication slot "..." is active for PID ...</h3>
+<p>You tried to drop a slot a standby is streaming through. Stop that standby first, or find the walsender with SELECT active_pid FROM pg_replication_slots; and make sure you are dropping the right slot.</p>
+<h3 class="wp-block-heading" id="can-no-longer-access-replication-slot-requested-wal-segment-has-already-been-removed">can no longer access replication slot / requested WAL segment has already been removed</h3>
+<p>The slot was invalidated (max_slot_wal_keep_size or idle_replication_slot_timeout), or the standby has no slot and wal_keep_size was too small. The standby can only recover from a WAL archive or by being rebuilt (Step 11). Raise the cap or the timeout if planned outages hit it.</p>
+<h3 class="wp-block-heading" id="bloat-on-the-primary-from-a-slot-s-xmin">Bloat on the primary from a slot's xmin</h3>
+<p>With hot_standby_feedback = on on the standby, the slot also carries an xmin, and VACUUM on the primary cannot remove rows deleted after that transaction:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> slot_name | xmin | restart_lsn
+-----------+------+-------------
+ db2_slot  |  773 | 0/5531AC20
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>While the standby is connected, the xmin follows its oldest running query. If the standby goes away, the slot keeps that xmin, so the primary bloats (Part 13) until the standby returns or the slot is dropped. Use hot_standby_feedback only when you need it to stop query cancellations on the standby, and watch the xmin column. After setting it back to off and reloading on db2, the slot's xmin was empty again a few seconds later.</p>
+<h3 class="wp-block-heading" id="alerting-only-on-time-based-lag">Alerting only on time-based lag</h3>
+<p>As Steps 7 and 8 showed, replay_lag can show an old small value while replay is stuck, and now() - pg_last_xact_replay_timestamp() grows on an idle primary. Alert on bytes and slot state first; use time as extra information.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>On your test setup, create a slot practice_slot with immediately_reserve set to false. What do restart_lsn and wal_status show, and does it hold any WAL?</li><li>Pause replay on the standby, insert 50,000 rows into orders on the primary, and use the Step 5 query to show which gap grows. Then resume replay.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answers</p><div class="st-callout-body"><p>1. <code class="inline-code">SELECT * FROM pg_create_physical_replication_slot('practice_slot');</code> returns an empty lsn. In pg_replication_slots, restart_lsn and wal_status are empty (NULL) because the slot has reserved no WAL yet; it holds nothing until a client first connects. Drop it with <code class="inline-code">SELECT pg_drop_replication_slot('practice_slot');</code>. 2. On db2 run <code class="inline-code">SELECT pg_wal_replay_pause();</code>, on db1 <code class="inline-code">INSERT INTO orders (order_id, customer, amount) SELECT g, 'p_' || g, 10 FROM generate_series(100001, 150000) g;</code> Only replay_bytes grows (about 7.4 MB in our test); pending_bytes and network_bytes stay at 0, because db2 still receives and flushes WAL. Finish with <code class="inline-code">SELECT pg_wal_replay_resume();</code> on db2.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># db1 (primary): list slots
+sudo -u postgres psql -x -c &quot;SELECT slot_name, slot_type, active, active_pid, restart_lsn, wal_status, safe_wal_size, inactive_since FROM pg_replication_slots;&quot;
+
+# db1: create a physical slot that reserves WAL now
+sudo -u postgres psql -c &quot;SELECT * FROM pg_create_physical_replication_slot(&#39;db3_slot&#39;, true);&quot;
+
+# db1: walsender positions and lag times
+sudo -u postgres psql -x -c &quot;SELECT application_name, client_addr, state, sent_lsn, write_lsn, flush_lsn, replay_lsn, write_lag, flush_lag, replay_lag FROM pg_stat_replication;&quot;
+
+# db1: lag in bytes per stage
+sudo -u postgres psql -c &quot;SELECT application_name, pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn) AS pending_bytes, pg_wal_lsn_diff(sent_lsn, flush_lsn) AS network_bytes, pg_wal_lsn_diff(flush_lsn, replay_lsn) AS replay_bytes FROM pg_stat_replication;&quot;
+
+# db2 (standby): received vs replayed, and receiver status
+sudo -u postgres psql -c &quot;SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn(), pg_last_xact_replay_timestamp();&quot;
+sudo -u postgres psql -x -c &quot;SELECT status, sender_host, slot_name, flushed_lsn FROM pg_stat_wal_receiver;&quot;
+
+# db2 (test only): pause and resume replay
+sudo -u postgres psql -c &quot;SELECT pg_wal_replay_pause();&quot;
+sudo -u postgres psql -c &quot;SELECT pg_wal_replay_resume();&quot;
+
+# db1: WAL kept by each slot
+sudo -u postgres psql -c &quot;SELECT slot_name, active, wal_status, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal, pg_size_pretty(safe_wal_size) AS safe_wal_size, invalidation_reason FROM pg_replication_slots;&quot;
+
+# db1: cap slot WAL and expire idle slots, then reload
+sudo nano /etc/postgresql/18/main/postgresql.conf   # max_slot_wal_keep_size = &lt;size&gt;, idle_replication_slot_timeout = &lt;time&gt;
+sudo -u postgres psql -c &quot;SELECT pg_reload_conf();&quot;
+
+# db1: drop an inactive slot you no longer need
+sudo -u postgres psql -c &quot;SELECT pg_drop_replication_slot(&#39;db3_slot&#39;);&quot;</code></pre><figcaption class="st-code-caption">Every command from this part, in order</figcaption></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>A physical replication slot keeps WAL on the primary from its restart_lsn until the standby has it</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>pg_replication_slots shows active, restart_lsn, wal_status, safe_wal_size, inactive_since and invalidation_reason</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Create slots with pg_create_physical_replication_slot(name, true) and drop unused ones with pg_drop_replication_slot(name)</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>pg_stat_replication gives sent, write, flush and replay positions; pg_wal_lsn_diff turns them into bytes per stage</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>On the standby, compare pg_last_wal_receive_lsn() with pg_last_wal_replay_lsn() and check pg_stat_wal_receiver</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Alert on bytes and slot state first; time-based lag lags behind problems and misleads on an idle primary</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Set max_slot_wal_keep_size so a forgotten slot cannot fill pg_wal, and consider idle_replication_slot_timeout (PostgreSQL 18)</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Keep a WAL archive so a standby whose slot was lost can still catch up</li></ul>
+<p>In Part 35 we compare synchronous and asynchronous replication, and what each one means for data safety and commit speed.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, postgresql, replication, replication-slots, monitoring</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-33-streaming-replication/" rel="prev">PostgreSQL DBA Part 33: Streaming Replication Primary and Standby</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-35-synchronous-vs-asynchronous-replication/" rel="next">PostgreSQL DBA Part 35: Synchronous vs Asynchronous Replication</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-19-wal-archiving/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 19: WAL Archiving with archive_command</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 15: WAL Explained, wal_level and Segments</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

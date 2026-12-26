@@ -1,0 +1,592 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="PostgreSQL MVCC explained with real output: how xmin, xmax and snapshots decide row visibility, and why an open transaction stops VACUUM.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility">
+<meta property="og:description" content="PostgreSQL MVCC explained with real output: how xmin, xmax and snapshots decide row visibility, and why an open transaction stops VACUUM.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="postgresql">
+<meta property="article:tag" content="mvcc">
+<meta property="article:tag" content="vacuum">
+<meta property="article:tag" content="transactions">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility">
+<meta property="article:published_time" content="2026-11-04T20:29:00+05:30">
+<meta property="article:modified_time" content="2026-11-04T20:29:00+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility">
+<meta name="twitter:description" content="PostgreSQL MVCC explained with real output: how xmin, xmax and snapshots decide row visibility, and why an open transaction stops VACUUM.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="25 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/","name":"PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-11-04T20:29:00+05:30","dateModified":"2026-11-04T20:29:00+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/#article","headline":"PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"PostgreSQL MVCC explained with real output: how xmin, xmax and snapshots decide row visibility, and why an open transaction stops VACUUM.","datePublished":"2026-11-04T20:29:00+05:30","dateModified":"2026-11-04T20:29:00+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, postgresql, mvcc, vacuum, transactions"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-11-mvcc-xmin-xmax" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-11-04T20:29:00+05:30" itemprop="datePublished">04/11/2026</time></span><span class="st-read-time">25 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-11-mvcc-xmin-xmax-and-row-visi-9wct9-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#setting-up-the-lab">Setting up the lab</a></li><li><a href="#watching-an-update-create-a-new-row-version">Watching an UPDATE create a new row version</a></li><li><a href="#looking-inside-the-data-page-with-pageinspect">Looking inside the data page with pageinspect</a></li><li><a href="#rollbacks-and-the-meaning-of-xmax">Rollbacks and the meaning of xmax</a></li><li><a href="#snapshots-and-isolation-levels">Snapshots and isolation levels</a></li><li><a href="#dead-rows-vacuum-and-the-transaction-that-blocks-cleanup">Dead rows, VACUUM and the transaction that blocks cleanup</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is Part 11 of the PostgreSQL DBA series, and the first part about storage and maintenance. In <a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10 we covered connections and sessions</a>, including the "idle in transaction" sessions that DBAs are told to watch. This part explains <strong>why</strong> those sessions matter, by showing how PostgreSQL keeps several versions of the same row at once.</p>
+<p>The short answer: PostgreSQL never overwrites a row in place. An UPDATE writes a new copy of the row and marks the old copy as expired. Every row copy carries two hidden numbers, <strong>xmin</strong> (the transaction that created it) and <strong>xmax</strong> (the transaction that deleted or replaced it), and each query uses a <strong>snapshot</strong> to decide which copies it is allowed to see. This design is called MVCC, Multiversion Concurrency Control.</p>
+<p>By the end of this part you will be able to read xmin, xmax and ctid on any table, look inside a data page with pageinspect, explain why readers never block writers, and find the session that stops VACUUM from cleaning up dead rows.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>What a tuple (row version) is, and why an UPDATE creates a new one</li><li>How the hidden columns <code class="inline-code">xmin</code>, <code class="inline-code">xmax</code>, <code class="inline-code">cmin</code> and <code class="inline-code">ctid</code> work, with real output</li><li>How a snapshot decides which row versions a query can see</li><li>How Read Committed and Repeatable Read use snapshots differently</li><li>What dead tuples are, and how a long open transaction stops VACUUM from removing them</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 10 of this series, especially Part 4 (psql) and Part 10 (pg_stat_activity).</li><li>One Ubuntu server (db1 in this series) with PostgreSQL 18 from the PGDG repository, cluster "18 main" running on port 5432.</li><li>Two terminal windows (two SSH sessions) on db1. Several steps need two sessions open at the same time. We call them Terminal 1 and Terminal 2.</li><li>sudo access, so you can run psql as the postgres operating system user.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>Imagine a shared notice board. When someone wants to change a notice, they do not erase it. They pin a new version next to it and write "replaced" on the old one, with their name. Anyone who started reading before the change can still read the old version. Anyone who arrives later reads the new one. Once nobody is reading the old version any more, a cleaner takes it down. In PostgreSQL the notices are rows, the names are transaction IDs, and the cleaner is VACUUM.</p>
+<p>Here are the terms you will see in the rest of this part:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Term</th><th>Meaning</th></tr></thead><tbody><tr><td>Tuple (row version)</td><td>One physical copy of a row stored in a table's data file. One logical row can have several tuples at the same time.</td></tr><tr><td>Transaction ID (XID)</td><td>A number PostgreSQL gives a transaction when it first writes data. XIDs come from one counter shared by all databases in the cluster, so newer writers get higher numbers.</td></tr><tr><td>xmin</td><td>Hidden column: the XID of the transaction that inserted this row version.</td></tr><tr><td>xmax</td><td>Hidden column: the XID of the transaction that deleted or replaced this row version, or 0 if no transaction has tried to.</td></tr><tr><td>cmin / cmax</td><td>Hidden columns: the command number (starting at 0) inside the inserting or deleting transaction.</td></tr><tr><td>ctid</td><td>Hidden column: the physical address of the row version, as (page number, item number). It changes when the row is updated.</td></tr><tr><td>Snapshot</td><td>A record of which transactions were finished at a moment in time. A query only sees row versions written by transactions its snapshot counts as committed.</td></tr><tr><td>Dead tuple</td><td>A row version that no running or future transaction can see any more. VACUUM removes it so the space can be reused.</td></tr></tbody></table></figure>
+<p>A row version is visible to your query when two things are true. First, the transaction in its xmin committed before your snapshot was taken. Second, its xmax is 0, or the transaction in xmax had not committed when your snapshot was taken (it is still running, or it rolled back). Your own transaction's changes are always visible to you.</p>
+<p>This is why readers never block writers in PostgreSQL. A reader does not wait for the writer. It simply reads the older row version that its snapshot can see, while the writer works on the new one.</p>
+<p>The cost of this design is extra copies. Every UPDATE and DELETE leaves an old tuple behind. Those old tuples take space until VACUUM removes them, and VACUUM can only remove a tuple when <strong>no</strong> snapshot in the cluster might still need it. Part 12 covers VACUUM itself; this part shows you the row versions it works on.</p>
+<h2 class="wp-block-heading" id="setting-up-the-lab">Setting up the lab</h2>
+<h3 class="wp-block-heading" id="step-1-create-a-lab-database-and-a-small-table">Step 1: Create a lab database and a small table</h3>
+<p><strong>Where:</strong> on db1, Terminal 1, as the postgres user. Start psql, create a database called mvcclab, connect to it and create a table of bank accounts with three rows.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql</code></pre><figcaption class="st-code-caption">Terminal 1: start psql as postgres</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE DATABASE mvcclab;
+\c mvcclab
+CREATE TABLE accounts (
+    id      integer PRIMARY KEY,
+    owner   text    NOT NULL,
+    balance numeric NOT NULL
+);
+INSERT INTO accounts VALUES
+    (1, &#39;Asha&#39;,  5000),
+    (2, &#39;Ravi&#39;,  3000),
+    (3, &#39;Meera&#39;, 7000);</code></pre><figcaption class="st-code-caption">Terminal 1: lab database and table</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE DATABASE
+You are now connected to database &quot;mvcclab&quot; as user &quot;postgres&quot;.
+CREATE TABLE
+INSERT 0 3</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Check it worked:</strong> the prompt now starts with <code class="inline-code">mvcclab=#</code>, and <code class="inline-code">SELECT count(*) FROM accounts;</code> returns 3.</p>
+<h3 class="wp-block-heading" id="step-2-read-the-hidden-system-columns">Step 2: Read the hidden system columns</h3>
+<p><strong>Where:</strong> Terminal 1, in psql. System columns are not returned by <code class="inline-code">SELECT *</code>; you have to name them.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> xmin | xmax | ctid  | id | owner | balance
+------+------+-------+----+-------+---------
+  782 |    0 | (0,1) |  1 | Asha  |    5000
+  782 |    0 | (0,2) |  2 | Ravi  |    3000
+  782 |    0 | (0,3) |  3 | Meera |    7000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>All three rows were written by one INSERT, so they share xmin 782 (your number will be different; it depends on how many transactions your cluster has run). xmax is 0 because nobody has deleted or updated them. The ctid values show they sit in page 0 of the table, in items 1, 2 and 3.</p>
+<h2 class="wp-block-heading" id="watching-an-update-create-a-new-row-version">Watching an UPDATE create a new row version</h2>
+<h3 class="wp-block-heading" id="step-3-update-a-row-inside-an-open-transaction">Step 3: Update a row inside an open transaction</h3>
+<p><strong>Where:</strong> Terminal 1, in psql. Start a transaction, take 1000 from Asha, and do <strong>not</strong> commit yet. <code class="inline-code">pg_current_xact_id()</code> shows the XID of the current transaction.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">BEGIN;
+UPDATE accounts SET balance = balance - 1000 WHERE id = 1;
+SELECT pg_current_xact_id();
+SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">BEGIN
+UPDATE 1
+ pg_current_xact_id
+--------------------
+                783
+(1 row)
+
+ xmin | xmax | ctid  | id | owner | balance
+------+------+-------+----+-------+---------
+  783 |    0 | (0,4) |  1 | Asha  |    4000
+  782 |    0 | (0,2) |  2 | Ravi  |    3000
+  782 |    0 | (0,3) |  3 | Meera |    7000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Inside its own transaction (XID 783), Terminal 1 sees Asha's new balance. Look at the ctid: the row moved from (0,1) to (0,4). That is the new tuple, and its xmin is 783. The psql prompt changes to <code class="inline-code">mvcclab=*#</code>; the star means a transaction is open.</p>
+<h3 class="wp-block-heading" id="step-4-read-the-same-rows-from-a-second-session">Step 4: Read the same rows from a second session</h3>
+<p><strong>Where:</strong> on db1, Terminal 2, as the postgres user. Leave Terminal 1 as it is.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql mvcclab</code></pre><figcaption class="st-code-caption">Terminal 2: connect to the lab database</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;</code></pre><figcaption class="st-code-caption">Terminal 2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> xmin | xmax | ctid  | id | owner | balance
+------+------+-------+----+-------+---------
+  782 |  783 | (0,1) |  1 | Asha  |    5000
+  782 |    0 | (0,2) |  2 | Ravi  |    3000
+  782 |    0 | (0,3) |  3 | Meera |    7000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Terminal 2 still sees Asha with 5000, at the old address (0,1). This tuple now has xmax 783: transaction 783 has replaced it, but 783 has not committed, so the old version is still the visible one for everyone else. The query did not wait for Terminal 1 to finish. This is MVCC in action: a reader and a writer worked on the same row at the same time without blocking each other.</p>
+<h3 class="wp-block-heading" id="step-5-look-at-the-snapshot-terminal-2-uses">Step 5: Look at the snapshot Terminal 2 uses</h3>
+<p><strong>Where:</strong> Terminal 2. <code class="inline-code">pg_current_snapshot()</code> returns the current snapshot as text in the form <code class="inline-code">xmin:xmax:xip_list</code>.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_current_snapshot();</code></pre><figcaption class="st-code-caption">Terminal 2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pg_current_snapshot
+---------------------
+ 783:783:
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Read it with the definitions from the documentation:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Part</th><th>Value</th><th>What it means</th></tr></thead><tbody><tr><td>xmin</td><td>783</td><td>Lowest transaction ID that was still active. Every XID below 783 is finished: committed and visible, or rolled back and dead.</td></tr><tr><td>xmax</td><td>783</td><td>One past the highest completed XID. Every XID of 783 or more is treated as not finished yet, so its changes are invisible.</td></tr><tr><td>xip_list</td><td>(empty)</td><td>Transactions in progress between xmin and xmax. Empty here, because the only running writer (783) is already at or above xmax.</td></tr></tbody></table></figure>
+<p>So for Terminal 2, XID 782 (the INSERT) is committed and visible, and XID 783 (the UPDATE) is invisible. That is exactly what Step 4 showed. On a busy server the xip_list is usually full of numbers.</p>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">The snapshot&#39;s xmin is not the row&#39;s xmin</p><div class="st-callout-body"><p>The word xmin is used twice. On a row, xmin is the XID that created that row version. In a snapshot, xmin is the oldest transaction still running. The second meaning is the one behind the backend_xmin column in pg_stat_activity, which you will use in Step 12.</p></div></aside>
+<h3 class="wp-block-heading" id="step-6-commit-and-read-again">Step 6: Commit and read again</h3>
+<p><strong>Where:</strong> commit in Terminal 1, then query in Terminal 2.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">COMMIT;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;</code></pre><figcaption class="st-code-caption">Terminal 2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> xmin | xmax | ctid  | id | owner | balance
+------+------+-------+----+-------+---------
+  783 |    0 | (0,4) |  1 | Asha  |    4000
+  782 |    0 | (0,2) |  2 | Ravi  |    3000
+  782 |    0 | (0,3) |  3 | Meera |    7000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Terminal 2 took a new snapshot for this query, and XID 783 is now committed, so it sees the new version at (0,4). The old version at (0,1) is still in the file. It is now a <strong>dead tuple</strong>: no new snapshot will ever see it again.</p>
+<h2 class="wp-block-heading" id="looking-inside-the-data-page-with-pageinspect">Looking inside the data page with pageinspect</h2>
+<h3 class="wp-block-heading" id="step-7-install-pageinspect-and-list-every-row-version">Step 7: Install pageinspect and list every row version</h3>
+<p>A normal SELECT only shows the versions your snapshot can see. To see all of them, including dead ones, use the pageinspect extension. It ships with the postgresql-18 package on Ubuntu, so there is nothing extra to install with apt.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Lab tool, superuser only</p><div class="st-callout-body"><p>pageinspect reads raw data pages and is meant for debugging. All of its functions can be used only by superusers. Use it on a lab or test server to learn; you do not need it on production for day-to-day work.</p></div></aside>
+<p><strong>Where:</strong> Terminal 2, in psql, connected to mvcclab as postgres.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE EXTENSION pageinspect;
+SELECT lp, lp_flags, t_xmin, t_xmax, t_ctid
+  FROM heap_page_items(get_raw_page(&#39;accounts&#39;, 0));</code></pre><figcaption class="st-code-caption">Terminal 2</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Function or column</th><th>What it does</th></tr></thead><tbody><tr><td>get_raw_page('accounts', 0)</td><td>Reads block (page) 0 of the main data file of the table and returns a copy of it.</td></tr><tr><td>heap_page_items(page)</td><td>Shows every item on a table page, with tuple headers, whether or not the tuple is visible to any snapshot.</td></tr><tr><td>lp</td><td>Item number on the page: the second number of the ctid.</td></tr><tr><td>lp_flags</td><td>State of the item: 0 unused, 1 normal, 2 redirect, 3 dead.</td></tr><tr><td>t_xmin, t_xmax, t_ctid</td><td>The xmin, xmax and ctid stored in the tuple header.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE EXTENSION
+ lp | lp_flags | t_xmin | t_xmax | t_ctid
+----+----------+--------+--------+--------
+  1 |        1 |    782 |    783 | (0,4)
+  2 |        1 |    782 |      0 | (0,2)
+  3 |        1 |    782 |      0 | (0,3)
+  4 |        1 |    783 |      0 | (0,4)
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The page holds four tuples for three logical rows. Item 1 is Asha's old version: xmax 783, and its t_ctid points forward to (0,4), the newer version. Item 4 is the current version, and its t_ctid points to itself because nothing newer exists. This forward pointer is how PostgreSQL follows a row from an old version to the newest one.</p>
+<p><strong>Check it worked:</strong> <code class="inline-code">SELECT extname FROM pg_extension WHERE extname = 'pageinspect';</code> returns one row.</p>
+<h2 class="wp-block-heading" id="rollbacks-and-the-meaning-of-xmax">Rollbacks and the meaning of xmax</h2>
+<h3 class="wp-block-heading" id="step-8-delete-a-row-and-roll-back">Step 8: Delete a row and roll back</h3>
+<p><strong>Where:</strong> Terminal 1. Delete Ravi's row, note the XID, then change your mind.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">BEGIN;
+DELETE FROM accounts WHERE id = 2;
+SELECT pg_current_xact_id();
+ROLLBACK;
+SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">BEGIN
+DELETE 1
+ pg_current_xact_id
+--------------------
+                785
+(1 row)
+
+ROLLBACK
+ xmin | xmax | ctid  | id | owner | balance
+------+------+-------+----+-------+---------
+  783 |    0 | (0,4) |  1 | Asha  |    4000
+  782 |  785 | (0,2) |  2 | Ravi  |    3000
+  782 |    0 | (0,3) |  3 | Meera |    7000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Ravi's row is back, as expected, but its xmax is now 785, the XID of the rolled-back DELETE. A DELETE does not remove anything; it only stamps xmax. A ROLLBACK does not clean up the stamp either. It just marks transaction 785 as aborted. The documentation says this directly: a nonzero xmax on a visible row usually means the deleting transaction has not committed yet, or the deletion was rolled back. (XID 784 was used by the CREATE EXTENSION in Step 7.)</p>
+<h3 class="wp-block-heading" id="step-9-check-commit-status-with-pg-xact-status">Step 9: Check commit status with pg_xact_status</h3>
+<p><strong>Where:</strong> Terminal 1. PostgreSQL records whether each transaction committed or aborted in the <code class="inline-code">pg_xact</code> folder of the data directory (you met it in Part 3). <code class="inline-code">pg_xact_status()</code> reads that record.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_xact_status(&#39;783&#39;) AS update_xact,
+       pg_xact_status(&#39;785&#39;) AS delete_xact;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> update_xact | delete_xact
+-------------+-------------
+ committed   | aborted
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>This is the second half of the visibility check. Seeing xmax 785 is not enough; PostgreSQL also asks whether 785 committed. It did not, so Ravi's row stays visible. The function returns <code class="inline-code">in progress</code>, <code class="inline-code">committed</code> or <code class="inline-code">aborted</code> for recent transactions, and NULL for transactions so old that their status has been discarded.</p>
+<h2 class="wp-block-heading" id="snapshots-and-isolation-levels">Snapshots and isolation levels</h2>
+<p>When a snapshot is taken depends on the transaction isolation level. PostgreSQL's default is <strong>Read Committed</strong>, which takes a new snapshot for every statement. <strong>Repeatable Read</strong> takes one snapshot at the first query or data-changing statement of the transaction (not at BEGIN) and keeps it until the end.</p>
+<h3 class="wp-block-heading" id="step-10-read-committed-sees-new-commits-between-statements">Step 10: Read Committed sees new commits between statements</h3>
+<p><strong>Where:</strong> run the commands in the order shown, switching between the two terminals.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">-- Terminal 2
+BEGIN;
+SELECT balance FROM accounts WHERE id = 3;   -- returns 7000
+
+-- Terminal 1 (autocommit, commits at once)
+UPDATE accounts SET balance = balance + 500 WHERE id = 3;
+
+-- Terminal 2, same transaction
+SELECT balance FROM accounts WHERE id = 3;
+COMMIT;</code></pre><figcaption class="st-code-caption">Read Committed: two terminals</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> balance
+---------
+    7500
+(1 row)
+
+COMMIT</code></pre><figcaption class="st-code-caption">Output (second SELECT in Terminal 2)</figcaption></figure>
+<p>The same query, inside one transaction, returned 7000 and then 7500. The second statement got a fresh snapshot in which Terminal 1's update was already committed. This is called a nonrepeatable read, and Read Committed allows it.</p>
+<h3 class="wp-block-heading" id="step-11-repeatable-read-keeps-one-snapshot">Step 11: Repeatable Read keeps one snapshot</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">-- Terminal 2
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT balance FROM accounts WHERE id = 3;   -- returns 7500
+
+-- Terminal 1
+UPDATE accounts SET balance = balance + 500 WHERE id = 3;
+
+-- Terminal 2, same transaction
+SELECT balance FROM accounts WHERE id = 3;
+UPDATE accounts SET balance = balance - 100 WHERE id = 3;
+ROLLBACK;</code></pre><figcaption class="st-code-caption">Repeatable Read: two terminals</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>BEGIN ISOLATION LEVEL REPEATABLE READ</td><td>Starts a transaction in which all statements see only rows committed before its first query or data-modification statement.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> balance
+---------
+    7500
+(1 row)
+
+ERROR:  could not serialize access due to concurrent update
+ROLLBACK</code></pre><figcaption class="st-code-caption">Output (Terminal 2, after Terminal 1's update)</figcaption></figure>
+<p>The second SELECT still returned 7500, even though the committed value is now 8000. Terminal 2 keeps reading the old row version that its snapshot can see. When it tried to <strong>update</strong> that row, PostgreSQL refused: a Repeatable Read transaction cannot modify a row that another transaction changed after its snapshot was taken. The documentation's advice is to roll back and retry the whole transaction.</p>
+<p><strong>Check it worked:</strong> <code class="inline-code">SELECT balance FROM accounts WHERE id = 3;</code> in either terminal now returns 8000.</p>
+<h2 class="wp-block-heading" id="dead-rows-vacuum-and-the-transaction-that-blocks-cleanup">Dead rows, VACUUM and the transaction that blocks cleanup</h2>
+<p>Now the part that matters most on a production server. A dead tuple can be removed only when every snapshot in the cluster has moved past it. One forgotten open transaction can keep thousands of dead tuples alive, and the tables keep growing.</p>
+<h3 class="wp-block-heading" id="step-12-hold-an-old-snapshot-and-create-dead-rows">Step 12: Hold an old snapshot and create dead rows</h3>
+<p><strong>Where:</strong> Terminal 1 first runs a plain VACUUM so we start clean. Then Terminal 2 opens a Repeatable Read transaction and reads (this fixes its snapshot) and just stays open, like a forgotten session in an application. Then Terminal 1 updates every row.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">-- Terminal 1
+VACUUM accounts;
+
+-- Terminal 2: open a transaction and leave it open
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT sum(balance) FROM accounts;
+
+-- Terminal 1
+UPDATE accounts SET balance = balance + 100;
+SELECT n_live_tup, n_dead_tup, n_tup_upd, n_tup_hot_upd
+  FROM pg_stat_user_tables
+ WHERE relname = &#39;accounts&#39;;</code></pre><figcaption class="st-code-caption">Two terminals</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> n_live_tup | n_dead_tup | n_tup_upd | n_tup_hot_upd
+------------+------------+-----------+---------------
+          3 |          3 |         6 |             6
+(1 row)</code></pre><figcaption class="st-code-caption">Output (Terminal 1)</figcaption></figure>
+<p>The statistics view counts 3 live rows and 3 dead rows (estimates, maintained by the statistics system). n_tup_upd is the total number of rows updated so far (3 earlier plus 3 now), and n_tup_hot_upd shows that all of them were <strong>HOT</strong> updates, explained in Step 14.</p>
+<h3 class="wp-block-heading" id="step-13-run-vacuum-verbose-and-read-the-result">Step 13: Run VACUUM VERBOSE and read the result</h3>
+<p><strong>Where:</strong> Terminal 1, while Terminal 2 is still open.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM (VERBOSE) accounts;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>VERBOSE</td><td>Prints a detailed vacuum activity report for each table at INFO level.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  vacuuming &quot;mvcclab.public.accounts&quot;
+INFO:  finished vacuuming &quot;mvcclab.public.accounts&quot;: index scans: 0
+pages: 0 removed, 1 remain, 1 scanned (100.00% of total), 0 eagerly scanned
+tuples: 0 removed, 6 remain, 3 are dead but not yet removable
+removable cutoff: 789, which was 1 XIDs old when operation ended
+frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+visibility map: 0 pages set all-visible, 0 pages set all-frozen (0 were all-visible)
+index scan not needed: 0 pages from table (0.00% of total) had 0 dead item identifiers removed
+...
+VACUUM</code></pre><figcaption class="st-code-caption">Output (first lines; the report for the TOAST table follows)</figcaption></figure>
+<p>Two lines tell the story. <strong>3 are dead but not yet removable</strong>: VACUUM found the dead tuples but was not allowed to remove them. <strong>removable cutoff: 789</strong>: VACUUM may only remove tuples deleted by transactions older than XID 789, because some session still has a snapshot that started at 789. The update that created the dead tuples was XID 789 itself, so its old versions must stay.</p>
+<h3 class="wp-block-heading" id="step-14-find-the-session-holding-back-cleanup">Step 14: Find the session holding back cleanup</h3>
+<p><strong>Where:</strong> Terminal 1. The <code class="inline-code">backend_xmin</code> column of pg_stat_activity is each session's xmin horizon: the oldest XID its snapshot still needs. The session with the oldest backend_xmin is the one blocking VACUUM.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pid, state, backend_xmin,
+       age(backend_xmin) AS xmin_age,
+       now() - xact_start AS xact_age
+  FROM pg_stat_activity
+ WHERE backend_xmin IS NOT NULL
+   AND pid &lt;&gt; pg_backend_pid()
+ ORDER BY age(backend_xmin) DESC;</code></pre><figcaption class="st-code-caption">Terminal 1: who holds the oldest snapshot?</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pid  |        state        | backend_xmin | xmin_age |    xact_age
+------+---------------------+--------------+----------+-----------------
+ 3437 | idle in transaction |          789 |        1 | 00:00:07.694148
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Terminal 2 (PID 3437) is idle in transaction with backend_xmin 789, exactly the removable cutoff VACUUM reported. <code class="inline-code">age()</code> gives how many XIDs old the value is. On this quiet lab server it is 1; on a busy production server an abandoned session can reach millions. <code class="inline-code">pid &lt;&gt; pg_backend_pid()</code> hides your own session from the list.</p>
+<p>To release it, ask the application owner to commit or roll back, or end the session with <code class="inline-code">pg_terminate_backend(3437)</code> as shown in <a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10</a>. In the lab, just end the transaction:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">COMMIT;</code></pre><figcaption class="st-code-caption">Terminal 2</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM (VERBOSE) accounts;</code></pre><figcaption class="st-code-caption">Terminal 1: vacuum again</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  vacuuming &quot;mvcclab.public.accounts&quot;
+INFO:  finished vacuuming &quot;mvcclab.public.accounts&quot;: index scans: 0
+pages: 0 removed, 1 remain, 1 scanned (100.00% of total), 0 eagerly scanned
+tuples: 3 removed, 3 remain, 0 are dead but not yet removable
+removable cutoff: 790, which was 0 XIDs old when operation ended
+new relfrozenxid: 789, which is 7 XIDs ahead of previous value
+...
+VACUUM</code></pre><figcaption class="st-code-caption">Output (first lines)</figcaption></figure>
+<p>Now VACUUM removed the 3 dead tuples. The relfrozenxid line is about transaction ID freezing, which Part 14 covers.</p>
+<p><strong>Check it worked:</strong> run the pg_stat_user_tables query from Step 12 again. It now shows <code class="inline-code">n_dead_tup</code> = 0.</p>
+<p>Long open transactions are not the only thing that can hold the horizon back. Old prepared transactions (pg_prepared_xacts) and stale replication slots (pg_replication_slots) can do the same; later parts on wraparound and replication show how to find them.</p>
+<h3 class="wp-block-heading" id="step-15-see-what-vacuum-and-hot-left-on-the-page">Step 15: See what VACUUM and HOT left on the page</h3>
+<p><strong>Where:</strong> Terminal 1, as postgres (pageinspect needs a superuser).</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT lp, lp_flags, lp_off, t_xmin, t_xmax, t_ctid
+  FROM heap_page_items(get_raw_page(&#39;accounts&#39;, 0));
+SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> lp | lp_flags | lp_off | t_xmin | t_xmax | t_ctid
+----+----------+--------+--------+--------+--------
+  1 |        2 |      7 |        |        |
+  2 |        2 |      5 |        |        |
+  3 |        2 |      8 |        |        |
+  4 |        0 |      0 |        |        |
+  5 |        1 |   8152 |    789 |      0 | (0,5)
+  6 |        0 |      0 |        |        |
+  7 |        1 |   8112 |    789 |      0 | (0,7)
+  8 |        1 |   8072 |    789 |      0 | (0,8)
+(8 rows)
+
+ xmin | xmax | ctid  | id | owner | balance
+------+------+-------+----+-------+---------
+  789 |    0 | (0,7) |  1 | Asha  |    4100
+  789 |    0 | (0,5) |  2 | Ravi  |    3100
+  789 |    0 | (0,8) |  3 | Meera |    8100</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>This is the result of <strong>HOT (heap-only tuple)</strong> updates. An update is HOT when it changes no indexed column (we only changed balance, and the only index is on id) and the new version fits on the same page. With HOT, PostgreSQL does not add new entries to the primary key index. The index still points to items 1, 2 and 3, and those items are now <strong>redirects</strong> (lp_flags 2) to the current versions in items 7, 5 and 8 (lp_off holds the target item number for a redirect). Items 4 and 6 held earlier row versions that nobody needs any more; they were removed completely and are unused (lp_flags 0), ready for new rows.</p>
+<p>HOT matters for performance. Updates that also change an indexed column must add index entries for every new version, which costs more and leaves more to clean up. Compare n_tup_hot_upd with n_tup_upd in pg_stat_user_tables to see how often your updates are HOT.</p>
+<h3 class="wp-block-heading" id="step-16-clean-up-the-lab">Step 16: Clean up the lab</h3>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">DROP DATABASE cannot be undone</p><div class="st-callout-body"><p>DROP DATABASE removes the database and all its files at once. Run it only on the lab database mvcclab, and check the name twice. Never run it on a production database name.</p></div></aside>
+<p><strong>Where:</strong> quit psql in Terminal 2 with <code class="inline-code">\q</code>. Then, in Terminal 1, connect to another database and drop the lab database.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">\c postgres
+DROP DATABASE mvcclab;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">You are now connected to database &quot;postgres&quot; as user &quot;postgres&quot;.
+DROP DATABASE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>If Terminal 2 is still connected you get <code class="inline-code">ERROR:  database "mvcclab" is being accessed by other users</code> with <code class="inline-code">DETAIL:  There is 1 other session using the database.</code> Quit the other session and try again. <strong>Check it worked:</strong> <code class="inline-code">SELECT datname FROM pg_database WHERE datname = 'mvcclab';</code> returns 0 rows.</p>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="using-ctid-as-a-row-identifier">Using ctid as a row identifier</h3>
+<p>ctid looks like a handy unique address, but Step 3 showed it change from (0,1) to (0,4) after a single UPDATE. It also changes after VACUUM FULL. Code that saves a ctid and uses it later can hit the wrong row or no row. <strong>Fix:</strong> identify rows by the primary key. Use ctid only inside one statement, for example in a one-off duplicate cleanup.</p>
+<h3 class="wp-block-heading" id="reading-a-nonzero-xmax-as-this-row-is-deleted">Reading a nonzero xmax as "this row is deleted"</h3>
+<p>Step 8 left Ravi's row visible with xmax 785. A nonzero xmax only means some transaction tried to delete or lock the row; that transaction may still be running, or may have rolled back. Row locks such as SELECT ... FOR UPDATE also set xmax. <strong>Fix:</strong> do not build logic on xmax. If you are investigating, check the XID with <code class="inline-code">pg_xact_status()</code>.</p>
+<h3 class="wp-block-heading" id="error-could-not-serialize-access-due-to-concurrent-update">ERROR:  could not serialize access due to concurrent update</h3>
+<p>This appears in Repeatable Read or Serializable transactions when you update or lock a row that someone else changed after your snapshot was taken (Step 11). It is expected behaviour, not a bug. <strong>Fix:</strong> the application must catch the error (SQLSTATE 40001), roll back and retry the whole transaction. If the code cannot retry, use Read Committed for that work.</p>
+<h3 class="wp-block-heading" id="error-must-be-superuser-to-use-raw-page-functions">ERROR:  must be superuser to use raw page functions</h3>
+<p>You get this when a normal role calls get_raw_page. <strong>Fix:</strong> run pageinspect queries as the postgres superuser on a lab or test server. Do not hand out superuser just for this.</p>
+<h3 class="wp-block-heading" id="error-column-name-xmin-conflicts-with-a-system-column-name">ERROR:  column name "xmin" conflicts with a system column name</h3>
+<p>System column names are reserved in every table, and quoting them does not help. <code class="inline-code">CREATE TABLE audit_log (id integer, xmin integer);</code> fails with this error. <strong>Fix:</strong> choose another name, such as <code class="inline-code">min_value</code>.</p>
+<h3 class="wp-block-heading" id="dead-rows-keep-growing-even-though-autovacuum-runs">Dead rows keep growing even though autovacuum runs</h3>
+<p>VACUUM reports "dead but not yet removable" and the table keeps growing. The usual cause is a session that has sat idle in transaction for hours. <strong>Fix:</strong> run the backend_xmin query from Step 14, end the oldest session, and set <code class="inline-code">idle_in_transaction_session_timeout</code> for application roles, as shown in Part 10. Then check pg_prepared_xacts and pg_replication_slots for old entries.</p>
+<h3 class="wp-block-heading" id="calling-pg-current-xact-id-in-read-only-code">Calling pg_current_xact_id() in read-only code</h3>
+<p>pg_current_xact_id() assigns a new XID if the transaction does not have one yet, so calling it in a read-only transaction uses up an XID for nothing. <strong>Fix:</strong> use <code class="inline-code">pg_current_xact_id_if_assigned()</code>, which returns NULL instead of assigning one. (The older <code class="inline-code">txid_current()</code> function does the same as pg_current_xact_id() and is kept only for backward compatibility.)</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>In the lab table, open a transaction in Terminal 1 and run <code class="inline-code">SELECT * FROM accounts WHERE id = 3 FOR UPDATE;</code>. Without committing, read xmin and xmax of that row from Terminal 2. What do you see, and why?</li><li>Update Meera's row three times in a row (three separate autocommit UPDATEs), then use heap_page_items to count how many tuples are on page 0 before and after a VACUUM.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answer</p><div class="st-callout-body"><p>1. Terminal 2 still sees the row with its old values, but xmax now holds Terminal 1's XID (in our test xmin 796, xmax 797). FOR UPDATE stamps xmax to lock the row without changing it, which is one more reason a nonzero xmax does not mean deleted. 2. Before VACUUM, page 0 holds 6 tuples: Ravi and Asha, plus Meera's chain of four versions (items 3, 4, 5 and 6), each t_ctid pointing to the next. After VACUUM, item 3 is a redirect (lp_flags 2) to item 6, items 4 and 5 are unused (lp_flags 0), and item 6 is the only version of Meera left.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># Open psql as the postgres user (use two terminals for the MVCC tests)
+sudo -u postgres psql mvcclab
+
+# Read the hidden system columns of every row
+sudo -u postgres psql -d mvcclab -c &quot;SELECT xmin, xmax, ctid, * FROM accounts ORDER BY id;&quot;
+
+# Show the current snapshot as xmin:xmax:xip_list
+sudo -u postgres psql -d mvcclab -c &quot;SELECT pg_current_snapshot();&quot;
+
+# Check whether a transaction committed or aborted (use an XID from your own tests)
+sudo -u postgres psql -d mvcclab -c &quot;SELECT pg_xact_status(&#39;783&#39;);&quot;
+
+# List every tuple on page 0, including dead ones (superuser, lab only)
+sudo -u postgres psql -d mvcclab -c &quot;CREATE EXTENSION IF NOT EXISTS pageinspect;&quot;
+sudo -u postgres psql -d mvcclab -c &quot;SELECT lp, lp_flags, t_xmin, t_xmax, t_ctid FROM heap_page_items(get_raw_page(&#39;accounts&#39;, 0));&quot;
+
+# Live and dead tuple counts, total and HOT updates
+sudo -u postgres psql -d mvcclab -c &quot;SELECT n_live_tup, n_dead_tup, n_tup_upd, n_tup_hot_upd FROM pg_stat_user_tables WHERE relname = &#39;accounts&#39;;&quot;
+
+# Vacuum one table with a detailed report
+sudo -u postgres psql -d mvcclab -c &quot;VACUUM (VERBOSE) accounts;&quot;
+
+# Find the sessions holding the oldest snapshots (any database)
+sudo -u postgres psql -c &quot;SELECT pid, datname, state, backend_xmin, age(backend_xmin) FROM pg_stat_activity WHERE backend_xmin IS NOT NULL ORDER BY age(backend_xmin) DESC;&quot;
+
+# Remove the lab database (lab only; quit other sessions first)
+sudo -u postgres psql -c &quot;DROP DATABASE mvcclab;&quot;</code></pre><figcaption class="st-code-caption">All commands on db1; transaction tests (BEGIN ... COMMIT) must be typed inside an interactive psql session</figcaption></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>PostgreSQL never updates a row in place: UPDATE writes a new tuple and stamps the old one's xmax</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>xmin is the creating XID, xmax the deleting or locking XID, ctid the physical address that changes on update</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>A snapshot (xmin:xmax:xip_list) decides which tuples a query sees, so readers never block writers</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Read Committed takes a snapshot per statement; Repeatable Read keeps one per transaction and can raise could not serialize access</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>DELETE and ROLLBACK leave old tuples behind; commit status lives in pg_xact</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>VACUUM can only remove dead tuples older than the oldest snapshot; find the blocker with backend_xmin in pg_stat_activity</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>HOT updates avoid new index entries when no indexed column changes and the page has room</li></ul>
+<p>In Part 12 we look at VACUUM and autovacuum: how they work and how to tune them.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, postgresql, mvcc, vacuum, transactions</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/" rel="prev">PostgreSQL DBA Part 10: Connections, Sessions and pg_stat_activity</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/" rel="next">PostgreSQL DBA Part 12: VACUUM and Autovacuum Tuning</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-lessons -->
+<section class="st-related" aria-labelledby="st-lessons-title">
+<h2 id="st-lessons-title" class="st-related-title">See it move: animated lessons</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/learn/transactions/"><span class="st-related-cat">Free lesson</span><span class="st-related-name">Transactions</span></a></li>
+</ul>
+</section>
+<!-- /st-lessons -->
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 10: Connections, Sessions and pg_stat_activity</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-deadlock-detected/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL Deadlock Detected: Causes, Examples and Fixes</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-for-update-skip-locked-job-queue/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL FOR UPDATE SKIP LOCKED: Build a Safe Job Queue</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

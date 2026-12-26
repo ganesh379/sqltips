@@ -45,7 +45,7 @@ SITE = "https://sqltips.in"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Directories that hold vendored WordPress assets or tooling — never rewritten.
-SKIP_DIRS = {".git", "wp-content", "wp-includes", "_tools", "node_modules"}
+SKIP_DIRS = {".git", "wp-content", "wp-includes", "_tools", "node_modules", "admin", "functions"}
 
 # Attributes whose value must be an absolute URL for crawlers/scrapers.
 ABSOLUTE_META = [
@@ -68,6 +68,17 @@ def is_relative(url):
 
 def absolutise(url):
     return SITE + url if is_relative(url) else url
+
+
+def sitemap_url(url):
+    """Sitemaps only accept full URLs; some exported image paths lack the
+    leading slash (wp-content/uploads/...), so absolutise those too."""
+    url = url.strip()
+    if re.match(r"(?i)https?://", url):
+        return url
+    if url.startswith("//"):
+        return "https:" + url
+    return SITE + "/" + url.lstrip("/")
 
 
 # --------------------------------------------------------------------------
@@ -556,6 +567,10 @@ def add_missing_canonical(text, path):
     """
     if '<link rel="canonical"' in text or "</head>" not in text:
         return text, 0
+    # 404.html is served for every missing URL; a canonical there would tell
+    # Google each of those URLs is a copy of /404.html.
+    if os.path.basename(path) == "404.html":
+        return text, 0
     tag = '<link rel="canonical" href="%s%s">' % (SITE, url_for(path))
     return text.replace("</head>", tag + "\n</head>", 1), 1
 
@@ -670,9 +685,23 @@ def discover_urls():
         if rel == "404.html" or not (rel == "index.html" or rel.endswith("/index.html")):
             continue
 
+        # A sitemap must only list pages we want indexed; listing a noindex
+        # page (tag archives, homepage pagination) sends Google mixed signals.
+        with io.open(path, encoding="utf-8") as fh:
+            page = fh.read()
+        if re.search(r'<meta name="robots" content="[^"]*noindex', page):
+            continue
+
         url = url_for(path)
         slug = url.rstrip("/").split("/")[-1] or "home"
         lastmod, image = lastmods.get(slug, (None, None))
+
+        # Posts carry their real dates (with the correct UTC offset) in the
+        # article meta; the exported sitemaps had local times marked +00:00.
+        dated = re.search(r'<meta property="article:modified_time" content="([^"]+)"', page) or \
+            re.search(r'<meta property="article:published_time" content="([^"]+)"', page)
+        if rel.startswith("posts/") and dated:
+            lastmod = dated.group(1)
 
         if lastmod is None:
             ts = datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc)
@@ -705,7 +734,7 @@ def render_urlset(entries):
         lines.append("\t\t<lastmod>%s</lastmod>" % e["lastmod"])
         if e.get("image"):
             lines.append("\t\t<image:image>")
-            lines.append("\t\t\t<image:loc>%s</image:loc>" % absolutise(e["image"]))
+            lines.append("\t\t\t<image:loc>%s</image:loc>" % sitemap_url(e["image"]))
             lines.append("\t\t</image:image>")
         lines.append("\t</url>")
     lines.append("</urlset>")
@@ -770,17 +799,12 @@ Allow: /
 Disallow: /*?query-*
 Disallow: /*?s=
 Disallow: /*?replytocom=
-Disallow: /wp-includes/
-Disallow: /wp-content/plugins/
+Disallow: /admin/
+Disallow: /api/
 
-# Let crawlers fetch the assets needed to render and judge the page
-Allow: /wp-content/uploads/
-Allow: /*.css$
-Allow: /*.js$
-Allow: /*.svg$
-Allow: /*.png$
-Allow: /*.jpg$
-Allow: /*.webp$
+# /wp-includes/ and /wp-content/plugins/ are NOT blocked: pages load their
+# CSS and JS from there (with ?ver= query strings), and Google needs those
+# files to render the page the way readers see it.
 
 # AI crawlers that provide attribution are welcome; adjust to taste.
 User-agent: GPTBot

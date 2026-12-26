@@ -2,6 +2,8 @@
 // publish Cloud Function (Node) and the local deploy sync. Pure functions
 // only: no DOM and no Node APIs, so the same file runs everywhere.
 
+import { lessonsHtml } from './lesson-links.mjs';
+
 export const SITE = 'https://sqltips.in';
 export const AUTHOR = {
   name: 'PT Ganesh',
@@ -10,12 +12,15 @@ export const AUTHOR = {
   avatar: 'https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398',
   bio: 'An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.',
 };
+export const SOCIAL = { site: ['https://www.instagram.com/daily_sql_notes/'], author: ['https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/'] };
+// Google cuts titles at about 60 characters, so the site name is only added when it fits
+export const pageTitle = t => (t.length + 11 <= 62 ? `${t} - SQL Tips` : t);
 export const LOGO = { url: SITE + '/wp-content/uploads/2026/02/sqltips-logo-512.png', width: 512, height: 512 };
 
 // label: archive/breadcrumb text; pill: homepage pill text
 export const CATEGORIES = {
   sql: { label: 'SQL', pill: 'SQL' },
-  plsql: { label: 'PLSQL', pill: 'PL/SQL' },
+  plsql: { label: 'PL/SQL', pill: 'PL/SQL' },
   postgresql: { label: 'PostgreSQL', pill: 'Postgres' },
   'interview-questions': { label: 'Interview Questions', pill: 'Interview' },
 };
@@ -263,7 +268,7 @@ export function renderBlocks(blocks, opts = {}) {
   }
   let tocHtml = '';
   if (opts.toc !== false && toc.length >= 3) {
-    tocHtml = `<details class="st-toc" open><summary>In this article</summary><ol>${toc.map(t => `<li><a href="#${t.id}">${esc(t.text)}</a></li>`).join('')}</ol></details>`;
+    tocHtml = `<details class="st-toc"><summary>In this article</summary><ol>${toc.map(t => `<li><a href="#${t.id}">${esc(t.text)}</a></li>`).join('')}</ol></details>`;
   }
   return { html: html.filter(Boolean).join('\n'), toc, tocHtml };
 }
@@ -288,12 +293,13 @@ export const OG_FALLBACK_DIR = '/wp-content/uploads/og/';
 
 export function headMeta(post) {
   const url = SITE + postUrl(post);
-  const title = `${post.title} - SQL Tips`;
+  const title = pageTitle(post.title);
   const desc = post.description || '';
   const img = post.featured || {};
   const tags = (post.tags || []).map(t => `<meta property="article:tag" content="${esc(t)}">`).join('\n');
   return [
     `<title>${esc(title)}</title>`,
+    /firebasestorage/.test(img.url || '') ? '<link rel="preconnect" href="https://firebasestorage.googleapis.com">' : '',
     `<meta name="description" content="${esc(desc)}">`,
     `<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">`,
     `<meta name="generator" content="sqltips-admin">`,
@@ -325,16 +331,16 @@ export function headMeta(post) {
 export function jsonLd(post) {
   const url = SITE + postUrl(post);
   const img = post.featured || {};
-  const org = { '@type': 'Organization', '@id': SITE + '/#organization', name: 'SQL Tips', url: SITE + '/', logo: { '@type': 'ImageObject', url: LOGO.url, width: LOGO.width, height: LOGO.height } };
+  const org = { '@type': 'Organization', '@id': SITE + '/#organization', name: 'SQL Tips', url: SITE + '/', logo: { '@type': 'ImageObject', url: LOGO.url, width: LOGO.width, height: LOGO.height }, sameAs: SOCIAL.site };
   const website = { '@type': 'WebSite', '@id': SITE + '/#website', url: SITE + '/', name: 'SQL Tips', publisher: { '@id': org['@id'] }, inLanguage: 'en-US' };
-  const person = { '@type': 'Person', '@id': AUTHOR.url, name: AUTHOR.name, url: AUTHOR.url };
-  const webpage = { '@type': 'WebPage', '@id': url + '#webpage', url, name: `${post.title} - SQL Tips`, isPartOf: { '@id': website['@id'] }, inLanguage: 'en-US', datePublished: post.publishedAt, dateModified: post.modifiedAt || post.publishedAt };
+  const person = { '@type': 'Person', '@id': AUTHOR.url, name: AUTHOR.name, url: AUTHOR.url, jobTitle: 'PostgreSQL DBA and SQL developer', sameAs: SOCIAL.author };
+  const webpage = { '@type': 'WebPage', '@id': url + '#webpage', url, name: post.title, isPartOf: { '@id': website['@id'] }, inLanguage: 'en-US', datePublished: post.publishedAt, dateModified: post.modifiedAt || post.publishedAt };
   const article = {
     '@type': 'BlogPosting', '@id': url + '#article', headline: post.title, url,
     mainEntityOfPage: { '@id': webpage['@id'] }, isPartOf: { '@id': webpage['@id'] },
     author: { '@id': person['@id'] }, publisher: { '@id': org['@id'] }, inLanguage: 'en-US',
     description: post.description, datePublished: post.publishedAt, dateModified: post.modifiedAt || post.publishedAt,
-    articleSection: categoryLabel(post.category),
+    articleSection: categoryLabel(post.category), isAccessibleForFree: true,
   };
   if (img.url) {
     article.image = { '@type': 'ImageObject', url: img.url, ...(img.width ? { width: img.width, height: img.height } : {}) };
@@ -399,13 +405,13 @@ ${html}
 		<div class="author-box">
 			<div class="avatar"><img alt="${esc(AUTHOR.name)}" src="${AUTHOR.avatar}?s=250&amp;r=g" srcset="${AUTHOR.avatar}?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
 			<div class="author-info">
-				<h5 class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">${esc(AUTHOR.name)}</span></h5>
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">${esc(AUTHOR.name)}</span></p>
 				<div class="author-summary"><p class="author-description">${esc(AUTHOR.bio)}</p></div>
 				<div class="author-links"><h4 class="author-readmore"><a href="${AUTHOR.path}" title="Read more about ${esc(AUTHOR.name)}" class="author-button">Read more about ${esc(AUTHOR.name)}</a></h4></div>
 			</div>
 		</div>
 	</div>
-</article>${relatedHtml}
+</article>${lessonsHtml(post.slug)}${relatedHtml}
 `;
 }
 
@@ -417,10 +423,10 @@ export function sidebarLatestList(latest) {
 // Full page from the shared site shell (admin/lib/post-shell.tpl)
 export function renderPostPage(shell, post, ctx = {}) {
   let page = shell
-    .replace('{{HEAD_META}}', headMeta(post))
-    .replace('{{JSONLD}}', jsonLd(post))
+    .replace('{{HEAD_META}}', () => headMeta(post))
+    .replace('{{JSONLD}}', () => jsonLd(post))
     .replace('{{BODY_CLASS}}', `single single-post st-admin-post category-${esc(post.category)}`)
-    .replace('{{MAIN}}', renderArticle(post, ctx));
-  if (ctx.latest && ctx.latest.length) page = page.replace('{{SIDEBAR_LATEST}}', sidebarLatestList(ctx.latest));
+    .replace('{{MAIN}}', () => renderArticle(post, ctx));
+  if (ctx.latest && ctx.latest.length) page = page.replace('{{SIDEBAR_LATEST}}', () => sidebarLatestList(ctx.latest));
   return page.replace('{{SIDEBAR_LATEST}}', '');
 }

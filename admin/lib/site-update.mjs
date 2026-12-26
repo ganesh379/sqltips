@@ -7,34 +7,13 @@
 // Paths are site paths such as "/index.html". All edits are idempotent.
 
 import {
-  SITE, AUTHOR, CATEGORIES, esc, plainText, postUrl, postPath, readingMinutes,
-  blocksText, renderPostPage, sidebarLatestList, categoryLabel, imgAttrs,
+  SITE, esc, plainText, postUrl, postPath, readingMinutes,
+  blocksText, renderPostPage, sidebarLatestList, categoryLabel,
 } from './render.mjs';
+import { byNewest, coverSizes, writeLists, neighbours, refreshNav } from './lists.mjs';
 
 export const REGISTRY = '/admin-posts.json';
-const ARCHIVE_SIZES = '(max-width: 640px) 104px, (max-width: 980px) 45vw, 420px';
-
-// newest first; URL breaks ties so repeated runs give identical files
-const byDateDesc = (a, b) => (a.date === b.date ? (a.url < b.url ? -1 : 1) : (a.date < b.date ? 1 : -1));
-
 const STOP = new Set(('a about above after again all also an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having here how if in into is it its itself just let like make many may more most much must my no nor not now of off on once only or other our out over own same see should so some such than that the their them then there these they this those through to too under until up use used using very was we were what when where which while who why will with would you your yours example examples following given get one two three first second also new value values table tables data query queries sql select from where').split(' '));
-
-function ddmmyyyy(iso) {
-  const d = new Date(iso);
-  const p = n => String(n).padStart(2, '0');
-  return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
-}
-
-function marker(slug) { return [`<!-- st-admin:${slug} -->`, `<!-- /st-admin:${slug} -->`]; }
-function stripMarked(html, slug) {
-  const [a, b] = marker(slug);
-  const re = new RegExp(`\\s*${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'g');
-  return html.replace(re, '');
-}
-
-// ---------------------------------------------------------------------------
-// Card markup
-// ---------------------------------------------------------------------------
 
 function thumb(img, prefer = 768) {
   if (!img) return null;
@@ -42,86 +21,9 @@ function thumb(img, prefer = 768) {
   return (v.find(x => x.w >= prefer) || v[v.length - 1] || img).url || img.url;
 }
 
-export function archiveCard(post) {
-  const url = postUrl(post);
-  const img = post.featured || {};
-  const [a, b] = marker(post.slug);
-  return `${a}
-<article id="post-${esc(post.slug)}" class="post type-post status-publish format-standard has-post-thumbnail hentry category-${esc(post.category)}" itemtype="https://schema.org/CreativeWork" itemscope>
-	<div class="inside-article">
-		<header class="entry-header">
-			<div class="gp-custom-category-section"><a href="/category/${esc(post.category)}/">${esc(categoryLabel(post.category))}</a></div><h2 class="entry-title" itemprop="headline"><a href="${url}" rel="bookmark">${esc(post.title)}</a></h2>
-			<div class="entry-meta"><div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="${post.publishedAt}" itemprop="datePublished">${ddmmyyyy(post.publishedAt)}</time></span><span class="st-read-time">${readingMinutes(post.blocks)} min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="${AUTHOR.path}" title="View all posts by ${esc(AUTHOR.name)}" rel="author" itemprop="url"><span class="author-name" itemprop="name">${esc(AUTHOR.name)}</span></a></span></span></div></div>
-		</header>
-		${img.url ? `<div class="post-image"><a href="${url}"><img ${imgAttrs(img, ARCHIVE_SIZES)} class="attachment-full size-full wp-post-image" alt="${esc(img.alt || post.title)}" itemprop="image" decoding="async" fetchpriority="high"></a></div>` : ''}
-		<div class="entry-summary" itemprop="text"><p>${esc(post.description)}</p></div>
-	</div>
-</article>
-${b}`;
-}
-
-export function homeCard(post) {
-  const url = postUrl(post);
-  const img = post.featured || {};
-  const cat = CATEGORIES[post.category] || {};
-  const [a, b] = marker(post.slug);
-  return `${a}
-      <div class="post-card" data-category="${esc(post.category)}" data-slug="${esc(post.slug)}">
-        <a href="${url}" class="post-card-link">
-          <div class="post-card-thumb washed">
-            ${img.url ? `<img src="${esc(thumb(img))}" alt="${esc(img.alt || post.title)}" loading="lazy" width="290" height="145" decoding="async">` : ''}
-          </div>
-          <div class="post-card-title">${esc(post.title)}</div>
-        </a>
-        <div class="post-card-footer">
-          <a href="/category/${esc(post.category)}/" class="pill-badge ${esc(post.category)}">${esc(cat.pill || categoryLabel(post.category))}</a>
-          <button class="bookmark-btn" data-id="${esc(post.slug)}" type="button" aria-label="Save for later" aria-pressed="false">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path></svg>
-          </button>
-        </div>
-      </div>
-${b}`;
-}
-
 // ---------------------------------------------------------------------------
-// Page edits
+// Page edits (list pages are rendered whole by lists.mjs)
 // ---------------------------------------------------------------------------
-
-function upsertArchive(html, post) {
-  if (!html) return html;
-  html = stripMarked(html, post.slug);
-  const mainAt = html.indexOf('<main class="site-main" id="main">');
-  if (mainAt === -1) return html;
-  const headerEnd = html.indexOf('</header>', mainAt);
-  if (headerEnd === -1) return html;
-  const at = headerEnd + '</header>'.length;
-  html = html.slice(0, at) + '\n' + archiveCard(post) + html.slice(at);
-  // only the first card (ours, now) may load with high priority
-  let seen = false;
-  return html.replace(/<img\b[^>]*wp-post-image[^>]*>/g, tag => {
-    if (!seen) { seen = true; return tag; }
-    return tag.replace(/\s+fetchpriority="high"/, '');
-  });
-}
-
-function upsertHome(html, post) {
-  if (!html) return html;
-  html = stripMarked(html, post.slug);
-  const m = html.match(/<div class="posts-grid">/);
-  if (!m) return html;
-  const at = m.index + m[0].length;
-  return html.slice(0, at) + '\n' + homeCard(post) + html.slice(at);
-}
-
-function homeTopicCounts(html, index) {
-  if (!html) return html;
-  const counts = {};
-  for (const e of index) counts[e.category] = (counts[e.category] || 0) + 1;
-  return html.replace(/(<a href="\/category\/([a-z-]+)\/" class="topic-card[^"]*">[\s\S]*?<span class="topic-card-count">)[^<]*(<\/span>)/g,
-    (m, a, cat, b) => counts[cat] ? `${a}${counts[cat]} ${counts[cat] === 1 ? 'guide' : 'guides'}${b}` : m)
-    // the hero's "N In-depth Guides" badge
-    .replace(/(<span class="hero-stat-badge">)\d+( In-depth Guides<\/span>)/, `$1${index.length}$2`);
-}
 
 function sidebarLatest(html, latest) {
   if (!html) return html;
@@ -165,6 +67,9 @@ export function searchEntry(post) {
     img: post.featured ? thumb(post.featured, 300) : '',
     desc: post.description || '',
     date: post.publishedAt.slice(0, 10),
+    at: post.publishedAt,
+    mins: readingMinutes(post.blocks),
+    pics: post.featured ? coverSizes(thumb(post.featured, 300), (post.featured.variants || []).map(v => [v.w, v.url])) : undefined,
     tags: post.tags || [],
     headings: (post.blocks || []).filter(b => b.type === 'header').map(b => plainText(b.data.text)).slice(0, 20),
     keywords: errors.concat(top).join(' '),
@@ -175,11 +80,9 @@ function parseJson(text, fallback) {
   try { return text ? JSON.parse(text) : fallback; } catch { return fallback; }
 }
 
-// Prev/next (by date across all posts) and related posts for the page
+// Prev/next (neighbours in the same topic) and related posts for the page
 export function pageContext(post, index) {
-  const others = index.filter(e => e.url !== postUrl(post)).sort(byDateDesc);
-  const older = others.filter(e => e.date <= post.publishedAt.slice(0, 10));
-  const newer = others.filter(e => e.date > post.publishedAt.slice(0, 10));
+  const others = index.filter(e => e.url !== postUrl(post)).sort(byNewest);
   const byUrl = new Map(index.map(e => [e.url, e]));
   let related = (post.related || []).map(u => byUrl.get(u)).filter(Boolean);
   if (related.length < 3) {
@@ -188,10 +91,9 @@ export function pageContext(post, index) {
     const pool = others.filter(e => !related.includes(e)).map(e => [score(e), e]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).map(x => x[1]);
     related = related.concat(pool).slice(0, 3);
   }
-  const latest = index.slice().sort(byDateDesc).slice(0, 5);
+  const latest = index.slice().sort(byNewest).slice(0, 5);
   return {
-    prev: older[0] ? { url: older[0].url, title: older[0].title } : null,
-    next: newer.length ? { url: newer[newer.length - 1].url, title: newer[newer.length - 1].title } : null,
+    ...neighbours(postUrl(post), index),
     related: related.slice(0, 3).map(e => ({ url: e.url, title: e.title, category: e.category })),
     latest,
   };
@@ -203,31 +105,35 @@ export function pageContext(post, index) {
 
 // post: { slug, title, category, tags, description, featured, blocks, related,
 //         publishedAt, modifiedAt } (dates as +05:30 ISO strings)
-export async function applyPublish(io, post, { shell }) {
+// lists: false skips the shared pages, for callers that apply many posts and
+// then call refreshShared() once.
+// Posts replaced by another one: firebase.json redirects their address, so they
+// stay out of lists, search and the sitemap. The post itself is kept.
+// _tools/build_search_index.py reads this line too.
+export const REPLACED = ['postgresql-dba-part-40-ssl-tls-client-connections'];
+
+export async function applyPublish(io, post, { shell, lists = true }) {
   const registry = parseJson(await io.read(REGISTRY), []);
   const previous = registry.find(p => p.slug === post.slug);
 
   // A category change moves the page: drop the old URL everywhere first
-  if (previous && previous.category !== post.category) await applyUnpublish(io, previous.slug, { keepRegistry: true });
+  if (previous && previous.category !== post.category) await applyUnpublish(io, previous.slug, { keepRegistry: true, lists: false });
 
   let index = parseJson(await io.read('/search-index.json'), []);
-  index = index.filter(e => e.url !== postUrl(post)).concat([searchEntry(post)]).sort(byDateDesc);
+  index = index.filter(e => e.url !== postUrl(post)).concat(REPLACED.includes(post.slug) ? [] : [searchEntry(post)]).sort(byNewest);
   await io.write('/search-index.json', JSON.stringify(index, null, 1));
 
   const ctx = pageContext(post, index);
   await io.write(postPath(post), renderPostPage(shell, post, ctx));
 
-  for (const page of [`/category/${post.category}/index.html`, `${AUTHOR.path}index.html`]) {
-    const html = await io.read(page);
-    if (html) await io.write(page, upsertArchive(html, post));
+  if (lists) {
+    await writeLists(io, index);
+    await updateSidebars(io, ctx.latest, postPath(post));
+    await updateNeighbours(io, ctx, index);
   }
-  const home = await io.read('/index.html');
-  if (home) await io.write('/index.html', homeTopicCounts(upsertHome(home, post), index));
-
-  await updateSidebars(io, ctx.latest, postPath(post));
 
   const sm = await io.read('/post-sitemap.xml');
-  if (sm) await io.write('/post-sitemap.xml', upsertSitemap(sm, post));
+  if (sm) await io.write('/post-sitemap.xml', REPLACED.includes(post.slug) ? removeSitemap(sm, post) : upsertSitemap(sm, post));
   for (const idx of ['/sitemap_index.xml', '/sitemap.xml']) {
     const x = await io.read(idx);
     if (x) await io.write(idx, sitemapIndexLastmod(x, post.modifiedAt || post.publishedAt));
@@ -238,25 +144,23 @@ export async function applyPublish(io, post, { shell }) {
   return { url: postUrl(post) };
 }
 
-export async function applyUnpublish(io, slug, { keepRegistry = false } = {}) {
+export async function applyUnpublish(io, slug, { keepRegistry = false, lists = true } = {}) {
   const registry = parseJson(await io.read(REGISTRY), []);
   const post = registry.find(p => p.slug === slug);
   if (!post) return { removed: false };
 
   await io.remove(postPath(post));
-  for (const page of [`/category/${post.category}/index.html`, `${AUTHOR.path}index.html`, '/index.html']) {
-    const html = await io.read(page);
-    if (html) await io.write(page, stripMarked(html, slug));
-  }
   let index = parseJson(await io.read('/search-index.json'), []);
+  const around = neighbours(postUrl(post), index);
   index = index.filter(e => e.url !== postUrl(post));
   await io.write('/search-index.json', JSON.stringify(index, null, 1));
-  const home = await io.read('/index.html');
-  if (home) await io.write('/index.html', homeTopicCounts(home, index));
-
   const sm = await io.read('/post-sitemap.xml');
   if (sm) await io.write('/post-sitemap.xml', removeSitemap(sm, post));
-  await updateSidebars(io, index.slice().sort(byDateDesc).slice(0, 5), null);
+  if (lists) {
+    await writeLists(io, index);
+    await updateSidebars(io, index.slice().sort(byNewest).slice(0, 5), null);
+    await updateNeighbours(io, around, index);
+  }
 
   if (!keepRegistry) await io.write(REGISTRY, JSON.stringify(registry.filter(p => p.slug !== slug), null, 1));
   return { removed: true };
@@ -270,4 +174,31 @@ async function updateSidebars(io, latest, skip) {
     const updated = sidebarLatest(html, latest);
     if (updated !== html) await io.write(path, updated);
   }
+}
+
+// The articles on either side now point to a different previous / next
+async function updateNeighbours(io, { prev, next }, index) {
+  for (const e of [prev, next]) {
+    if (!e) continue;
+    const path = `${e.url}index.html`;
+    const html = await io.read(path);
+    if (!html) continue;
+    const updated = refreshNav(html, e.url, index);
+    if (updated !== html) await io.write(path, updated);
+  }
+}
+
+// Everything that depends on the whole set of posts, in one pass
+export async function refreshShared(io) {
+  const index = parseJson(await io.read('/search-index.json'), []).sort(byNewest);
+  const lists = await writeLists(io, index);
+  await updateSidebars(io, index.slice(0, 5), null);
+  for (const e of index) {
+    const path = `${e.url}index.html`;
+    const html = await io.read(path);
+    if (!html) continue;
+    const updated = refreshNav(html, e.url, index);
+    if (updated !== html) await io.write(path, updated);
+  }
+  return { lists, posts: index.length };
 }

@@ -1,0 +1,717 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="Learn to read PostgreSQL EXPLAIN ANALYZE with BUFFERS: cost vs actual rows, loops, shared hit and read, temp files and heap fetches, with real plans.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)">
+<meta property="og:description" content="Learn to read PostgreSQL EXPLAIN ANALYZE with BUFFERS: cost vs actual rows, loops, shared hit and read, temp files and heap fetches, with real plans.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="explain">
+<meta property="article:tag" content="query-tuning">
+<meta property="article:tag" content="performance">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)">
+<meta property="article:published_time" content="2026-12-10T17:38:37+05:30">
+<meta property="article:modified_time" content="2026-12-10T17:38:37+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)">
+<meta name="twitter:description" content="Learn to read PostgreSQL EXPLAIN ANALYZE with BUFFERS: cost vs actual rows, loops, shared hit and read, temp files and heap fetches, with real plans.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="31 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/","name":"PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-12-10T17:38:37+05:30","dateModified":"2026-12-10T17:38:37+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/#article","headline":"PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"Learn to read PostgreSQL EXPLAIN ANALYZE with BUFFERS: cost vs actual rows, loops, shared hit and read, temp files and heap fetches, with real plans.","datePublished":"2026-12-10T17:38:37+05:30","dateModified":"2026-12-10T17:38:37+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, explain, query-tuning, performance"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-26-explain-analyze-buffers" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-12-10T17:38:37+05:30" itemprop="datePublished">10/12/2026</time></span><span class="st-read-time">31 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-26-reading-explain-analyze-buf-c8tyt-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#set-up-a-practice-database">Set up a practice database</a></li><li><a href="#read-a-plan-without-running-the-query">Read a plan without running the query</a></li><li><a href="#run-the-query-with-analyze-and-buffers">Run the query with ANALYZE and BUFFERS</a></li><li><a href="#use-the-plan-to-fix-a-query">Use the plan to fix a query</a></li><li><a href="#spot-the-classic-problems">Spot the classic problems</a></li><li><a href="#explain-writes-and-parameterised-queries-safely">Explain writes and parameterised queries safely</a></li><li><a href="#a-dba-s-order-for-reading-any-plan">A DBA&#39;s order for reading any plan</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is <strong>Part 26 of the PostgreSQL DBA series</strong>. In Part 25 we used <code class="inline-code">pg_stat_statements</code> to find the statements that cost the server the most time. Now you need to know <em>why</em> they are slow, and that is what <code class="inline-code">EXPLAIN (ANALYZE, BUFFERS)</code> tells you. By the end of this part you will be able to run it safely, read every important line of the output, and turn what you see into a fix: an index, fresh statistics, more <code class="inline-code">work_mem</code> or a VACUUM.</p>
+<p>The short answer: <code class="inline-code">EXPLAIN</code> shows the plan PostgreSQL <em>intends</em> to use, with estimated costs and row counts. Adding <code class="inline-code">ANALYZE</code> really runs the query and adds the actual time, rows and loops for every step. <code class="inline-code">BUFFERS</code> adds how many 8 kB pages each step found in memory (hit) or had to read from the operating system (read). On PostgreSQL 18, <code class="inline-code">EXPLAIN ANALYZE</code> includes the buffer numbers automatically.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>How a query plan is built as a tree of nodes, and which order to read it in.</li><li>The difference between estimated cost and rows and the actual time, rows and loops.</li><li>What <code class="inline-code">shared hit</code>, <code class="inline-code">shared read</code>, <code class="inline-code">temp read/written</code> and <code class="inline-code">I/O Timings</code> tell a DBA.</li><li>How to spot the classic problems: missing index, stale statistics, sorts spilling to disk, too many heap fetches and loop multiplication.</li><li>How to run EXPLAIN ANALYZE on UPDATE and DELETE without changing data, and how to explain queries copied from pg_stat_statements that contain $1.</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 25 of this series. You will use ideas from <a href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">Part 11 (MVCC)</a>, <a href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/">Part 12 (VACUUM and the visibility map)</a> and Part 25 (pg_stat_statements).</li><li>One Ubuntu server, called <strong>db1</strong> in this part, with PostgreSQL 18 from the PGDG repository and the default cluster <strong>18 main</strong> on port 5432, installed as in <a href="/posts/postgresql/postgresql-dba-part-2-install-postgresql-18-ubuntu/">Part 2</a>.</li><li>A user with <code class="inline-code">sudo</code> rights. Every SQL step runs in psql as the <code class="inline-code">postgres</code> superuser, which connects through peer authentication.</li><li>About 100 MB of free disk space for the practice database. Use a test server, not production, because some steps restart PostgreSQL.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>When you send a query, the <strong>planner</strong> (the part of PostgreSQL that decides how to run a query) considers several ways to get the answer and picks the one it thinks is cheapest. The result is a <strong>plan</strong>: a tree of steps called <strong>nodes</strong>. Each node does one job, such as reading a table (Seq Scan), using an index (Index Scan), joining two inputs (Nested Loop, Hash Join) or sorting (Sort).</p>
+<p>Think of it like a navigation app. Before you leave, it shows a route and an estimated travel time. That is plain <code class="inline-code">EXPLAIN</code>. If you actually drive the route and write down how long each stretch took, that is <code class="inline-code">EXPLAIN ANALYZE</code>. A big gap between the estimate and the real trip tells you where the app's map (the table statistics) is wrong.</p>
+<p>Read a plan from the inside out. The most indented nodes run first and pass rows up to their parent, marked with <code class="inline-code">-&gt;</code>. The top line is the last step and its numbers include everything below it.</p>
+<p>Every node line has the same parts:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Part of the line</th><th>What it means</th></tr></thead><tbody><tr><td>cost=5.20..353.71</td><td>Estimated startup cost (work before the first row comes out) and total cost (work to return all rows). The unit is arbitrary, based on settings such as seq_page_cost, not milliseconds.</td></tr><tr><td>rows=100</td><td>Estimated number of rows this node returns (not how many it reads).</td></tr><tr><td>width=30</td><td>Estimated average size of one output row, in bytes.</td></tr><tr><td>actual time=0.019..0.068</td><td>Real milliseconds to the first row and to the last row, per loop. Only with ANALYZE.</td></tr><tr><td>rows=100 (actual)</td><td>Real rows returned, averaged per loop. Only with ANALYZE.</td></tr><tr><td>loops=10</td><td>How many times the node ran. Multiply actual time and rows by loops to get the totals.</td></tr><tr><td>Buffers: shared hit=103</td><td>8 kB pages found in PostgreSQL's shared buffer cache (hit) or read from the operating system (read), for this node and all its children.</td></tr></tbody></table></figure>
+<p>Under the node line you see detail lines, for example <code class="inline-code">Filter</code> and <code class="inline-code">Rows Removed by Filter</code> (rows that were read and then thrown away), <code class="inline-code">Sort Method</code> (in memory or on disk), <code class="inline-code">Heap Fetches</code> (table visits during an index-only scan) and, at the bottom, <code class="inline-code">Planning Time</code> and <code class="inline-code">Execution Time</code>.</p>
+<h3 class="wp-block-heading" id="what-changed-in-postgresql-18">What changed in PostgreSQL 18</h3>
+<ul class="wp-block-list"><li><strong>BUFFERS is automatic with ANALYZE.</strong> <code class="inline-code">EXPLAIN ANALYZE</code> now prints the Buffers lines without asking. Before PostgreSQL 18 you had to write <code class="inline-code">EXPLAIN (ANALYZE, BUFFERS)</code>. This part writes <code class="inline-code">BUFFERS</code> explicitly so the commands work the same on older versions.</li><li><strong>Fractional row counts.</strong> Actual rows are shown with two decimals, for example <code class="inline-code">rows=33.33 loops=3</code>. Older versions round this to <code class="inline-code">rows=33</code>, which hides small per-loop numbers.</li><li><strong>Index Searches.</strong> Index Scan, Bitmap Index Scan and Index Only Scan nodes print an <code class="inline-code">Index Searches: N</code> line with the total number of index lookups across all loops.</li><li><strong>More detail elsewhere:</strong> the WAL option also reports how often WAL buffers became full, Material, Window Aggregate and CTE nodes report memory and disk use, and disabled nodes are marked <code class="inline-code">Disabled: true</code>.</li></ul>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">About the outputs in this part</p><div class="st-callout-body"><p>The commands below are written for PostgreSQL 18. The plan outputs were captured on a test machine and are marked as expected output: on PostgreSQL 18 your actual rows will show two decimals (rows=100.00) and index scan nodes will have an extra Index Searches line. Timings will differ on every machine, but costs, row counts and buffer counts should be the same or very close if you load the same data.</p></div></aside>
+<h2 class="wp-block-heading" id="set-up-a-practice-database">Set up a practice database</h2>
+<h3 class="wp-block-heading" id="step-1-create-the-shop-database-and-sample-tables">Step 1: Create the shop database and sample tables</h3>
+<p>On db1, as your sudo user. The commands switch to the postgres operating system user: first create the database from the shell, then connect to it with psql.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres createdb shop
+sudo -u postgres psql -d shop</code></pre><figcaption class="st-code-caption">Create and connect to the practice database</figcaption></figure>
+<p>Now create two tables. The data is generated with simple arithmetic instead of random numbers, so you get exactly the same rows and the same plans as shown here. Customer 42 has 100 orders; one order in every hundred is pending.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE customers (
+    customer_id  integer PRIMARY KEY,
+    full_name    text    NOT NULL,
+    city         text    NOT NULL
+);
+
+CREATE TABLE orders (
+    order_id     bigint  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id  integer NOT NULL REFERENCES customers,
+    status       text    NOT NULL,
+    order_date   date    NOT NULL,
+    amount       numeric(10,2) NOT NULL
+);
+
+INSERT INTO customers
+SELECT g, &#39;Customer &#39; || g,
+       (ARRAY[&#39;Mumbai&#39;,&#39;Delhi&#39;,&#39;Bengaluru&#39;,&#39;Chennai&#39;,&#39;Pune&#39;])[g % 5 + 1]
+  FROM generate_series(1, 5000) AS g;
+
+INSERT INTO orders (customer_id, status, order_date, amount)
+SELECT g % 5000 + 1,
+       CASE WHEN g % 100 = 0 THEN &#39;pending&#39; ELSE &#39;shipped&#39; END,
+       date &#39;2026-01-01&#39; + (g % 300),
+       (g % 997) + 0.99
+  FROM generate_series(1, 500000) AS g;
+
+VACUUM ANALYZE customers, orders;</code></pre><figcaption class="st-code-caption">Sample tables: 5,000 customers and 500,000 orders</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE TABLE
+CREATE TABLE
+INSERT 0 5000
+INSERT 0 500000
+VACUUM</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">VACUUM ANALYZE</code> at the end collects fresh statistics, so the planner starts with an accurate picture of the tables. To verify, check the page and row counts the planner will use:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT relpages, reltuples FROM pg_class WHERE relname = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">Verify: planner statistics for orders</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> relpages | reltuples
+----------+-----------
+     3677 |    500000
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The orders table fills 3,677 pages of 8 kB and holds 500,000 rows. Keep these two numbers in mind for the next step.</p>
+<h2 class="wp-block-heading" id="read-a-plan-without-running-the-query">Read a plan without running the query</h2>
+<h3 class="wp-block-heading" id="step-2-run-plain-explain">Step 2: Run plain EXPLAIN</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. Plain EXPLAIN only plans the query. It does not run it, so it is safe on any statement, even on a busy production server.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN SELECT * FROM orders WHERE customer_id = 42;</code></pre><figcaption class="st-code-caption">Show the estimated plan</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                QUERY PLAN
+--------------------------------------------------------------------------
+ Gather  (cost=1000.00..7291.17 rows=100 width=30)
+   Workers Planned: 2
+   -&gt;  Parallel Seq Scan on orders  (cost=0.00..6281.17 rows=42 width=30)
+         Filter: (customer_id = 42)
+(4 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>Read it from the inside out. The bottom node is a <strong>Parallel Seq Scan</strong>: each process reads part of the table and keeps rows where <code class="inline-code">customer_id = 42</code>. <code class="inline-code">Workers Planned: 2</code> means two background worker processes help the main process (the <em>leader</em>). The <strong>Gather</strong> node on top collects their rows. The planner expects 100 rows in total, about 42 per process.</p>
+<p>Where does the cost come from? For a plain sequential scan the documentation's formula is: pages × <code class="inline-code">seq_page_cost</code> (default 1.0) + rows × <code class="inline-code">cpu_tuple_cost</code> (default 0.01) + rows × <code class="inline-code">cpu_operator_cost</code> (default 0.0025) for the filter. You can check it by turning parallel query off for your session only:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SET max_parallel_workers_per_gather = 0;
+EXPLAIN SELECT * FROM orders WHERE customer_id = 42;
+RESET max_parallel_workers_per_gather;</code></pre><figcaption class="st-code-caption">Verify: the non-parallel cost</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">SET
+                         QUERY PLAN
+------------------------------------------------------------
+ Seq Scan on orders  (cost=0.00..9927.00 rows=100 width=30)
+   Filter: (customer_id = 42)
+(2 rows)
+
+RESET</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>3,677 × 1.0 + 500,000 × 0.01 + 500,000 × 0.0025 = 3,677 + 5,000 + 1,250 = 9,927, exactly the total cost shown. The parallel plan was estimated at 7,291, so the planner chose it. This is the whole idea of the planner: it compares estimated costs and picks the lowest.</p>
+<h2 class="wp-block-heading" id="run-the-query-with-analyze-and-buffers">Run the query with ANALYZE and BUFFERS</h2>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">EXPLAIN ANALYZE really runs the statement</p><div class="st-callout-body"><p>With ANALYZE the statement is executed. For a SELECT that means the full work and load on the server, only the result rows are thrown away. For INSERT, UPDATE, DELETE, MERGE and CREATE TABLE AS the data really changes. Step 10 shows the safe way. On production, never run EXPLAIN ANALYZE on a query that already takes minutes without thinking about the extra load.</p></div></aside>
+<h3 class="wp-block-heading" id="step-3-compare-a-cold-run-and-a-warm-run">Step 3: Compare a cold run and a warm run</h3>
+<p>On db1, as your sudo user, restart the cluster so PostgreSQL's cache (shared buffers) is empty. Do this on a test server only.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl restart postgresql@18-main
+sudo -u postgres psql -d shop</code></pre><figcaption class="st-code-caption">Restart the cluster (test server only) and reconnect</figcaption></figure>
+<p>Then, in psql as postgres, run the same query twice with ANALYZE and BUFFERS:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42;
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42;</code></pre><figcaption class="st-code-caption">Run the query twice</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>ANALYZE</td><td>Carries out the command and shows actual run times and other statistics.</td></tr><tr><td>BUFFERS</td><td>Shows shared, local and temp blocks hit, read, dirtied and written. Automatic with ANALYZE on PostgreSQL 18.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                      QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------
+ Gather  (cost=1000.00..7291.17 rows=100 width=30) (actual time=0.850..44.557 rows=100 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared read=3677
+   -&gt;  Parallel Seq Scan on orders  (cost=0.00..6281.17 rows=42 width=30) (actual time=1.271..37.439 rows=33 loops=3)
+         Filter: (customer_id = 42)
+         Rows Removed by Filter: 166633
+         Buffers: shared read=3677
+ Planning Time: 0.040 ms
+ Execution Time: 44.590 ms
+(10 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line), first run</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                      QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------
+ Gather  (cost=1000.00..7291.17 rows=100 width=30) (actual time=0.141..14.726 rows=100 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared hit=3677
+   -&gt;  Parallel Seq Scan on orders  (cost=0.00..6281.17 rows=42 width=30) (actual time=0.018..10.150 rows=33 loops=3)
+         Filter: (customer_id = 42)
+         Rows Removed by Filter: 166633
+         Buffers: shared hit=3677
+ Planning Time: 0.051 ms
+ Execution Time: 14.746 ms
+(10 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line), second run</figcaption></figure>
+<p>Look at three things. First, <code class="inline-code">Buffers: shared read=3677</code> in the first run and <code class="inline-code">shared hit=3677</code> in the second: the same 3,677 pages, first read from the operating system, then found in PostgreSQL's cache. The execution time dropped from about 45 ms to about 15 ms only because of that.</p>
+<p>Second, <code class="inline-code">rows=33 loops=3</code> on the Parallel Seq Scan. The node ran three times (the leader plus two workers) and returned about 33 rows each time: 33 × 3 ≈ 100, which matches the Gather node. On PostgreSQL 18 this line reads <code class="inline-code">rows=33.33 loops=3</code>. <code class="inline-code">Rows Removed by Filter: 166633</code> is also a per-process average: almost 500,000 rows were read and thrown away to find 100.</p>
+<p>Third, the estimate (rows=100) and the actual result (100 rows) agree, so the statistics are good. The plan is slow because it reads the whole table, not because the planner was misled.</p>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Always run a query twice when you measure</p><div class="st-callout-body"><p>The first run after a restart, or for data nobody touched for a while, pays for reading pages from disk. Look at the shared read count, not just the time. If a production query is slow and shows a high read count, the data is not in memory; if it shows a high hit count, the query simply touches too many pages.</p></div></aside>
+<h3 class="wp-block-heading" id="step-4-measure-time-spent-on-i-o-with-track-io-timing">Step 4: Measure time spent on I/O with track_io_timing</h3>
+<p>The read count tells you how many pages came from outside PostgreSQL, not how long they took. The setting <code class="inline-code">track_io_timing</code> adds that. Its default is off, because it asks the operating system for the current time repeatedly, which can add noticeable overhead on some platforms. Only superusers and roles with the SET privilege on it can change it, so here you turn it on for your own session only. Restart the cluster again first (test server only) so the cache is cold:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl restart postgresql@18-main
+sudo -u postgres psql -d shop</code></pre><figcaption class="st-code-caption">Restart and reconnect (test server only)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SET track_io_timing = on;
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42;</code></pre><figcaption class="st-code-caption">Turn on I/O timing for this session</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                      QUERY PLAN
+----------------------------------------------------------------------------------------------------------------------
+ Gather  (cost=1000.00..7291.17 rows=100 width=30) (actual time=0.666..43.868 rows=100 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared read=3677
+   I/O Timings: shared read=78.441
+   -&gt;  Parallel Seq Scan on orders  (cost=0.00..6281.17 rows=42 width=30) (actual time=0.233..35.621 rows=33 loops=3)
+         Filter: (customer_id = 42)
+         Rows Removed by Filter: 166633
+         Buffers: shared read=3677
+         I/O Timings: shared read=78.441
+ Planning:
+   Buffers: shared hit=55 read=17
+   I/O Timings: shared read=0.852
+ Planning Time: 1.927 ms
+ Execution Time: 44.236 ms
+(15 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p><code class="inline-code">I/O Timings: shared read=78.441</code> is the time in milliseconds spent waiting for those 3,677 reads. It is larger than the 44 ms execution time because it adds up the waits of all three processes, which ran at the same time. The <code class="inline-code">Planning:</code> section shows that even planning needed to read 17 pages of system catalog data after the restart.</p>
+<p>To check how expensive timing is on your hardware before you enable it for the whole server, run <code class="inline-code">/usr/lib/postgresql/18/bin/pg_test_timing</code>. If the overhead is low, many DBAs enable it permanently:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER SYSTEM SET track_io_timing = on;
+SELECT pg_reload_conf();
+SHOW track_io_timing;</code></pre><figcaption class="st-code-caption">Optional: enable for the whole cluster (reload, no restart)</figcaption></figure>
+<p>A reload is enough for this parameter. To undo it, run <code class="inline-code">ALTER SYSTEM RESET track_io_timing;</code> and <code class="inline-code">SELECT pg_reload_conf();</code>. With it on, pg_stat_statements (Part 25) and pg_stat_database (Part 24) also fill their I/O time columns.</p>
+<h2 class="wp-block-heading" id="use-the-plan-to-fix-a-query">Use the plan to fix a query</h2>
+<h3 class="wp-block-heading" id="step-5-add-an-index-and-compare-the-plans">Step 5: Add an index and compare the plans</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. The plan in Step 3 read 3,677 pages and threw away almost 500,000 rows to return 100. That pattern (a big <code class="inline-code">Rows Removed by Filter</code> on a Seq Scan for a selective condition) is the classic sign of a missing index.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE INDEX orders_customer_id_idx ON orders (customer_id);
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42;</code></pre><figcaption class="st-code-caption">Create the index and explain again</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                            QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------
+ Bitmap Heap Scan on orders  (cost=5.20..353.71 rows=100 width=30) (actual time=0.019..0.068 rows=100 loops=1)
+   Recheck Cond: (customer_id = 42)
+   Heap Blocks: exact=100
+   Buffers: shared hit=103
+   -&gt;  Bitmap Index Scan on orders_customer_id_idx  (cost=0.00..5.17 rows=100 width=0) (actual time=0.008..0.008 rows=100 loops=1)
+         Index Cond: (customer_id = 42)
+         Buffers: shared hit=3
+ Planning Time: 0.036 ms
+ Execution Time: 0.079 ms
+(9 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line), second run after the index</figcaption></figure>
+<p>Now the plan has two nodes. The <strong>Bitmap Index Scan</strong> reads the index (3 pages) and builds a list of table pages that contain matching rows. The <strong>Bitmap Heap Scan</strong> then visits those pages. <code class="inline-code">Heap Blocks: exact=100</code> says the 100 rows sit on 100 different pages, which is true for this data: orders for one customer are spread across the table. On PostgreSQL 18 the Bitmap Index Scan also shows <code class="inline-code">Index Searches: 1</code>.</p>
+<p>Verify the fix with the numbers: 103 buffers instead of 3,677, and an execution time of 0.079 ms instead of about 15 ms. Buffers are the more reliable comparison, because they do not change with machine speed or cache state.</p>
+<h3 class="wp-block-heading" id="step-6-catch-a-bad-row-estimate-caused-by-stale-statistics">Step 6: Catch a bad row estimate caused by stale statistics</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. The planner trusts the statistics that ANALYZE (or autovacuum) collects. If a table changes a lot and the statistics are not refreshed yet, the estimates are wrong, and wrong estimates lead to wrong plans. To show this, switch autovacuum off for this table only and load 50,000 cancelled orders, a status the statistics have never seen:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER TABLE orders SET (autovacuum_enabled = off);
+
+INSERT INTO orders (customer_id, status, order_date, amount)
+SELECT g % 5000 + 1, &#39;cancelled&#39;, date &#39;2026-11-01&#39;, 10.00
+  FROM generate_series(1, 50000) AS g;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*) FROM orders WHERE status = &#39;cancelled&#39;;</code></pre><figcaption class="st-code-caption">Load new data without refreshing statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                         QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=7993.60..7993.61 rows=1 width=8) (actual time=17.367..20.100 rows=1 loops=1)
+   Buffers: shared hit=4094
+   -&gt;  Gather  (cost=1000.00..7993.60 rows=1 width=0) (actual time=11.152..17.546 rows=50000 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=4094
+         -&gt;  Parallel Seq Scan on orders  (cost=0.00..6993.50 rows=1 width=0) (actual time=9.018..11.442 rows=16667 loops=3)
+               Filter: (status = &#39;cancelled&#39;::text)
+               Rows Removed by Filter: 166667
+               Buffers: shared hit=4094
+ Planning:
+   Buffers: shared hit=12 read=4
+ Planning Time: 0.276 ms
+ Execution Time: 20.119 ms
+(14 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>Compare estimate and actual on the Parallel Seq Scan: the planner expected <code class="inline-code">rows=1</code> but each process returned 16,667 rows, 50,000 in total. An error of this size is the most important thing to look for in any plan. Here it does no harm, because a full scan is the right plan anyway, but in a join the same mistake can make the planner choose a nested loop that runs 50,000 times instead of once.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ANALYZE orders;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*) FROM orders WHERE status = &#39;cancelled&#39;;</code></pre><figcaption class="st-code-caption">Refresh statistics and check again</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                              QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=8010.76..8010.77 rows=1 width=8) (actual time=13.768..16.645 rows=1 loops=1)
+   Buffers: shared hit=4094
+   -&gt;  Gather  (cost=8010.55..8010.76 rows=2 width=8) (actual time=13.677..16.639 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=4094
+         -&gt;  Partial Aggregate  (cost=7010.55..7010.56 rows=1 width=8) (actual time=11.725..11.725 rows=1 loops=3)
+               Buffers: shared hit=4094
+               -&gt;  Parallel Seq Scan on orders  (cost=0.00..6958.58 rows=20785 width=0) (actual time=8.880..10.796 rows=16667 loops=3)
+                     Filter: (status = &#39;cancelled&#39;::text)
+                     Rows Removed by Filter: 166667
+                     Buffers: shared hit=4094
+ Planning:
+   Buffers: shared hit=22
+ Planning Time: 0.123 ms
+ Execution Time: 16.670 ms
+(16 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>After ANALYZE the per-process estimate is 20,785, now the right size, and the planner changes the plan shape: each worker counts its own rows (Partial Aggregate) and the leader adds the three results (Finalize Aggregate). Keep autovacuum off for now, Step 9 needs it; you switch it back on there.</p>
+<h2 class="wp-block-heading" id="spot-the-classic-problems">Spot the classic problems</h2>
+<h3 class="wp-block-heading" id="step-7-multiply-by-loops-in-a-nested-loop-join">Step 7: Multiply by loops in a nested loop join</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. In a <strong>Nested Loop</strong> join, the inner node (the second child) runs once for every row from the outer node. Its numbers are per loop, and forgetting to multiply them is the most common reading mistake.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS)
+SELECT c.full_name, o.order_id, o.amount
+  FROM customers c
+  JOIN orders o ON o.customer_id = c.customer_id
+ WHERE c.customer_id BETWEEN 100 AND 109
+   AND o.status = &#39;pending&#39;;</code></pre><figcaption class="st-code-caption">Pending orders for ten customers</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                                QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop  (cost=5.53..3509.66 rows=11 width=27) (actual time=0.129..0.690 rows=100 loops=1)
+   Buffers: shared hit=1133
+   -&gt;  Index Scan using customers_pkey on customers c  (cost=0.28..8.48 rows=10 width=17) (actual time=0.004..0.007 rows=10 loops=1)
+         Index Cond: ((customer_id &gt;= 100) AND (customer_id &lt;= 109))
+         Buffers: shared hit=3
+   -&gt;  Bitmap Heap Scan on orders o  (cost=5.25..350.11 rows=1 width=18) (actual time=0.061..0.066 rows=10 loops=10)
+         Recheck Cond: (c.customer_id = customer_id)
+         Filter: (status = &#39;pending&#39;::text)
+         Rows Removed by Filter: 100
+         Heap Blocks: exact=1100
+         Buffers: shared hit=1130
+         -&gt;  Bitmap Index Scan on orders_customer_id_idx  (cost=0.00..5.25 rows=110 width=0) (actual time=0.004..0.004 rows=110 loops=10)
+               Index Cond: (customer_id = c.customer_id)
+               Buffers: shared hit=30
+ Planning:
+   Buffers: shared hit=103 read=2 dirtied=1
+ Planning Time: 0.589 ms
+ Execution Time: 0.812 ms
+(18 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>The outer Index Scan on customers returns 10 rows, so the inner Bitmap Heap Scan on orders runs <code class="inline-code">loops=10</code>. Its <code class="inline-code">rows=10</code> is an average: 10 × 10 = 100 rows in total, which matches the top node. <code class="inline-code">Rows Removed by Filter: 100</code> is also per loop, so 1,000 orders were read and discarded. <code class="inline-code">Heap Blocks: exact=1100</code> and the Buffers line are already totals for all loops.</p>
+<p>Now look at the estimate: <code class="inline-code">rows=1</code> per loop against 10 actual. The planner treats customer and status as independent, but in this data all 100 pending orders belong to one customer (101). An average of 10 hides that fact: one loop returned 100 rows and nine returned none. When numbers like this matter, extended statistics (Part 32) can teach the planner about related columns.</p>
+<h3 class="wp-block-heading" id="step-8-see-a-sort-spill-to-disk-and-fix-it-with-work-mem">Step 8: See a sort spill to disk and fix it with work_mem</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. Sorts and hash tables may use up to <code class="inline-code">work_mem</code> of memory each (default 4MB; hash operations can use <code class="inline-code">hash_mem_multiplier</code> times that, default 2.0). If the data does not fit, PostgreSQL writes it to temporary files. EXPLAIN shows this in two places.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SHOW work_mem;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM orders ORDER BY amount DESC, order_id;</code></pre><figcaption class="st-code-caption">Sort all 550,000 orders with the default work_mem</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                     QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=75193.95..76568.95 rows=550000 width=30) (actual time=462.127..614.122 rows=550000 loops=1)
+   Sort Key: amount DESC, order_id
+   Sort Method: external merge  Disk: 22184kB
+   Buffers: shared hit=4094, temp read=2773 written=2784
+   -&gt;  Seq Scan on orders  (cost=0.00..9594.00 rows=550000 width=30) (actual time=0.002..37.466 rows=550000 loops=1)
+         Buffers: shared hit=4094
+ Planning:
+   Buffers: shared hit=15
+ Planning Time: 0.052 ms
+ Execution Time: 648.005 ms
+(10 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p><code class="inline-code">Sort Method: external merge  Disk: 22184kB</code> means the sort did not fit in 4 MB and used about 22 MB of temporary files. The Buffers line confirms it with <code class="inline-code">temp read=2773 written=2784</code>: temporary blocks written and read back. Now give this session more memory and run it again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SET work_mem = &#39;64MB&#39;;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM orders ORDER BY amount DESC, order_id;
+
+RESET work_mem;</code></pre><figcaption class="st-code-caption">Same sort with 64MB of work_mem</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                     QUERY PLAN
+---------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=62033.95..63408.95 rows=550000 width=30) (actual time=656.370..728.560 rows=550000 loops=1)
+   Sort Key: amount DESC, order_id
+   Sort Method: quicksort  Memory: 50039kB
+   Buffers: shared hit=4094
+   -&gt;  Seq Scan on orders  (cost=0.00..9594.00 rows=550000 width=30) (actual time=0.008..38.421 rows=550000 loops=1)
+         Buffers: shared hit=4094
+ Planning Time: 0.125 ms
+ Execution Time: 753.313 ms
+(8 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>Verify: the sort now runs in memory (<code class="inline-code">quicksort  Memory: 50039kB</code>) and the temp numbers are gone. Notice that the execution time did <em>not</em> improve on this test machine; it was a little slower. The temporary files were small and stayed in the operating system's file cache, so the disk sort was cheap. On a busy server with real disk I/O the in-memory sort usually wins, but this is exactly why you measure instead of assuming.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Do not raise work_mem for everyone at once</p><div class="st-callout-body"><p>work_mem applies to each sort or hash operation, and one query can run several at the same time, in many sessions. Setting it to 64MB in postgresql.conf could use many times that amount of RAM under load. Raise it per session (SET work_mem) or per role (ALTER ROLE ... SET work_mem) for the reports that need it. Part 28 covers memory tuning in detail.</p></div></aside>
+<h3 class="wp-block-heading" id="step-9-read-heap-fetches-on-an-index-only-scan">Step 9: Read Heap Fetches on an index-only scan</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. An <strong>Index Only Scan</strong> answers the query from the index alone, but only for table pages marked all-visible in the <strong>visibility map</strong> (a small file per table that VACUUM maintains, see Part 12). For other pages it must visit the table to check whether each row is visible to your transaction. <code class="inline-code">Heap Fetches</code> counts those table visits. Update some rows first, with autovacuum still off:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">UPDATE orders SET amount = amount + 1 WHERE customer_id &lt;= 500;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*) FROM orders WHERE customer_id &lt;= 500;</code></pre><figcaption class="st-code-caption">Count rows right after an UPDATE</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                                      QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=4845.64..4845.65 rows=1 width=8) (actual time=31.461..31.462 rows=1 loops=1)
+   Buffers: shared hit=110087
+   -&gt;  Index Only Scan using orders_customer_id_idx on orders  (cost=0.42..4695.47 rows=60067 width=0) (actual time=0.466..28.200 rows=55000 loops=1)
+         Index Cond: (customer_id &lt;= 500)
+         Heap Fetches: 110000
+         Buffers: shared hit=110087
+ Planning Time: 0.078 ms
+ Execution Time: 31.486 ms
+(8 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>The index-only scan returned 55,000 rows but made 110,000 heap fetches and touched 110,087 buffers. The UPDATE created new row versions and new index entries, while the old ones are still there (MVCC, Part 11), so PostgreSQL checked both. The buffer count is larger than the whole table because Buffers counts every access, not distinct pages.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM orders;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*) FROM orders WHERE customer_id &lt;= 500;
+
+ALTER TABLE orders RESET (autovacuum_enabled);</code></pre><figcaption class="st-code-caption">VACUUM, check again, and switch autovacuum back on</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                                     QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=1418.11..1418.12 rows=1 width=8) (actual time=6.965..6.965 rows=1 loops=1)
+   Buffers: shared hit=87
+   -&gt;  Index Only Scan using orders_customer_id_idx on orders  (cost=0.42..1282.89 rows=54084 width=0) (actual time=0.011..3.943 rows=55000 loops=1)
+         Index Cond: (customer_id &lt;= 500)
+         Heap Fetches: 0
+         Buffers: shared hit=87
+ Planning:
+   Buffers: shared hit=12
+ Planning Time: 0.103 ms
+ Execution Time: 6.986 ms
+(10 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>Verify: <code class="inline-code">Heap Fetches: 0</code>, 87 buffers instead of 110,087, and about 7 ms instead of 31 ms. When you see high Heap Fetches on a production table, check its vacuum history in <code class="inline-code">pg_stat_user_tables</code> before you touch the query. The last statement undoes the change from Step 6.</p>
+<h2 class="wp-block-heading" id="explain-writes-and-parameterised-queries-safely">Explain writes and parameterised queries safely</h2>
+<h3 class="wp-block-heading" id="step-10-explain-analyze-an-update-inside-a-transaction">Step 10: EXPLAIN ANALYZE an UPDATE inside a transaction</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. The documentation's advice for data-changing statements is to wrap them in a transaction and roll it back. The <code class="inline-code">WAL</code> option adds how much write-ahead log the statement produced, which matters for replication and backups (Parts 15 and 19).</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">BEGIN;
+
+EXPLAIN (ANALYZE, BUFFERS, WAL)
+UPDATE orders SET status = &#39;shipped&#39;
+ WHERE customer_id = 101 AND status = &#39;pending&#39;;
+
+ROLLBACK;</code></pre><figcaption class="st-code-caption">Measure an UPDATE without keeping its changes</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>ANALYZE</td><td>Runs the UPDATE for real, so the measured numbers are real.</td></tr><tr><td>BUFFERS</td><td>Shows pages hit, read, dirtied and written, including the pages the update changes.</td></tr><tr><td>WAL</td><td>Shows WAL records, full page images (fpi), bytes and, on PostgreSQL 18, how often WAL buffers were full. Only non-zero values are printed. Requires ANALYZE.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                                               QUERY PLAN
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Update on orders  (cost=5.24..388.70 rows=0 width=0) (actual time=1.121..1.121 rows=0 loops=1)
+   Buffers: shared hit=1309
+   WAL: records=397 bytes=28490
+   -&gt;  Bitmap Heap Scan on orders  (cost=5.24..388.70 rows=1 width=38) (actual time=0.036..0.186 rows=100 loops=1)
+         Recheck Cond: (customer_id = 101)
+         Filter: (status = &#39;pending&#39;::text)
+         Rows Removed by Filter: 10
+         Heap Blocks: exact=110
+         Buffers: shared hit=113
+         -&gt;  Bitmap Index Scan on orders_customer_id_idx  (cost=0.00..5.24 rows=109 width=0) (actual time=0.014..0.014 rows=110 loops=1)
+               Index Cond: (customer_id = 101)
+               Buffers: shared hit=3
+ Planning:
+   Buffers: shared hit=5
+ Planning Time: 0.098 ms
+ Execution Time: 1.148 ms
+(16 rows)</code></pre><figcaption class="st-code-caption">Output (expected output: captured on PostgreSQL 16; on PostgreSQL 18 row counts show two decimals and index scans add an Index Searches line)</figcaption></figure>
+<p>The Update node shows <code class="inline-code">rows=0</code> because an UPDATE without RETURNING sends no rows back; the Bitmap Heap Scan below it found the 100 rows that were changed. <code class="inline-code">WAL: records=397 bytes=28490</code> is the log volume for changing 100 rows and their index entries. No <code class="inline-code">fpi</code> value appears, which means no full page images were needed in this run.</p>
+<p>Verify that nothing changed after the ROLLBACK:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT count(*) FROM orders WHERE customer_id = 101 AND status = &#39;pending&#39;;</code></pre><figcaption class="st-code-caption">Verify the rows are still pending</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> count
+-------
+   100
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<aside class="st-callout st-callout--danger" role="note"><p class="st-callout-title">Statements that ROLLBACK cannot undo</p><div class="st-callout-body"><p>BEGIN and ROLLBACK protect table data, but not everything. A sequence used by an INSERT stays advanced, and a statement that calls a function with outside effects (for example sending data with dblink) cannot be rolled back. Never run EXPLAIN ANALYZE on a DELETE or UPDATE on production outside a transaction.</p></div></aside>
+<h3 class="wp-block-heading" id="step-11-explain-a-query-that-contains-1-with-generic-plan">Step 11: Explain a query that contains $1 with GENERIC_PLAN</h3>
+<p>On db1, as the postgres operating system user, connected to the <strong>shop</strong> database with <code class="inline-code">sudo -u postgres psql -d shop</code>. Queries you copy from pg_stat_statements have their constants replaced by <code class="inline-code">$1</code>, <code class="inline-code">$2</code> and so on. EXPLAIN cannot run them as they are, but the <code class="inline-code">GENERIC_PLAN</code> option (PostgreSQL 16 and later) plans them without values.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (GENERIC_PLAN) SELECT * FROM orders WHERE customer_id = $1;</code></pre><figcaption class="st-code-caption">Plan a parameterised query</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                                      QUERY PLAN
+---------------------------------------------------------------------------------------
+ Bitmap Heap Scan on orders  (cost=5.27..388.46 rows=109 width=30)
+   Recheck Cond: (customer_id = $1)
+   -&gt;  Bitmap Index Scan on orders_customer_id_idx  (cost=0.00..5.24 rows=109 width=0)
+         Index Cond: (customer_id = $1)
+(4 rows)</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>This is the generic plan: the one PostgreSQL would use for a prepared statement without knowing the value. It cannot be combined with ANALYZE, because there is nothing to run. To measure real times, replace <code class="inline-code">$1</code> with a typical value, ideally one taken from your application logs, and use <code class="inline-code">EXPLAIN (ANALYZE, BUFFERS)</code> as before.</p>
+<h2 class="wp-block-heading" id="a-dba-s-order-for-reading-any-plan">A DBA's order for reading any plan</h2>
+<p>Plans for real queries can be a hundred lines long. Go through them in this order:</p>
+<ol class="wp-block-list"><li><strong>Execution Time</strong> at the bottom: is it really slow, and is Planning Time a surprise?</li><li><strong>Estimated rows versus actual rows × loops</strong> on each node. Find the lowest node where they differ by ten times or more; that is usually the root cause.</li><li><strong>Buffers</strong>: which node has the biggest jump in shared hit + read compared with its children? That node does the work.</li><li><strong>Rows Removed by Filter</strong> much larger than the rows returned: a missing or unusable index.</li><li><strong>temp read/written</strong>, <strong>Sort Method: external merge</strong> or <strong>Batches</strong> greater than 1 on a Hash node: work_mem is too small for this operation.</li><li><strong>Heap Fetches</strong> close to the rows returned on an Index Only Scan: the table needs VACUUM.</li></ol>
+<p>For a plan you want to keep or compare later, <code class="inline-code">EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)</code> gives the same information in a form that tools and scripts can read. <code class="inline-code">EXPLAIN (SETTINGS)</code> adds any planner-related setting that differs from its default, for example <code class="inline-code">Settings: work_mem = '64MB'</code>, which is useful when you send a plan to a colleague.</p>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="error-explain-option-wal-requires-analyze">ERROR: EXPLAIN option WAL requires ANALYZE</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (WAL) DELETE FROM orders WHERE order_id = 1;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  EXPLAIN option WAL requires ANALYZE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>WAL, TIMING and SERIALIZE only make sense when the statement runs. Add ANALYZE, and for a DELETE like this one put it inside BEGIN ... ROLLBACK as in Step 10.</p>
+<h3 class="wp-block-heading" id="error-there-is-no-parameter-1">ERROR: there is no parameter $1</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id = $1;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  there is no parameter $1
+LINE 1: EXPLAIN ANALYZE SELECT * FROM orders WHERE customer_id = $1;
+                                                                 ^</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The query came from pg_stat_statements or a log. Use <code class="inline-code">EXPLAIN (GENERIC_PLAN)</code> to see the plan, or replace the placeholders with real values to run it. Trying both at once gives <code class="inline-code">ERROR:  EXPLAIN options ANALYZE and GENERIC_PLAN cannot be used together</code>.</p>
+<h3 class="wp-block-heading" id="comparing-cost-with-milliseconds">Comparing cost with milliseconds</h3>
+<p>Cost is in planner units, actual time is in milliseconds, and they are not expected to match. Compare estimated rows with actual rows instead, and compare costs only between plans for the same query.</p>
+<h3 class="wp-block-heading" id="forgetting-to-multiply-by-loops">Forgetting to multiply by loops</h3>
+<p>A node with <code class="inline-code">actual time=0.061..0.066 rows=10 loops=10</code> spent about 0.66 ms and returned 100 rows in total, not 0.066 ms and 10 rows. On the inner side of nested loops and in parallel plans, always multiply.</p>
+<h3 class="wp-block-heading" id="treating-a-limit-plan-as-a-bad-estimate">Treating a LIMIT plan as a bad estimate</h3>
+<p>Under a Limit node, child nodes show estimated cost and rows as if they ran to completion, while the actual numbers stop early. The documentation calls this a display difference, not an estimation error.</p>
+<h3 class="wp-block-heading" id="trusting-timings-from-explain-analyze-too-much">Trusting timings from EXPLAIN ANALYZE too much</h3>
+<p>Measuring the time of every node adds overhead, especially for nodes that run many times and on machines with slow clock calls. If you only need row counts, use <code class="inline-code">EXPLAIN (ANALYZE, TIMING OFF)</code>; the total execution time is still measured. EXPLAIN ANALYZE also does not send rows to the client, so network time and, unless you add <code class="inline-code">SERIALIZE</code>, the cost of converting results to text are not included.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>Run <code class="inline-code">EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE order_date = '2026-03-15';</code> What kind of scan do you get, how many rows are removed by the filter, and how many buffers are used?</li><li>Create an index that fixes it, run the query again and compare the buffer counts. Then drop your index.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answer</p><div class="st-callout-body"><p>Without an index on order_date you get a Parallel Seq Scan that returns 1,667 rows (about 556 per process over 3 loops), removes about 182,778 rows per process by the filter and uses about 4,500 shared buffers: the whole table, which grew after the UPDATE in Step 9. After CREATE INDEX orders_order_date_idx ON orders (order_date); the plan switches to a Bitmap Index Scan plus Bitmap Heap Scan with Heap Blocks: exact=1667 and about 1,671 buffers, and the time falls from about 42 ms to about 2 ms on the test machine. The buffer saving is smaller than in Step 5 because each matching row sits on a different page. Clean up with DROP INDEX orders_order_date_idx;</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># Create and connect to the practice database (db1, as your sudo user)
+sudo -u postgres createdb shop
+sudo -u postgres psql -d shop
+
+# Estimated plan only, the statement does not run
+EXPLAIN SELECT * FROM orders WHERE customer_id = 42;
+
+# Run it and show actual time, rows, loops and buffers
+EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM orders WHERE customer_id = 42;
+
+# Add I/O wait times for this session (superuser)
+SET track_io_timing = on;
+
+# Enable I/O timing for the whole cluster (reload is enough)
+ALTER SYSTEM SET track_io_timing = on;
+SELECT pg_reload_conf();
+
+# Measure a data change without keeping it
+BEGIN;
+EXPLAIN (ANALYZE, BUFFERS, WAL) UPDATE orders SET status = &#39;shipped&#39; WHERE customer_id = 101;
+ROLLBACK;
+
+# Plan a query that contains $1 (PostgreSQL 16+)
+EXPLAIN (GENERIC_PLAN) SELECT * FROM orders WHERE customer_id = $1;
+
+# Only row counts, less overhead
+EXPLAIN (ANALYZE, TIMING OFF) SELECT count(*) FROM orders WHERE customer_id = 42;
+
+# Show non-default planner settings, or machine-readable output
+EXPLAIN (SETTINGS) SELECT * FROM orders WHERE customer_id = 42;
+EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM orders WHERE customer_id = 42;
+
+# Fixes used in this part
+CREATE INDEX orders_customer_id_idx ON orders (customer_id);
+ANALYZE orders;
+SET work_mem = &#39;64MB&#39;;
+VACUUM orders;
+
+# Clean up the practice database (from the shell)
+sudo -u postgres dropdb shop</code></pre><figcaption class="st-code-caption">Every command from this part, in order</figcaption></figure>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Clean up only the practice database</p><div class="st-callout-body"><p>dropdb removes the database and all its data without asking. Check the name twice and never run it against a real database.</p></div></aside>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Plain EXPLAIN shows the estimated plan and is safe to run anywhere.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>EXPLAIN (ANALYZE, BUFFERS) runs the statement and shows actual time, rows, loops and pages; on PostgreSQL 18 BUFFERS is included automatically.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Read plans from the inside out and multiply per-loop numbers by loops.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>A large gap between estimated and actual rows usually means stale or missing statistics; run ANALYZE.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Big Rows Removed by Filter points to a missing index; temp read/written points to work_mem; high Heap Fetches points to VACUUM.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Wrap EXPLAIN ANALYZE of INSERT, UPDATE, DELETE and MERGE in BEGIN ... ROLLBACK.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Use GENERIC_PLAN for queries with $1 copied from pg_stat_statements.</li></ul>
+<p>In Part 27 we build on these plans to choose the right index type: B-tree, GIN, GiST, BRIN, partial and expression indexes.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, explain, query-tuning, performance</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/" rel="prev">PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-27-index-strategy/" rel="next">PostgreSQL DBA Part 27: Index Strategy, B-tree to BRIN</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-lessons -->
+<section class="st-related" aria-labelledby="st-lessons-title">
+<h2 id="st-lessons-title" class="st-related-title">See it move: animated lessons</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/learn/read-a-query-plan/"><span class="st-related-cat">Free lesson</span><span class="st-related-name">Reading a query plan</span></a></li>
+<li><a class="st-related-card" href="/learn/how-an-index-works/"><span class="st-related-cat">Free lesson</span><span class="st-related-name">How an index works</span></a></li>
+<li><a class="st-related-card" href="/learn/when-indexes-are-ignored/"><span class="st-related-cat">Free lesson</span><span class="st-related-name">When an index is ignored</span></a></li>
+</ul>
+</section>
+<!-- /st-lessons -->
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 12: VACUUM and Autovacuum Tuning</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-27-index-strategy/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 27: Index Strategy, B-tree to BRIN</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

@@ -1,0 +1,648 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="Enable pg_stat_statements on PostgreSQL 18, find the queries that cost the most time and I/O, and prove a fix by resetting one statement. Real output.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements">
+<meta property="og:description" content="Enable pg_stat_statements on PostgreSQL 18, find the queries that cost the most time and I/O, and prove a fix by resetting one statement. Real output.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="pg-stat-statements">
+<meta property="article:tag" content="performance">
+<meta property="article:tag" content="monitoring">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements">
+<meta property="article:published_time" content="2026-12-10T17:36:09+05:30">
+<meta property="article:modified_time" content="2026-12-10T17:36:09+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements">
+<meta name="twitter:description" content="Enable pg_stat_statements on PostgreSQL 18, find the queries that cost the most time and I/O, and prove a fix by resetting one statement. Real output.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="25 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/","name":"PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-12-10T17:36:09+05:30","dateModified":"2026-12-10T17:36:09+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/#article","headline":"PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"Enable pg_stat_statements on PostgreSQL 18, find the queries that cost the most time and I/O, and prove a fix by resetting one statement. Real output.","datePublished":"2026-12-10T17:36:09+05:30","dateModified":"2026-12-10T17:36:09+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, pg-stat-statements, performance, monitoring"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-25-pg-stat-statements" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-12-10T17:36:09+05:30" itemprop="datePublished">10/12/2026</time></span><span class="st-read-time">25 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 25: Find Slow Queries with pg_stat_statements" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-25-find-slow-queries-with-pg-s-j1bg5-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#enable-pg-stat-statements">Enable pg_stat_statements</a></li><li><a href="#create-a-sample-workload">Create a sample workload</a></li><li><a href="#find-the-most-expensive-queries">Find the most expensive queries</a></li><li><a href="#fix-one-query-and-prove-it">Fix one query and prove it</a></li><li><a href="#control-who-can-see-query-text">Control who can see query text</a></li><li><a href="#settings-and-postgresql-18-changes">Settings and PostgreSQL 18 changes</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is <strong>Part 25 of the PostgreSQL DBA series</strong>. In Part 24 we used the cumulative statistics views to see which tables and indexes are busy. Those views tell you <em>where</em> the work happens, but not <em>which SQL statements</em> cause it. That is the job of <code class="inline-code">pg_stat_statements</code>, and by the end of this part you will have it running on PostgreSQL 18 and know how to read it to find the queries worth fixing first.</p>
+<p><code class="inline-code">pg_stat_statements</code> is an extension that ships with PostgreSQL. Once it is loaded, it keeps a running total for every distinct SQL statement the server executes: how many times it ran, the total and average time, how many rows it returned and how many data blocks it touched. You then query it like a normal view and sort by the column that matters to you.</p>
+<p>Turning it on takes one configuration line, one restart and one SQL command. The rest of this part is about reading the numbers correctly, because the slowest single query is often not the query that costs your server the most.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>How <code class="inline-code">pg_stat_statements</code> groups statements and why you see <code class="inline-code">$1</code> instead of real values</li><li>How to enable it on Ubuntu: <code class="inline-code">shared_preload_libraries</code>, a restart and <code class="inline-code">CREATE EXTENSION</code></li><li>Four queries that find the most expensive SQL: by total time, by average time, by share of the workload and by I/O</li><li>How to prove a fix worked by resetting the statistics for one statement</li><li>Who can see other users' query text, and how to grant it with <code class="inline-code">pg_read_all_stats</code></li><li>The settings that control the extension and the mistakes that stop it working</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 24 of this series, especially Part 5 (editing postgresql.conf, reload versus restart), Part 7 (roles and privileges) and Part 24 (statistics views).</li><li>One Ubuntu server with PostgreSQL 18 from the PGDG repository and the default cluster <strong>18 main</strong> on port 5432, set up as in Part 2.</li><li>A user with <code class="inline-code">sudo</code> rights. You run SQL as the <code class="inline-code">postgres</code> operating system user, which connects as the <code class="inline-code">postgres</code> superuser through peer authentication.</li><li>Permission to restart PostgreSQL once. Loading <code class="inline-code">pg_stat_statements</code> cannot be done with a reload, so plan the restart for a quiet moment on a production server.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>Think of <code class="inline-code">pg_stat_statements</code> as a till receipt for your database. Every time a statement finishes, the extension adds a line to the receipt for that kind of statement: one more call, so many milliseconds, so many rows. It never stores every single execution; it only keeps running totals per statement.</p>
+<p>To decide which statements are "the same kind", PostgreSQL calculates a <strong>query identifier</strong> (the <code class="inline-code">queryid</code> column), a hash of the statement's structure after parsing. Two statements that differ only in their constant values get the same identifier. So <code class="inline-code">WHERE customer_id = 42</code> and <code class="inline-code">WHERE customer_id = 7</code> land on one line, and the extension shows the constant as a placeholder: <code class="inline-code">WHERE customer_id = $1</code>. This is called <strong>normalisation</strong>.</p>
+<p>The query identifier is computed by the core server when the setting <code class="inline-code">compute_query_id</code> allows it. Its default, <code class="inline-code">auto</code>, lets modules such as <code class="inline-code">pg_stat_statements</code> switch it on automatically, so you normally do not touch it.</p>
+<p>The counters live in <strong>shared memory</strong>, the memory area every PostgreSQL process can read. Shared memory is sized when the server starts, which is why the module must be listed in <code class="inline-code">shared_preload_libraries</code> and why adding or removing it needs a restart. The query texts themselves are kept in a file on disk (in the <code class="inline-code">pg_stat_tmp</code> folder of the data directory), not in shared memory.</p>
+<p>Statistics are collected for <strong>all databases</strong> in the cluster. The <code class="inline-code">CREATE EXTENSION</code> command only creates the view and functions in the database where you run it, so you can read the numbers. Each row of the view is one combination of user, database, query identifier and whether the statement was top level.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">application sessions --(SQL)--&gt; backend process --(when the statement ends)--&gt; counters in shared memory
+                                                                              |
+DBA: SELECT ... FROM pg_stat_statements  &lt;-------------------------------------+</code></pre><figcaption class="st-code-caption">Where the numbers come from</figcaption></figure>
+<p>The columns you will use most often:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>What it means</th></tr></thead><tbody><tr><td>queryid</td><td>Hash that identifies the normalised statement</td></tr><tr><td>query</td><td>Text of a representative statement, with constants replaced by $1, $2 ...</td></tr><tr><td>calls</td><td>Number of times the statement was executed</td></tr><tr><td>total_exec_time</td><td>Total time spent executing it, in milliseconds</td></tr><tr><td>mean_exec_time / max_exec_time / stddev_exec_time</td><td>Average, slowest and spread of execution time, in milliseconds</td></tr><tr><td>rows</td><td>Total rows retrieved or affected</td></tr><tr><td>shared_blks_hit / shared_blks_read</td><td>8 kB blocks found in shared buffers / read from outside them</td></tr><tr><td>temp_blks_written</td><td>Blocks written to temporary files, for example by sorts that did not fit in work_mem</td></tr><tr><td>toplevel</td><td>True if the client issued the statement directly, false if it ran inside a function</td></tr></tbody></table></figure>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">Note</p><div class="st-callout-body"><p>Times are in milliseconds and cover the execution phase only. Planning time is in separate <code class="inline-code">*_plan_time</code> columns, which stay at zero unless you turn on <code class="inline-code">pg_stat_statements.track_planning</code>.</p></div></aside>
+<h2 class="wp-block-heading" id="enable-pg-stat-statements">Enable pg_stat_statements</h2>
+<h3 class="wp-block-heading" id="step-1-check-whether-it-is-already-loaded">Step 1: Check whether it is already loaded</h3>
+<p>On the database server (db1), as a sudo user. First see what <code class="inline-code">shared_preload_libraries</code> contains now, so you do not remove another library that is already there.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SHOW shared_preload_libraries;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> shared_preload_libraries 
+--------------------------
+ 
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The value is empty, which is the default. If your server already lists libraries here (for example <code class="inline-code">auto_explain</code> from Part 23), keep them and add <code class="inline-code">pg_stat_statements</code> to the list, separated by a comma.</p>
+<h3 class="wp-block-heading" id="step-2-add-the-library-to-postgresql-conf">Step 2: Add the library to postgresql.conf</h3>
+<p>On db1, as a sudo user. Open the main configuration file in an editor:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo nano /etc/postgresql/18/main/postgresql.conf</code></pre></figure>
+<p>Find the two lines below and change them. <code class="inline-code">track_io_timing</code> is optional but useful: it fills in the read and write time columns so you can see how long a statement waited for disk.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#shared_preload_libraries = &#39;&#39;
+#track_io_timing = off
+
+# after
+shared_preload_libraries = &#39;pg_stat_statements&#39;
+track_io_timing = on</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Setting</th><th>Default</th><th>How it is applied</th></tr></thead><tbody><tr><td>shared_preload_libraries</td><td>'' (empty)</td><td>Server start only: needs a restart</td></tr><tr><td>track_io_timing</td><td>off</td><td>Reload; only superusers and users with the SET privilege can change it in a session</td></tr><tr><td>compute_query_id</td><td>auto</td><td>Leave it at auto; pg_stat_statements enables it</td></tr></tbody></table></figure>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Warning</p><div class="st-callout-body"><p>The documentation warns that <code class="inline-code">track_io_timing</code> asks the operating system for the current time over and over, which can be expensive on some platforms. Measure the overhead with <code class="inline-code">/usr/lib/postgresql/18/bin/pg_test_timing</code> before enabling it on a busy production server.</p></div></aside>
+<p>To see what happens if you only reload, run a reload now and check the pending_restart flag:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SELECT pg_reload_conf();&quot;
+sudo -u postgres psql -c &quot;SELECT name, setting, pending_restart FROM pg_settings WHERE name IN (&#39;shared_preload_libraries&#39;,&#39;track_io_timing&#39;);&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">           name           | setting | pending_restart 
+--------------------------+---------+-----------------
+ shared_preload_libraries |         | t
+ track_io_timing          | on      | f
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">track_io_timing</code> is already active because it is reloadable. <code class="inline-code">shared_preload_libraries</code> is still empty and <code class="inline-code">pending_restart</code> is <code class="inline-code">t</code>: the new value is waiting for a restart. The server log says the same:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">LOG:  parameter &quot;track_io_timing&quot; changed to &quot;on&quot;
+LOG:  parameter &quot;shared_preload_libraries&quot; cannot be changed without restarting the server
+LOG:  configuration file &quot;/etc/postgresql/18/main/postgresql.conf&quot; contains errors; unaffected changes were applied</code></pre><figcaption class="st-code-caption">Output from /var/log/postgresql/postgresql-18-main.log (timestamps removed)</figcaption></figure>
+<h3 class="wp-block-heading" id="step-3-restart-the-cluster">Step 3: Restart the cluster</h3>
+<p>On db1, as a sudo user. A restart disconnects every session, so tell application owners first.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl restart postgresql@18-main
+pg_lsclusters</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Ver Cluster Port Status Owner    Data directory              Log file
+18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>If you prefer the PostgreSQL wrapper, <code class="inline-code">sudo pg_ctlcluster 18 main restart</code> does the same thing. Verify that the library is now loaded and look at the extension's own settings:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;SHOW shared_preload_libraries;&quot;
+sudo -u postgres psql -c &quot;SELECT name, setting, context FROM pg_settings WHERE name LIKE &#39;pg_stat_statements.%&#39; ORDER BY name;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> shared_preload_libraries 
+--------------------------
+ pg_stat_statements
+(1 row)
+
+               name                | setting |  context   
+-----------------------------------+---------+------------
+ pg_stat_statements.max            | 5000    | postmaster
+ pg_stat_statements.save           | on      | sighup
+ pg_stat_statements.track          | top     | superuser
+ pg_stat_statements.track_planning | off     | superuser
+ pg_stat_statements.track_utility  | on      | superuser
+(5 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The <code class="inline-code">context</code> column tells you how each setting is changed: <code class="inline-code">postmaster</code> means restart, <code class="inline-code">sighup</code> means reload, <code class="inline-code">superuser</code> means a superuser can also change it in a session. These defaults match the documentation and are fine to start with.</p>
+<h3 class="wp-block-heading" id="step-4-create-the-extension-in-your-working-database">Step 4: Create the extension in your working database</h3>
+<p>On db1, as the <code class="inline-code">postgres</code> user. We use a scratch database called <code class="inline-code">shopdb</code>. Create the extension in every database from which you want to <em>read</em> the statistics; it still records statements from all databases.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;CREATE DATABASE shopdb;&quot;
+sudo -u postgres psql -d shopdb -c &quot;CREATE EXTENSION pg_stat_statements;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE DATABASE
+CREATE EXTENSION</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Verify with the extension's information view, which has a single row:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT * FROM pg_stat_statements_info;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> dealloc |          stats_reset          
+---------+-------------------------------
+       0 | 2026-11-25 12:47:43.615382+00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">dealloc</code> counts how many times entries were thrown away because more than <code class="inline-code">pg_stat_statements.max</code> distinct statements were seen. <code class="inline-code">stats_reset</code> is when all statistics were last cleared. If you see this row, the extension is working.</p>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Tip</p><div class="st-callout-body"><p>Many DBAs also create the extension in the <code class="inline-code">postgres</code> database, because that is where they connect for admin work. To undo everything later: <code class="inline-code">DROP EXTENSION pg_stat_statements;</code> in each database, remove it from <code class="inline-code">shared_preload_libraries</code> and restart.</p></div></aside>
+<h2 class="wp-block-heading" id="create-a-sample-workload">Create a sample workload</h2>
+<p>Statistics are only interesting when something runs. We build an orders table and drive four kinds of statements against it with pgbench, the benchmarking tool that comes with PostgreSQL.</p>
+<h3 class="wp-block-heading" id="step-5-create-the-sample-table">Step 5: Create the sample table</h3>
+<p>On db1, as the <code class="inline-code">postgres</code> user, in <code class="inline-code">shopdb</code>. The table has a primary key on <code class="inline-code">order_id</code> but, on purpose, no index on <code class="inline-code">customer_id</code>.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE orders (
+    order_id     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id  integer       NOT NULL,
+    status       text          NOT NULL,
+    amount       numeric(10,2) NOT NULL,
+    note         text,
+    created_at   timestamptz   NOT NULL
+);
+
+INSERT INTO orders (customer_id, status, amount, note, created_at)
+SELECT (random() * 20000)::int + 1,
+       (ARRAY[&#39;new&#39;,&#39;paid&#39;,&#39;shipped&#39;])[1 + (g % 3)],
+       round((random() * 5000)::numeric, 2),
+       md5(g::text) || md5((g * 7)::text),
+       now() - (g || &#39; minutes&#39;)::interval
+  FROM generate_series(1, 300000) AS g;
+
+ANALYZE orders;</code></pre><figcaption class="st-code-caption">300,000 sample orders</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE TABLE
+INSERT 0 300000
+ANALYZE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h3 class="wp-block-heading" id="step-6-write-four-workload-scripts">Step 6: Write four workload scripts</h3>
+<p>On db1, as the <code class="inline-code">postgres</code> operating system user (its home directory is <code class="inline-code">/var/lib/postgresql</code>). Each file is one pgbench transaction. <code class="inline-code">\set</code> picks a random value, and <code class="inline-code">:cid</code> or <code class="inline-code">:oid</code> inserts it into the SQL.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -i -u postgres
+mkdir -p ~/workload &amp;&amp; cd ~/workload
+
+cat &gt; by_customer.sql &lt;&lt;&#39;EOF&#39;
+\set cid random(1, 20000)
+SELECT order_id, amount, status FROM orders WHERE customer_id = :cid;
+EOF
+
+cat &gt; by_id.sql &lt;&lt;&#39;EOF&#39;
+\set oid random(1, 300000)
+SELECT order_id, customer_id, amount FROM orders WHERE order_id = :oid;
+EOF
+
+cat &gt; ship.sql &lt;&lt;&#39;EOF&#39;
+\set oid random(1, 300000)
+UPDATE orders SET status = &#39;shipped&#39; WHERE order_id = :oid;
+EOF
+
+cat &gt; report.sql &lt;&lt;&#39;EOF&#39;
+SELECT order_id, note FROM orders ORDER BY note LIMIT 50000;
+EOF</code></pre></figure>
+<p>There is no output. Check with <code class="inline-code">ls ~/workload</code>; you should see the four .sql files.</p>
+<h3 class="wp-block-heading" id="step-7-reset-the-statistics-and-run-the-workload">Step 7: Reset the statistics and run the workload</h3>
+<p>Still as the <code class="inline-code">postgres</code> user. Start from a clean slate so the numbers only describe this test, then run all four scripts together for 30 seconds.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">psql -d shopdb -c &quot;SELECT pg_stat_statements_reset();&quot;
+
+/usr/lib/postgresql/18/bin/pgbench -n -c 4 -j 2 -T 30 \
+  -f by_customer.sql@2 -f by_id.sql@20 -f ship.sql@5 -f report.sql@1 shopdb</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>-n</td><td>Perform no vacuuming before running the test; needed for a custom test without the standard pgbench tables</td></tr><tr><td>-c 4</td><td>Number of clients simulated, that is, number of concurrent database sessions</td></tr><tr><td>-j 2</td><td>Number of worker threads within pgbench</td></tr><tr><td>-T 30</td><td>Run the test for this many seconds</td></tr><tr><td>-f file@weight</td><td>Add a transaction script read from the file; the weight sets how often it is picked relative to the others</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">transaction type: multiple scripts
+scaling factor: 1
+query mode: simple
+number of clients: 4
+number of threads: 2
+maximum number of tries: 1
+duration: 30 s
+number of transactions actually processed: 11428
+number of failed transactions: 0 (0.000%)
+latency average = 10.538 ms
+initial connection time = 6.115 ms
+tps = 379.562821 (without initial connection time)</code></pre><figcaption class="st-code-caption">Output (pgbench summary, per-script lines trimmed)</figcaption></figure>
+<p>On PostgreSQL 18 the reset prints one row containing the time of the reset (a timestamp with time zone); before PostgreSQL 17 the function returned nothing. The pgbench numbers depend on your hardware, so yours will differ. What matters is that 11,428 transactions ran with no failures, and now <code class="inline-code">pg_stat_statements</code> has something to show.</p>
+<h2 class="wp-block-heading" id="find-the-most-expensive-queries">Find the most expensive queries</h2>
+<p>There is no single "slowest query". A DBA looks at the same view from four angles, and each answers a different question.</p>
+<h3 class="wp-block-heading" id="step-8-sort-by-total-execution-time">Step 8: Sort by total execution time</h3>
+<p>On db1, as the <code class="inline-code">postgres</code> user, in <code class="inline-code">shopdb</code>. This is the most useful query: which statements consumed the most server time overall?</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT queryid,
+       left(query, 60)                    AS query,
+       calls,
+       round(total_exec_time::numeric, 0) AS total_ms,
+       round(mean_exec_time::numeric, 2)  AS mean_ms,
+       rows
+  FROM pg_stat_statements
+ ORDER BY total_exec_time DESC
+ LIMIT 5;</code></pre><figcaption class="st-code-caption">Top 5 statements by total time</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">       queryid        |                            query                             | calls | total_ms | mean_ms |   rows   
+----------------------+--------------------------------------------------------------+-------+----------+---------+----------
+ -5259757585030337844 | SELECT order_id, note FROM orders ORDER BY note LIMIT $1     |   415 |    90482 |  218.03 | 20750000
+  8050982999726607845 | SELECT order_id, amount, status FROM orders WHERE customer_i |   790 |    18146 |   22.97 |    11862
+  6255225213605425321 | SELECT order_id, customer_id, amount FROM orders WHERE order |  8217 |      115 |    0.01 |     8217
+ -8472490887429388584 | UPDATE orders SET status = $1 WHERE order_id = $2            |  2006 |       96 |    0.05 |     2006
+  3042479536081193248 | SELECT pg_stat_statements_reset()                            |     1 |        0 |    0.07 |        1
+(5 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Read it row by row. The report query ran only 415 times but used about 90 seconds of execution time, because each run takes about 218 ms. The customer lookup comes second: 790 calls at about 23 ms each. The lookup by primary key ran 8,217 times, ten times more often, yet used only 115 ms in total.</p>
+<p>Notice the placeholders. pgbench sent thousands of different <code class="inline-code">customer_id</code> values, but you see one row with <code class="inline-code">$1</code>. The <code class="inline-code">queryid</code> is the stable handle you use to refer to that row later. The total of 90,482 ms is larger than the 30 seconds of the test because four sessions worked in parallel.</p>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">Note</p><div class="st-callout-body"><p>The query text is shortened with <code class="inline-code">left(query, 60)</code> only to fit the screen. Remove <code class="inline-code">left()</code> or use <code class="inline-code">\x</code> in psql to see the full text.</p></div></aside>
+<h3 class="wp-block-heading" id="step-9-see-each-statement-s-share-of-the-workload">Step 9: See each statement's share of the workload</h3>
+<p>A percentage is easier to explain to a manager or developer than milliseconds. The window function <code class="inline-code">sum() OVER ()</code> adds up the total time of all rows.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT left(query, 45) AS query,
+       calls,
+       round(total_exec_time::numeric, 0) AS total_ms,
+       round((100 * total_exec_time /
+              sum(total_exec_time) OVER ())::numeric, 1) AS pct_of_total
+  FROM pg_stat_statements
+ ORDER BY total_exec_time DESC
+ LIMIT 4;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                     query                     | calls | total_ms | pct_of_total 
+-----------------------------------------------+-------+----------+--------------
+ SELECT order_id, note FROM orders ORDER BY no |   415 |    90482 |         83.1
+ SELECT order_id, amount, status FROM orders W |   790 |    18146 |         16.7
+ SELECT order_id, customer_id, amount FROM ord |  8217 |      115 |          0.1
+ UPDATE orders SET status = $1 WHERE order_id  |  2006 |       96 |          0.1
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Two statements account for almost 100% of the execution time. Tuning the other two would save almost nothing, however often they run. On a real server this pattern is common: a handful of statements cause most of the load, and this query tells you which ones.</p>
+<h3 class="wp-block-heading" id="step-10-sort-by-average-time">Step 10: Sort by average time</h3>
+<p>Average time finds statements that feel slow to a user, even if they run rarely. The filter <code class="inline-code">calls &gt;= 50</code> hides one-off commands such as an index build.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT left(query, 50)                     AS query,
+       calls,
+       round(mean_exec_time::numeric, 2)   AS mean_ms,
+       round(stddev_exec_time::numeric, 2) AS stddev_ms,
+       round(max_exec_time::numeric, 2)    AS max_ms
+  FROM pg_stat_statements
+ WHERE calls &gt;= 50
+ ORDER BY mean_exec_time DESC
+ LIMIT 5;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                       query                        | calls | mean_ms | stddev_ms | max_ms 
+----------------------------------------------------+-------+---------+-----------+--------
+ SELECT order_id, note FROM orders ORDER BY note LI |   415 |  218.03 |     34.24 | 315.48
+ SELECT order_id, amount, status FROM orders WHERE  |   790 |   22.97 |      6.34 |   61.31
+ UPDATE orders SET status = $1 WHERE order_id = $2  |  2006 |    0.05 |      0.16 |   4.31
+ SELECT order_id, customer_id, amount FROM orders W |  8217 |    0.01 |      0.06 |   5.22
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The standard deviation (<code class="inline-code">stddev_ms</code>) shows how much each run varies. A small average with a large maximum, like the UPDATE (0.05 ms average, 4.31 ms maximum), usually means the statement sometimes waited, for example for a lock or for disk. A consistently slow statement, like the report, has a high average and a modest spread.</p>
+<h3 class="wp-block-heading" id="step-11-sort-by-i-o">Step 11: Sort by I/O</h3>
+<p>Time depends on how busy the server was. Block counts do not, so they are a fairer way to compare the work a statement does.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT left(query, 45)                           AS query,
+       shared_blks_hit + shared_blks_read        AS blocks_touched,
+       round(100.0 * shared_blks_hit /
+             nullif(shared_blks_hit + shared_blks_read, 0), 1) AS hit_pct,
+       temp_blks_written
+  FROM pg_stat_statements
+ ORDER BY shared_blks_hit + shared_blks_read DESC
+ LIMIT 4;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                     query                     | blocks_touched | hit_pct | temp_blks_written 
+-----------------------------------------------+----------------+---------+-------------------
+ SELECT order_id, amount, status FROM orders W |        3790420 |    97.9 |                 0
+ SELECT order_id, note FROM orders ORDER BY no |        2033692 |    98.5 |           1269757
+ SELECT order_id, customer_id, amount FROM ord |          32916 |    97.4 |                 0
+ UPDATE orders SET status = $1 WHERE order_id  |          22880 |    99.0 |                 0
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Now the customer lookup is first: 3,790,420 blocks for 790 calls is about 4,800 blocks (around 37 MB) per call to return about 15 rows. That is the signature of a full table scan. <code class="inline-code">hit_pct</code> is the share of blocks found in shared buffers, the PostgreSQL cache from Part 1.</p>
+<p>The report query wrote 1,269,757 temporary blocks: its sort did not fit in <code class="inline-code">work_mem</code> and spilled to disk. That is a memory tuning question for Part 28. <code class="inline-code">nullif(..., 0)</code> avoids a division by zero for statements that touch no blocks.</p>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Tip</p><div class="st-callout-body"><p>With <code class="inline-code">track_io_timing = on</code>, the columns <code class="inline-code">shared_blk_read_time</code> and <code class="inline-code">shared_blk_write_time</code> show how many milliseconds each statement spent on disk reads and writes. Before PostgreSQL 17 these columns were called <code class="inline-code">blk_read_time</code> and <code class="inline-code">blk_write_time</code>, so older monitoring queries may need updating.</p></div></aside>
+<h2 class="wp-block-heading" id="fix-one-query-and-prove-it">Fix one query and prove it</h2>
+<p>Finding a slow statement is half the work. The other half is showing that your change helped. <code class="inline-code">pg_stat_statements</code> lets you reset the counters for one statement and measure again.</p>
+<h3 class="wp-block-heading" id="step-12-confirm-the-cause">Step 12: Confirm the cause</h3>
+<p>On db1, in <code class="inline-code">shopdb</code>. Take the full text of the statement, put a real value in place of <code class="inline-code">$1</code>, and look at the plan (Part 26 covers reading plans in depth):</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">EXPLAIN (ANALYZE, BUFFERS)
+SELECT order_id, amount, status FROM orders WHERE customer_id = 4242;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Gather  (...) (actual time=0.418..15.027 rows=17 loops=1)
+  Workers Planned: 2
+  Workers Launched: 2
+  Buffers: shared hit=4798
+  -&gt;  Parallel Seq Scan on orders  (...)
+        Filter: (customer_id = 4242)
+        Rows Removed by Filter: 99994
+        Buffers: shared hit=4798
+Execution Time: 15.084 ms</code></pre><figcaption class="st-code-caption">Output (trimmed)</figcaption></figure>
+<p>A <strong>Parallel Seq Scan</strong> reads the whole table and throws away almost every row to return 17. That matches the 4,800 blocks per call we saw in Step 11. On PostgreSQL 18 the row counts in this output are shown with two decimals, for example <code class="inline-code">rows=5.67</code>, because they are averaged across loops.</p>
+<h3 class="wp-block-heading" id="step-13-add-the-index-and-reset-only-this-statement">Step 13: Add the index and reset only this statement</h3>
+<p>Create the missing index, then clear the counters for this one <code class="inline-code">queryid</code>. The function's arguments are user id, database id and query id; <code class="inline-code">0</code> means "any".</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE INDEX orders_customer_id_idx ON orders (customer_id);
+
+SELECT pg_stat_statements_reset(0, 0, 8050982999726607845);</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE INDEX</code></pre><figcaption class="st-code-caption">Output of the first statement</figcaption></figure>
+<p>The reset returns one row with the reset time, as in Step 7. Your <code class="inline-code">queryid</code> will be different from the one shown here; copy it from your own Step 8 output. Only this statement's row is cleared. The other rows and the <code class="inline-code">stats_reset</code> time in <code class="inline-code">pg_stat_statements_info</code> stay as they were, because that time only changes when <em>all</em> statistics are reset.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Warning</p><div class="st-callout-body"><p>On a busy production server, use <code class="inline-code">CREATE INDEX CONCURRENTLY</code> so that writes to the table are not blocked while the index builds. The plain form here is fine on a test server.</p></div></aside>
+<h3 class="wp-block-heading" id="step-14-run-the-workload-again-and-compare">Step 14: Run the workload again and compare</h3>
+<p>As the <code class="inline-code">postgres</code> user, in <code class="inline-code">~/workload</code>, run the same pgbench command as Step 7 (without the reset), then look at the statement by its <code class="inline-code">queryid</code>:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">/usr/lib/postgresql/18/bin/pgbench -n -c 4 -j 2 -T 30 \
+  -f by_customer.sql@2 -f by_id.sql@20 -f ship.sql@5 -f report.sql@1 shopdb
+
+psql -d shopdb -c &quot;SELECT left(query, 50) AS query, calls,
+       round(mean_exec_time::numeric, 2) AS mean_ms,
+       shared_blks_hit + shared_blks_read AS blocks_touched
+  FROM pg_stat_statements
+ WHERE queryid = 8050982999726607845;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                       query                        | calls | mean_ms | blocks_touched 
+----------------------------------------------------+-------+---------+----------------
+ SELECT order_id, amount, status FROM orders WHERE  |  1080 |    0.05 |          19313
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Customer lookup</th><th>Before the index</th><th>After the index</th></tr></thead><tbody><tr><td>Calls in 30 seconds</td><td>790</td><td>1080</td></tr><tr><td>Mean time per call</td><td>22.97 ms</td><td>0.05 ms</td></tr><tr><td>Blocks per call (approx.)</td><td>4,798</td><td>18</td></tr></tbody></table></figure>
+<p>The same statement now reads about 18 blocks instead of about 4,800 and runs hundreds of times faster. The <code class="inline-code">queryid</code> stayed the same, because creating an index does not change the statement's structure. That is what makes before-and-after comparisons with <code class="inline-code">pg_stat_statements</code> so easy.</p>
+<h2 class="wp-block-heading" id="control-who-can-see-query-text">Control who can see query text</h2>
+<p>Query text can contain sensitive values, so the documentation limits it: only superusers and roles with the privileges of the built-in role <code class="inline-code">pg_read_all_stats</code> can see the text and <code class="inline-code">queryid</code> of statements run by <em>other</em> users. Everyone else still sees the numbers.</p>
+<h3 class="wp-block-heading" id="step-15-give-a-monitoring-role-read-access">Step 15: Give a monitoring role read access</h3>
+<p>On db1, as the <code class="inline-code">postgres</code> user, in <code class="inline-code">shopdb</code>. We create an application role and a monitoring role. <code class="inline-code">SET ROLE</code> lets the superuser act as each of them without setting up passwords (roles were covered in Part 7).</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE ROLE app_user LOGIN;
+GRANT SELECT ON orders TO app_user;
+CREATE ROLE monitor LOGIN;
+
+SET ROLE app_user;
+SELECT count(*) FROM orders WHERE status = &#39;paid&#39;;
+RESET ROLE;
+
+SET ROLE monitor;
+SELECT userid::regrole AS username, left(query, 45) AS query, calls
+  FROM pg_stat_statements
+ WHERE userid = &#39;app_user&#39;::regrole
+   AND query NOT LIKE &#39;SET%&#39;;
+RESET ROLE;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> username |          query           | calls 
+----------+--------------------------+-------
+ app_user | &lt;insufficient privilege&gt; |     1
+ app_user | &lt;insufficient privilege&gt; |     1
+(2 rows)</code></pre><figcaption class="st-code-caption">Output of the last SELECT</figcaption></figure>
+<p>The monitor role sees that <code class="inline-code">app_user</code> ran statements, but not what they were. (The filter on <code class="inline-code">SET%</code> cannot hide rows whose text is hidden, so the <code class="inline-code">SET ROLE</code> command appears too.) Now grant the built-in role and try again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">GRANT pg_read_all_stats TO monitor;
+
+SET ROLE monitor;
+SELECT userid::regrole AS username, left(query, 45) AS query, calls
+  FROM pg_stat_statements
+ WHERE userid = &#39;app_user&#39;::regrole
+   AND query NOT LIKE &#39;SET%&#39;;
+RESET ROLE;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> username |                     query                     | calls 
+----------+-----------------------------------------------+-------
+ app_user | SELECT count(*) FROM orders WHERE status = $1 |     1
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The text is visible now. Note that <code class="inline-code">pg_read_all_stats</code> does not allow resetting: by default only superusers can run <code class="inline-code">pg_stat_statements_reset</code>. To let the monitor role reset too, grant it explicitly with <code class="inline-code">GRANT EXECUTE ON FUNCTION pg_stat_statements_reset TO monitor;</code>. To undo this step: <code class="inline-code">REVOKE pg_read_all_stats FROM monitor;</code> then <code class="inline-code">DROP ROLE monitor;</code> and <code class="inline-code">DROP ROLE app_user;</code> (revoke the SELECT grant on orders first).</p>
+<h2 class="wp-block-heading" id="settings-and-postgresql-18-changes">Settings and PostgreSQL 18 changes</h2>
+<h3 class="wp-block-heading" id="how-statements-are-grouped">How statements are grouped</h3>
+<p>Statements that differ only in constants, letter case or spacing are merged, and the stored text is the first one seen. On PostgreSQL 18, IN lists of different lengths are also merged into one entry, shown with a comment marker. Run this in <code class="inline-code">shopdb</code>:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_stat_statements_reset();
+
+SELECT * FROM orders WHERE order_id IN (1, 2, 3);
+SELECT * FROM orders WHERE order_id IN (4, 5, 6, 7);
+SELECT * FROM orders WHERE order_id = 10;
+select * from orders   where order_id = 11;
+
+SELECT query, calls
+  FROM pg_stat_statements
+ WHERE query ILIKE &#39;select * from orders%&#39;
+ ORDER BY query;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                         query                          | calls 
+--------------------------------------------------------+-------
+ SELECT * FROM orders WHERE order_id = $1               |     2
+ SELECT * FROM orders WHERE order_id IN ($1 /*, ... */) |     2
+(2 rows)</code></pre><figcaption class="st-code-caption">Output (expected output on PostgreSQL 18)</figcaption></figure>
+<p>The two <code class="inline-code">= $1</code> statements merged even though one was lower case with extra spaces. Before PostgreSQL 18, each IN list length got its own row (<code class="inline-code">IN ($1, $2, $3)</code> and <code class="inline-code">IN ($1, $2, $3, $4)</code>), which could fill the view with near-duplicates from applications that build IN lists of varying size.</p>
+<p>Other PostgreSQL 18 changes for this extension: the new columns <code class="inline-code">parallel_workers_to_launch</code>, <code class="inline-code">parallel_workers_launched</code> and <code class="inline-code">wal_buffers_full</code>; <code class="inline-code">CREATE TABLE AS</code> and <code class="inline-code">DECLARE</code> statements are now tracked; and constants in <code class="inline-code">SET</code> commands are replaced by placeholders, so many different <code class="inline-code">SET</code> values no longer create separate rows.</p>
+<h3 class="wp-block-heading" id="the-configuration-parameters">The configuration parameters</h3>
+<figure class="wp-block-table"><table><thead><tr><th>Parameter</th><th>Default</th><th>What it controls</th></tr></thead><tbody><tr><td>pg_stat_statements.max</td><td>5000</td><td>Maximum number of statements tracked; the least-executed are discarded beyond this. Restart needed</td></tr><tr><td>pg_stat_statements.track</td><td>top</td><td>top: statements sent by clients; all: also statements inside functions; none: off</td></tr><tr><td>pg_stat_statements.track_utility</td><td>on</td><td>Whether commands other than SELECT, INSERT, UPDATE, DELETE and MERGE are tracked</td></tr><tr><td>pg_stat_statements.track_planning</td><td>off</td><td>Whether planning time is tracked; the documentation warns of a noticeable performance penalty under high concurrency</td></tr><tr><td>pg_stat_statements.save</td><td>on</td><td>Whether statistics are kept across server shutdowns. Reload</td></tr></tbody></table></figure>
+<p>If <code class="inline-code">dealloc</code> in <code class="inline-code">pg_stat_statements_info</code> keeps rising, the view is too small for your workload and entries are being thrown away. Raise <code class="inline-code">pg_stat_statements.max</code> (for example to 10000) and restart. The extra shared memory is proportional to this value and is used whenever the module is loaded, even with <code class="inline-code">track = none</code>.</p>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="error-pg-stat-statements-must-be-loaded-via-shared-preload-libraries">ERROR: pg_stat_statements must be loaded via shared_preload_libraries</h3>
+<p><code class="inline-code">CREATE EXTENSION</code> succeeds even when the library is not preloaded, but the first query fails:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  pg_stat_statements must be loaded via &quot;shared_preload_libraries&quot;</code></pre><figcaption class="st-code-caption">Output (expected output)</figcaption></figure>
+<p>Fix: add the library to <code class="inline-code">shared_preload_libraries</code> (Step 2) and <strong>restart</strong>. A reload is not enough; check <code class="inline-code">pending_restart</code> in <code class="inline-code">pg_settings</code> as shown in Step 2.</p>
+<h3 class="wp-block-heading" id="error-relation-pg-stat-statements-does-not-exist">ERROR: relation "pg_stat_statements" does not exist</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  relation &quot;pg_stat_statements&quot; does not exist
+LINE 1: SELECT * FROM pg_stat_statements LIMIT 1;
+                      ^</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>You are connected to a database where the extension was not created (here, the <code class="inline-code">postgres</code> database). Fix: run <code class="inline-code">CREATE EXTENSION pg_stat_statements;</code> in that database, or connect to one that has it. If the extension lives in a schema that is not in your <code class="inline-code">search_path</code> (Part 8), qualify the name, for example <code class="inline-code">public.pg_stat_statements</code>.</p>
+<h3 class="wp-block-heading" id="query-text-shows">Query text shows </h3>
+<p>The role you are using is not a superuser and lacks <code class="inline-code">pg_read_all_stats</code>. Fix: <code class="inline-code">GRANT pg_read_all_stats TO monitor;</code> as in Step 15.</p>
+<h3 class="wp-block-heading" id="error-permission-denied-for-function-pg-stat-statements-reset">ERROR: permission denied for function pg_stat_statements_reset</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  permission denied for function pg_stat_statements_reset</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Reading and resetting are separate privileges. Fix: reset as a superuser, or grant <code class="inline-code">EXECUTE</code> on the function to the role that needs it.</p>
+<h3 class="wp-block-heading" id="sorting-only-by-mean-time">Sorting only by mean time</h3>
+<p>A 2-second report that runs once a night looks worse than a 20 ms query that runs a million times a day, but the second one costs far more. Always look at <code class="inline-code">total_exec_time</code> first (Step 8), then at averages.</p>
+<h3 class="wp-block-heading" id="the-query-column-is-empty-null">The query column is empty (NULL)</h3>
+<p>The documentation explains that if the external file of query texts grows too large, the extension may discard all texts; the statistics stay but <code class="inline-code">query</code> shows NULL. If this happens, consider reducing <code class="inline-code">pg_stat_statements.max</code> to prevent it recurring. Applications that generate very long or unique SQL texts make this more likely.</p>
+<h3 class="wp-block-heading" id="expecting-queryid-to-survive-an-upgrade">Expecting queryid to survive an upgrade</h3>
+<p>The documentation says it is not safe to assume <code class="inline-code">queryid</code> stays the same across major versions, and it can change if a referenced object is dropped and recreated. Save query text along with the identifier when you keep history.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>Using the workload from Step 7, add a fifth script that runs <code class="inline-code">SELECT count(*) FROM orders WHERE status = :s;</code> with a random status. Run pgbench again and find its rank by total time and by blocks touched.</li><li>Write one query that lists the top 3 statements by <code class="inline-code">temp_blks_written</code>, showing <code class="inline-code">calls</code> and <code class="inline-code">temp_blks_written / calls</code> per call.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answers</p><div class="st-callout-body"><p>Answer for task 2: <code class="inline-code">SELECT left(query, 45) AS query, calls, temp_blks_written, temp_blks_written / calls AS temp_per_call FROM pg_stat_statements WHERE temp_blks_written &gt; 0 ORDER BY temp_blks_written DESC LIMIT 3;</code> On our test server only the report query appears, with about 3,060 temporary blocks per call (1,269,757 / 415). For task 1, there is no index on status, so every call reads the whole table: expect it near the top by blocks touched, with roughly the same blocks per call as the customer lookup had before its index.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># 1. Check what is preloaded now
+sudo -u postgres psql -c &quot;SHOW shared_preload_libraries;&quot;
+
+# 2. Edit the config: shared_preload_libraries = &#39;pg_stat_statements&#39;, track_io_timing = on
+sudo nano /etc/postgresql/18/main/postgresql.conf
+
+# 3. Restart (a reload is not enough) and verify
+sudo systemctl restart postgresql@18-main
+sudo -u postgres psql -c &quot;SHOW shared_preload_libraries;&quot;
+
+# 4. Create the extension in the database you read from
+sudo -u postgres psql -d shopdb -c &quot;CREATE EXTENSION pg_stat_statements;&quot;
+sudo -u postgres psql -d shopdb -c &quot;SELECT * FROM pg_stat_statements_info;&quot;
+
+# 5. Clear all statistics before a test
+sudo -u postgres psql -d shopdb -c &quot;SELECT pg_stat_statements_reset();&quot;
+
+# 6. Generate load with custom scripts (as postgres, in ~/workload)
+/usr/lib/postgresql/18/bin/pgbench -n -c 4 -j 2 -T 30 -f by_customer.sql@2 -f by_id.sql@20 -f ship.sql@5 -f report.sql@1 shopdb
+
+# 7. Top statements by total time
+sudo -u postgres psql -d shopdb -c &quot;SELECT queryid, left(query, 60) AS query, calls, round(total_exec_time::numeric, 0) AS total_ms, round(mean_exec_time::numeric, 2) AS mean_ms FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 5;&quot;
+
+# 8. Reset one statement after a fix (use your own queryid)
+sudo -u postgres psql -d shopdb -c &quot;SELECT pg_stat_statements_reset(0, 0, 8050982999726607845);&quot;
+
+# 9. Let a monitoring role read other users&#39; query text
+sudo -u postgres psql -d shopdb -c &quot;GRANT pg_read_all_stats TO monitor;&quot;</code></pre><figcaption class="st-code-caption">All commands from this part</figcaption></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li><span class="st-check" aria-hidden="true"></span><code class="inline-code">pg_stat_statements</code> keeps running totals per normalised statement for the whole cluster</li><li><span class="st-check" aria-hidden="true"></span>It needs <code class="inline-code">shared_preload_libraries</code> plus a restart, then <code class="inline-code">CREATE EXTENSION</code> in each database you read from</li><li><span class="st-check" aria-hidden="true"></span>Sort by <code class="inline-code">total_exec_time</code> first, then look at mean time, share of the workload and blocks touched</li><li><span class="st-check" aria-hidden="true"></span>Use <code class="inline-code">temp_blks_written</code> to spot sorts and hashes that spill to disk</li><li><span class="st-check" aria-hidden="true"></span>Prove a fix with <code class="inline-code">pg_stat_statements_reset(0, 0, queryid)</code> and a second measurement</li><li><span class="st-check" aria-hidden="true"></span>Grant <code class="inline-code">pg_read_all_stats</code> to monitoring roles; resetting needs a separate grant</li><li><span class="st-check" aria-hidden="true"></span>Watch <code class="inline-code">dealloc</code> in <code class="inline-code">pg_stat_statements_info</code> and raise <code class="inline-code">pg_stat_statements.max</code> if it grows</li></ul>
+<p>In Part 26 we take the statements you found here and read their execution plans with EXPLAIN (ANALYZE, BUFFERS), the way a DBA does.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, pg-stat-statements, performance, monitoring</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-24-statistics-views/" rel="prev">PostgreSQL DBA Part 24: Statistics Views Every DBA Uses</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/" rel="next">PostgreSQL DBA Part 26: Reading EXPLAIN (ANALYZE, BUFFERS)</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 5: postgresql.conf, Reload vs Restart</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 7: Roles, Users and Privileges (GRANT)</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 10: Connections, Sessions and pg_stat_activity</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

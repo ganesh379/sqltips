@@ -1,0 +1,697 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="Find PostgreSQL table and index bloat with pgstattuple and pgstatindex, then fix it with REINDEX CONCURRENTLY, VACUUM FULL or pg_repack on PostgreSQL 18.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix">
+<meta property="og:description" content="Find PostgreSQL table and index bloat with pgstattuple and pgstatindex, then fix it with REINDEX CONCURRENTLY, VACUUM FULL or pg_repack on PostgreSQL 18.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="postgresql">
+<meta property="article:tag" content="bloat">
+<meta property="article:tag" content="vacuum">
+<meta property="article:tag" content="reindex">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix">
+<meta property="article:published_time" content="2026-11-08T19:34:30+05:30">
+<meta property="article:modified_time" content="2026-11-08T19:34:30+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix">
+<meta name="twitter:description" content="Find PostgreSQL table and index bloat with pgstattuple and pgstatindex, then fix it with REINDEX CONCURRENTLY, VACUUM FULL or pg_repack on PostgreSQL 18.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="28 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/","name":"PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-11-08T19:34:30+05:30","dateModified":"2026-11-08T19:34:30+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/#article","headline":"PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"Find PostgreSQL table and index bloat with pgstattuple and pgstatindex, then fix it with REINDEX CONCURRENTLY, VACUUM FULL or pg_repack on PostgreSQL 18.","datePublished":"2026-11-08T19:34:30+05:30","dateModified":"2026-11-08T19:34:30+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, postgresql, bloat, vacuum, reindex"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-13-table-index-bloat/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-13-table-index-bloat" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-11-08T19:34:30+05:30" itemprop="datePublished">08/11/2026</time></span><span class="st-read-time">28 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-13-table-and-index-bloat-find--40ibp-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#build-a-bloated-table-to-practise-on">Build a bloated table to practise on</a></li><li><a href="#finding-table-bloat">Finding table bloat</a></li><li><a href="#finding-index-bloat">Finding index bloat</a></li><li><a href="#fixing-index-bloat">Fixing index bloat</a></li><li><a href="#fixing-table-bloat">Fixing table bloat</a></li><li><a href="#preventing-bloat-with-fillfactor-and-hot-updates">Preventing bloat with fillfactor and HOT updates</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is Part 13 of the PostgreSQL DBA series. <strong>Table bloat</strong> is disk space inside a table's files that no longer holds live rows, and <strong>index bloat</strong> is the same thing inside an index. You find it by measuring the files with the <code class="inline-code">pgstattuple</code> extension, and you fix it by rebuilding: <code class="inline-code">REINDEX CONCURRENTLY</code> for indexes, and <code class="inline-code">VACUUM FULL</code> or the <code class="inline-code">pg_repack</code> tool for tables.</p>
+<p>In <a href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">Part 11</a> you saw that every UPDATE and DELETE leaves an old row version behind, and in Part 12 (VACUUM and autovacuum) you saw how VACUUM cleans those versions up. This part covers what happens when cleanup falls behind. By the end you will be able to measure exactly how much of a table or index is wasted space, decide whether it is worth fixing, fix it with the least locking, and set up a table so it bloats less in the first place.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>What bloat is, why plain VACUUM does not remove it, and when a little bloat is normal</li><li>How to measure table bloat with <code class="inline-code">pgstattuple</code> and <code class="inline-code">pgstattuple_approx</code>, and index bloat with <code class="inline-code">pgstatindex</code></li><li>Why <code class="inline-code">n_dead_tup</code> can show 0 on a table that is 80% empty</li><li>How to rebuild bloated indexes online with <code class="inline-code">REINDEX CONCURRENTLY</code> and clean up after a failed run</li><li>How to shrink a table with <code class="inline-code">VACUUM FULL</code>, and online with <code class="inline-code">pg_repack</code></li><li>How <code class="inline-code">fillfactor</code> and HOT updates prevent bloat</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 12 of this series, especially <a href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">Part 11 (MVCC)</a>, Part 12 (VACUUM and autovacuum) and <a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10 (sessions and pg_stat_activity)</a>.</li><li>One Ubuntu server (24.04 LTS) with PostgreSQL 18 from the PGDG repository, cluster <strong>18 main</strong> running on port 5432, set up as in Part 2.</li><li>A user with sudo rights. Every SQL command below is run as the postgres operating system user, so the database role is the superuser postgres.</li><li>About 100 MB of free disk space for the lab.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>Think of a table as a notebook. When you change a row, PostgreSQL does not rub out the old line. It crosses it out and writes the new version further down, because other transactions may still need to read the old line (that is MVCC from Part 11). A crossed-out line that nobody needs any more is a <strong>dead tuple</strong>. A <strong>tuple</strong> is PostgreSQL's word for one stored version of a row.</p>
+<p>VACUUM rubs out the dead lines so new rows can be written in their place. But the notebook does not get thinner. The documentation says it plainly: standard VACUUM marks the space available for future reuse, but it will not return the space to the operating system, except when whole pages at the end of the table become empty. A <strong>page</strong> is the 8 kB block PostgreSQL stores data in.</p>
+<p>So <strong>bloat</strong> is the empty or dead space inside the files: pages that are mostly blank, or full of dead tuples. Some of it is healthy. A busy table settles at its minimum size plus the space used between two vacuum runs, and that free space gets reused. Bloat becomes a problem when the empty space is much larger than the table will ever refill, because then every sequential scan, every backup and every page in memory carries air.</p>
+<p>The usual causes are:</p>
+<ul class="wp-block-list"><li><strong>Mass UPDATE or DELETE</strong>: a purge of old orders or a one-time update of every row doubles the table, and VACUUM only frees space inside it.</li><li><strong>Autovacuum falling behind</strong>: the table changes faster than autovacuum visits it (Part 12 showed how to tune that).</li><li><strong>Long-running transactions</strong>: an old snapshot stops VACUUM from removing any tuple that became dead after it started, so dead tuples pile up.</li></ul>
+<p>Indexes bloat for their own reasons. When an UPDATE cannot use the <strong>HOT</strong> (heap-only tuple) shortcut, every index on the table gets a new entry pointing at the new row version, even indexes whose columns did not change. And when you delete most but not all rows in a key range, B-tree pages are left with only a few entries each. The documentation notes that completely empty B-tree pages are reclaimed for reuse, but a page with only a few remaining keys stays allocated.</p>
+<p>These are the tools this part uses:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Tool</th><th>What it does</th><th>Lock and cost</th></tr></thead><tbody><tr><td>pg_stat_user_tables</td><td>Estimated live and dead row counts</td><td>Free, but blind to free space</td></tr><tr><td>pgstattuple()</td><td>Exact live, dead and free bytes of a table</td><td>Reads the whole table, read lock only</td></tr><tr><td>pgstattuple_approx()</td><td>Same, estimated, skips all-visible pages</td><td>Much faster on big tables</td></tr><tr><td>pgstatindex()</td><td>B-tree page counts and leaf density</td><td>Reads the whole index</td></tr><tr><td>REINDEX CONCURRENTLY</td><td>Rebuilds an index without blocking writes</td><td>SHARE UPDATE EXCLUSIVE, slower</td></tr><tr><td>VACUUM FULL / CLUSTER</td><td>Rewrites the table and its indexes</td><td>ACCESS EXCLUSIVE: blocks reads and writes</td></tr><tr><td>pg_repack</td><td>Rewrites the table online (third-party)</td><td>ACCESS EXCLUSIVE only briefly at start and end</td></tr></tbody></table></figure>
+<h2 class="wp-block-heading" id="build-a-bloated-table-to-practise-on">Build a bloated table to practise on</h2>
+<p>You will create a small orders table, measure it, then bloat it on purpose so every number later in the article has a known cause.</p>
+<h3 class="wp-block-heading" id="step-1-create-the-lab-database-and-an-orders-table">Step 1: Create the lab database and an orders table</h3>
+<p><strong>Where:</strong> on your PostgreSQL server, as the postgres user. Open psql with the first command, then run the SQL inside it.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE DATABASE lab13;
+\c lab13
+
+CREATE TABLE orders (
+    order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id integer       NOT NULL,
+    status      text          NOT NULL,
+    amount      numeric(10,2) NOT NULL,
+    updated_at  timestamptz   NOT NULL DEFAULT now()
+) WITH (autovacuum_enabled = false);
+
+INSERT INTO orders (customer_id, status, amount, updated_at)
+SELECT (random() * 5000)::int + 1,
+       &#39;new&#39;,
+       round((random() * 9000 + 100)::numeric, 2),
+       now() - (g || &#39; minutes&#39;)::interval
+  FROM generate_series(1, 200000) AS g;
+
+CREATE INDEX idx_orders_customer ON orders (customer_id);
+CREATE INDEX idx_orders_updated  ON orders (updated_at);
+
+ANALYZE orders;</code></pre><figcaption class="st-code-caption">Create and load the lab table</figcaption></figure>
+<p><code class="inline-code">autovacuum_enabled = false</code> switches autovacuum off for this one table, so it cannot clean up in the middle of the demonstration. Never do this on a real table; you drop the whole database at the end. The two indexes are created after the load so they start out freshly built and compact.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE DATABASE
+You are now connected to database &quot;lab13&quot; as user &quot;postgres&quot;.
+CREATE TABLE
+INSERT 0 200000
+CREATE INDEX
+CREATE INDEX
+ANALYZE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Check:</strong> the INSERT reports 200000 rows.</p>
+<h3 class="wp-block-heading" id="step-2-record-the-baseline-sizes">Step 2: Record the baseline sizes</h3>
+<p><strong>Where:</strong> in the same psql session, database lab13.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_size_pretty(pg_relation_size(&#39;orders&#39;))       AS table_size,
+       pg_size_pretty(pg_indexes_size(&#39;orders&#39;))        AS index_size,
+       pg_size_pretty(pg_total_relation_size(&#39;orders&#39;)) AS total_size;
+
+SELECT indexrelid::regclass AS index_name,
+       pg_size_pretty(pg_relation_size(indexrelid)) AS size
+  FROM pg_index
+ WHERE indrelid = &#39;orders&#39;::regclass
+ ORDER BY 1;</code></pre><figcaption class="st-code-caption">Table and index sizes</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Function</th><th>What it returns</th></tr></thead><tbody><tr><td>pg_relation_size(rel)</td><td>Size of the main data fork only (the rows themselves)</td></tr><tr><td>pg_indexes_size(rel)</td><td>Total size of all indexes on the table</td></tr><tr><td>pg_total_relation_size(rel)</td><td>Table plus indexes plus TOAST data</td></tr><tr><td>pg_size_pretty(bytes)</td><td>Bytes as kB, MB, GB (powers of 1024)</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> table_size | index_size | total_size
+------------+------------+------------
+ 11 MB      | 10 MB      | 22 MB
+(1 row)
+
+     index_name      |  size
+---------------------+---------
+ orders_pkey         | 4408 kB
+ idx_orders_customer | 1440 kB
+ idx_orders_updated  | 4408 kB
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>200,000 rows need 11 MB of table and 10 MB of indexes. Keep these numbers: they are the minimum size of this data.</p>
+<h3 class="wp-block-heading" id="step-3-create-bloat-with-a-full-update-and-a-purge">Step 3: Create bloat with a full update and a purge</h3>
+<p><strong>Where:</strong> same session. The first statement changes every row (like a one-time data fix). The second deletes 70% of the rows (like archiving old orders).</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">UPDATE orders SET status = &#39;paid&#39;, updated_at = now();
+DELETE FROM orders WHERE order_id % 10 &lt; 7;</code></pre><figcaption class="st-code-caption">Bloat the table on purpose</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">UPDATE 200000
+DELETE 140000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Now run the two size queries from Step 2 again.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> table_size | index_size | total_size
+------------+------------+------------
+ 23 MB      | 17 MB      | 40 MB
+(1 row)
+
+     index_name      |  size
+---------------------+---------
+ orders_pkey         | 8792 kB
+ idx_orders_customer | 2856 kB
+ idx_orders_updated  | 5672 kB
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Only 60,000 rows are left, yet the table doubled to 23 MB. The UPDATE wrote a second version of every row. It could not use HOT because it changed <code class="inline-code">updated_at</code>, which is indexed, so all three indexes got 200,000 new entries too.</p>
+<h2 class="wp-block-heading" id="finding-table-bloat">Finding table bloat</h2>
+<h3 class="wp-block-heading" id="step-4-look-at-the-dead-row-estimate">Step 4: Look at the dead row estimate</h3>
+<p><strong>Where:</strong> same session. This is the cheap first check every DBA runs.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT relname, n_live_tup, n_dead_tup, n_tup_upd, n_tup_hot_upd
+  FROM pg_stat_user_tables
+ WHERE relname = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">Live and dead rows from the statistics system</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> relname | n_live_tup | n_dead_tup | n_tup_upd | n_tup_hot_upd
+---------+------------+------------+-----------+---------------
+ orders  |      60000 |     340000 |    200000 |             0
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">n_dead_tup</code> is 340,000: 200,000 old versions from the UPDATE plus 140,000 deleted rows. <code class="inline-code">n_tup_hot_upd</code> is 0, which confirms none of the updates were HOT. The documentation calls both counts <em>estimated</em>; they come from activity counters, not from reading the table.</p>
+<h3 class="wp-block-heading" id="step-5-measure-the-table-exactly-with-pgstattuple">Step 5: Measure the table exactly with pgstattuple</h3>
+<p><strong>Where:</strong> same session. <code class="inline-code">pgstattuple</code> is a contrib extension shipped in the postgresql-18 package, so there is nothing to install with apt. You create it once in each database where you want to use it.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE EXTENSION pgstattuple;
+\x on
+SELECT * FROM pgstattuple(&#39;orders&#39;);
+\x off</code></pre><figcaption class="st-code-caption">Exact tuple-level statistics</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE EXTENSION
+Expanded display is on.
+-[ RECORD 1 ]------+---------
+table_len          | 24100864
+tuple_count        | 60000
+tuple_len          | 3360000
+tuple_percent      | 13.94
+dead_tuple_count   | 140000
+dead_tuple_len     | 7840000
+dead_tuple_percent | 32.53
+free_space         | 11230256
+free_percent       | 46.6
+Expanded display is off.</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>Meaning</th></tr></thead><tbody><tr><td>table_len</td><td>Physical size of the table in bytes</td></tr><tr><td>tuple_count / tuple_len / tuple_percent</td><td>Live rows: count, bytes, share of the table</td></tr><tr><td>dead_tuple_count / dead_tuple_len / dead_tuple_percent</td><td>Dead rows still taking space</td></tr><tr><td>free_space / free_percent</td><td>Empty space inside pages, ready for reuse</td></tr></tbody></table></figure>
+<p>Live data is only 13.94% of the file. The rest is dead tuples (32.53%) and free space (46.6%). The percentages do not add up to 100 because each page also has a header, a list of row pointers and alignment padding.</p>
+<p>Why 140,000 dead tuples and not 340,000? While the DELETE read each page, PostgreSQL pruned the 200,000 old UPDATE versions on the fly (the page pruning you saw in Part 11), leaving free space and small line pointers behind. Only the freshly deleted rows were still whole dead tuples.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">pgstattuple reads the whole table</p><div class="st-callout-body"><p>The documentation says <code class="inline-code">pgstattuple</code> always performs a full-table scan. It takes only a read lock, so it does not block anyone, but on a 500 GB table it is 500 GB of I/O. Use <code class="inline-code">pgstattuple_approx</code> (Step 7) on big tables, and run either outside peak hours.</p></div></aside>
+<h3 class="wp-block-heading" id="step-6-run-vacuum-and-measure-again">Step 6: Run VACUUM and measure again</h3>
+<p><strong>Where:</strong> same session. This step shows what plain VACUUM can and cannot do about bloat.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM (VERBOSE) orders;</code></pre><figcaption class="st-code-caption">Plain VACUUM with a report</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  vacuuming &quot;lab13.public.orders&quot;
+INFO:  launched 2 parallel vacuum workers for index vacuuming (planned: 2)
+INFO:  finished vacuuming &quot;lab13.public.orders&quot;: index scans: 1
+pages: 0 removed, 2942 remain, 2942 scanned (100.00% of total), 0 eagerly scanned
+tuples: 140000 removed, 60000 remain, 0 are dead but not yet removable
+...
+index scan needed: 2942 pages from table (100.00% of total) had 340000 dead item identifiers removed
+index &quot;orders_pkey&quot;: pages: 1099 in total, 0 newly deleted, 0 currently deleted, 0 reusable
+index &quot;idx_orders_customer&quot;: pages: 357 in total, 0 newly deleted, 0 currently deleted, 0 reusable
+index &quot;idx_orders_updated&quot;: pages: 709 in total, 549 newly deleted, 549 currently deleted, 0 reusable
+...</code></pre><figcaption class="st-code-caption">Output (trimmed)</figcaption></figure>
+<p><code class="inline-code">pages: 0 removed, 2942 remain</code> is the key line: VACUUM removed 140,000 dead tuples and 340,000 dead index pointers, but it gave no pages back, because the live rows are spread over the whole file. Now check both views again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT relname, n_live_tup, n_dead_tup
+  FROM pg_stat_user_tables
+ WHERE relname = &#39;orders&#39;;
+
+SELECT table_len, tuple_percent, dead_tuple_count, free_percent
+  FROM pgstattuple(&#39;orders&#39;);</code></pre><figcaption class="st-code-caption">Statistics vs reality after VACUUM</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> relname | n_live_tup | n_dead_tup
+---------+------------+------------
+ orders  |      60000 |          0
+(1 row)
+
+ table_len | tuple_percent | dead_tuple_count | free_percent
+-----------+---------------+------------------+--------------
+  24100864 |         13.94 |                0 |         82.5
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>This is the most important lesson in this part. <code class="inline-code">n_dead_tup</code> is 0, so a monitoring check that only looks at dead rows reports a healthy table. Yet 82.5% of the 23 MB file is empty. Dead tuples became free space, and free space is invisible to <code class="inline-code">pg_stat_user_tables</code>. To find bloat you must measure free space.</p>
+<h3 class="wp-block-heading" id="step-7-rank-every-table-by-wasted-space-with-pgstattuple-approx">Step 7: Rank every table by wasted space with pgstattuple_approx</h3>
+<p><strong>Where:</strong> same session, or any database where the extension is created. <code class="inline-code">pgstattuple_approx</code> skips pages the visibility map marks as all-visible and takes their free space from the free space map, so it reads far less data. Its dead tuple figures are exact; live tuple and free space figures are estimates.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT c.oid::regclass                          AS table_name,
+       pg_size_pretty(s.table_len)              AS table_size,
+       round(s.approx_free_percent::numeric, 1) AS free_pct,
+       round(s.dead_tuple_percent::numeric, 1)  AS dead_pct,
+       pg_size_pretty((s.approx_free_space + s.dead_tuple_len)::bigint) AS reclaimable
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ CROSS JOIN LATERAL pgstattuple_approx(c.oid) AS s
+ WHERE c.relkind = &#39;r&#39;
+   AND n.nspname NOT IN (&#39;pg_catalog&#39;, &#39;information_schema&#39;)
+   AND pg_relation_size(c.oid) &gt; 1024 * 1024
+ ORDER BY s.approx_free_space + s.dead_tuple_len DESC
+ LIMIT 10;</code></pre><figcaption class="st-code-caption">Top 10 tables by free plus dead space</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> table_name | table_size | free_pct | dead_pct | reclaimable
+------------+------------+----------+----------+-------------
+ orders     | 23 MB      |     82.3 |      0.0 | 19 MB
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">relkind = </code>'r' keeps ordinary tables, and the size filter skips tables under 1 MB, where bloat does not matter. <code class="inline-code">scanned_percent</code> (not shown) was 0 here because VACUUM had just marked every page all-visible. The <em>reclaimable</em> column is an upper bound: a rewrite keeps some free space for page overhead and fillfactor.</p>
+<p>How much is too much? The documentation gives no threshold. A practical rule many DBAs use: a large table with more than 20 to 30% free space that does not shrink back after normal traffic is worth a look, especially if it is scanned often. A table that refills its free space every day is not bloated, it is working.</p>
+<h2 class="wp-block-heading" id="finding-index-bloat">Finding index bloat</h2>
+<h3 class="wp-block-heading" id="step-8-measure-b-tree-indexes-with-pgstatindex">Step 8: Measure B-tree indexes with pgstatindex</h3>
+<p><strong>Where:</strong> same session.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT i.indexrelid::regclass                         AS index_name,
+       pg_size_pretty(pg_relation_size(i.indexrelid)) AS size,
+       s.leaf_pages,
+       s.avg_leaf_density,
+       s.deleted_pages
+  FROM pg_index i
+  JOIN pg_class c ON c.oid = i.indexrelid
+  JOIN pg_am a    ON a.oid = c.relam
+ CROSS JOIN LATERAL pgstatindex(i.indexrelid) AS s
+ WHERE i.indrelid = &#39;orders&#39;::regclass
+   AND a.amname = &#39;btree&#39;
+ ORDER BY 1;</code></pre><figcaption class="st-code-caption">Leaf density of every B-tree index on orders</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">     index_name      |  size   | leaf_pages | avg_leaf_density | deleted_pages
+---------------------+---------+------------+------------------+---------------
+ orders_pkey         | 8792 kB |       1093 |            13.71 |             0
+ idx_orders_customer | 2856 kB |        355 |             18.5 |             0
+ idx_orders_updated  | 5672 kB |        157 |            30.29 |           549
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>Meaning</th></tr></thead><tbody><tr><td>leaf_pages</td><td>Pages that hold index entries pointing at rows</td></tr><tr><td>avg_leaf_density</td><td>How full the leaf pages are, in percent</td></tr><tr><td>deleted_pages</td><td>Empty pages VACUUM has unlinked from the tree, kept for reuse</td></tr></tbody></table></figure>
+<p>A freshly built B-tree fills leaf pages to its <code class="inline-code">fillfactor</code>, which defaults to 90, so a healthy <code class="inline-code">avg_leaf_density</code> is close to 90. The primary key is at 13.71%: 1,093 leaf pages holding what fits in about 160. VACUUM did not fix this, because the pages are not empty, just sparse. <code class="inline-code">idx_orders_updated</code> shows the other case: its 549 pages became completely empty and were deleted, which is space the index can reuse but the file stays the same size.</p>
+<p>The filter on <code class="inline-code">btree</code> matters: <code class="inline-code">pgstatindex</code> works only on B-tree indexes. For GIN there is <code class="inline-code">pgstatginindex</code>, and for hash indexes <code class="inline-code">pgstathashindex</code>. For other index types the documentation suggests watching their physical size over time.</p>
+<h2 class="wp-block-heading" id="fixing-index-bloat">Fixing index bloat</h2>
+<h3 class="wp-block-heading" id="step-9-rebuild-the-indexes-with-reindex-concurrently">Step 9: Rebuild the indexes with REINDEX CONCURRENTLY</h3>
+<p><strong>Where:</strong> same session, as the postgres role (or a role with the MAINTAIN privilege on the table).</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">REINDEX (VERBOSE) TABLE CONCURRENTLY orders;</code></pre><figcaption class="st-code-caption">Rebuild all indexes of orders without blocking writes</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>TABLE orders</td><td>Recreates all indexes of the table, including its TOAST table index</td></tr><tr><td>INDEX name</td><td>(alternative) recreates one index</td></tr><tr><td>CONCURRENTLY</td><td>Rebuilds without taking locks that prevent concurrent inserts, updates or deletes</td></tr><tr><td>(VERBOSE)</td><td>Prints a progress report at INFO level as each index is reindexed</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  index &quot;public.orders_pkey&quot; was reindexed
+INFO:  index &quot;public.idx_orders_customer&quot; was reindexed
+INFO:  index &quot;public.idx_orders_updated&quot; was reindexed
+INFO:  index &quot;pg_toast.pg_toast_16424_index&quot; was reindexed
+INFO:  table &quot;public.orders&quot; was reindexed
+DETAIL:  CPU: user: 0.07 s, system: 0.01 s, elapsed: 0.11 s.
+REINDEX</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Check:</strong> run the Step 8 query and the first size query again.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">     index_name      |  size   | leaf_pages | avg_leaf_density | deleted_pages
+---------------------+---------+------------+------------------+---------------
+ orders_pkey         | 1328 kB |        164 |               90 |             0
+ idx_orders_customer | 536 kB  |         65 |            89.89 |             0
+ idx_orders_updated  | 424 kB  |         51 |            89.12 |             0
+(3 rows)
+
+ table_size | index_size | total_size
+------------+------------+------------
+ 23 MB      | 2288 kB    | 25 MB
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The indexes went from 17 MB to 2288 kB and every leaf density is back near 90. <code class="inline-code">idx_orders_updated</code> is now the smallest because every row has the same <code class="inline-code">updated_at</code> value, and a rebuild packs duplicates into one posting list entry (B-tree deduplication, on by default). The table itself is still 23 MB: REINDEX never touches table bloat.</p>
+<p>Plain REINDEX blocks writes on the table, and because it takes an ACCESS EXCLUSIVE lock on the index while the planner tries to lock every index of the table, it blocks almost every query on the table too. CONCURRENTLY avoids that, at the price the documentation describes: two scans of the table per index, waits for running transactions that could use the index, and more total work. Other restrictions:</p>
+<ul class="wp-block-list"><li>It cannot run inside a transaction block (BEGIN ... COMMIT).</li><li>Only one concurrent index build can run on a table at a time.</li><li>System catalogs (REINDEX SYSTEM) and exclusion constraint indexes cannot be reindexed concurrently.</li><li>While it runs, it holds back VACUUM on other tables like any long transaction.</li></ul>
+<h2 class="wp-block-heading" id="fixing-table-bloat">Fixing table bloat</h2>
+<p>To give table space back to the operating system you must rewrite the table. The documentation names <code class="inline-code">VACUUM FULL</code>, <code class="inline-code">CLUSTER</code> and the table-rewriting forms of <code class="inline-code">ALTER TABLE</code>. All of them take an ACCESS EXCLUSIVE lock and temporarily need extra disk space about equal to the table plus its indexes, because the old files are kept until the new ones are complete.</p>
+<h3 class="wp-block-heading" id="step-10-check-free-disk-space-before-any-rewrite">Step 10: Check free disk space before any rewrite</h3>
+<p><strong>Where:</strong> in a shell on the database server, as any user.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">df -h /var/lib/postgresql/18/main</code></pre><figcaption class="st-code-caption">Free space on the filesystem that holds the data directory</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Filesystem      Size  Used Avail Use% Mounted on
+/dev/vda        252G  9.0G   30G  24% /</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Compare <code class="inline-code">Avail</code> with the total_size from Step 9 (25 MB): it must be comfortably larger than the table plus its indexes. If the table lives in another tablespace (Part 9), check that filesystem instead. Running out of space in the middle of a rewrite fails the command and, worse, can fill the disk for everyone else.</p>
+<h3 class="wp-block-heading" id="step-11-shrink-the-table-with-vacuum-full">Step 11: Shrink the table with VACUUM FULL</h3>
+<aside class="st-callout st-callout--danger" role="note"><p class="st-callout-title">VACUUM FULL locks the table completely</p><div class="st-callout-body"><p>VACUUM FULL takes an ACCESS EXCLUSIVE lock: no SELECT, INSERT, UPDATE or DELETE on the table until it finishes. The documentation says it is not recommended for routine use and should usually be used only when a significant amount of space must be reclaimed. Do not run it on a busy production table during working hours; plan a maintenance window or use pg_repack (Step 12).</p></div></aside>
+<p>To see the lock problem for yourself, open four terminals. Each runs sudo -u postgres psql -d lab13.</p>
+<p><strong>Terminal 1</strong> opens a transaction that has read the table and stays open, like an application that forgot to commit:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">BEGIN;
+SELECT count(*) FROM orders;</code></pre><figcaption class="st-code-caption">Terminal 1</figcaption></figure>
+<p><strong>Terminal 2</strong> starts the rewrite. It hangs, waiting for Terminal 1:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM FULL orders;</code></pre><figcaption class="st-code-caption">Terminal 2</figcaption></figure>
+<p><strong>Terminal 3</strong> runs an ordinary read. It hangs too:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT count(*) FROM orders;</code></pre><figcaption class="st-code-caption">Terminal 3</figcaption></figure>
+<p><strong>Terminal 4</strong> shows who is waiting for whom:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pid, pg_blocking_pids(pid) AS blocked_by, left(query, 30) AS query
+  FROM pg_stat_activity
+ WHERE datname = &#39;lab13&#39;
+   AND cardinality(pg_blocking_pids(pid)) &gt; 0;</code></pre><figcaption class="st-code-caption">Who is waiting for whom</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pid  | blocked_by |            query
+------+------------+------------------------------
+ 2773 | {2765}     | VACUUM FULL orders;
+ 2778 | {2773}     | SELECT count(*) FROM orders;
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The plain SELECT is blocked by VACUUM FULL, which has not even started yet. A waiting ACCESS EXCLUSIVE request blocks every lock request queued behind it, so one forgotten transaction plus one VACUUM FULL can stop all reads of a table. Type <code class="inline-code">COMMIT;</code> in Terminal 1 and both waiting commands finish at once. (Part 29 covers locks in depth; <code class="inline-code">pg_blocking_pids</code> was introduced in <a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10</a>.)</p>
+<p><strong>Check:</strong> run the size query and pgstattuple again.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_size_pretty(pg_relation_size(&#39;orders&#39;)) AS table_size,
+       pg_size_pretty(pg_indexes_size(&#39;orders&#39;))  AS index_size;
+SELECT tuple_count, dead_tuple_count, free_percent FROM pgstattuple(&#39;orders&#39;);</code></pre><figcaption class="st-code-caption">After VACUUM FULL</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> table_size | index_size
+------------+------------
+ 3536 kB    | 2288 kB
+(1 row)
+
+ tuple_count | dead_tuple_count | free_percent
+-------------+------------------+--------------
+       60000 |                0 |         0.28
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The table went from 23 MB to 3536 kB and free space is 0.28%. VACUUM FULL wrote a new file and rebuilt every index, so you did not need Step 9 first; it was shown separately because often only indexes are bloated. Progress of a running VACUUM FULL appears in the view pg_stat_progress_cluster, not pg_stat_progress_vacuum.</p>
+<h3 class="wp-block-heading" id="step-12-shrink-a-table-online-with-pg-repack">Step 12: Shrink a table online with pg_repack</h3>
+<p>pg_repack is a third-party extension, not part of PostgreSQL, but it is packaged in the PGDG repository. It builds a compacted copy of the table in the background, records changes made meanwhile with a trigger, replays them, then swaps the files. Its documentation says it holds an ACCESS EXCLUSIVE lock only for a short period during initial setup and during the final swap-and-drop phase, so normal reads and writes continue for the rest of the run.</p>
+<p>First bloat the table again so there is something to repack. <strong>Where:</strong> psql on lab13, as postgres:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">UPDATE orders SET status = &#39;shipped&#39;, updated_at = now();
+UPDATE orders SET status = &#39;delivered&#39;, updated_at = now();
+VACUUM orders;</code></pre><figcaption class="st-code-caption">Two full updates create two dead versions per row</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">UPDATE 60000
+UPDATE 60000
+VACUUM</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The size query now shows 11 MB of table and 5912 kB of indexes. <strong>Where:</strong> a shell on the server, with sudo. Install the package, then create the extension in the database:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo apt-get install -y postgresql-18-repack
+sudo -u postgres psql -d lab13 -c &quot;CREATE EXTENSION pg_repack;&quot;</code></pre><figcaption class="st-code-caption">Install pg_repack 1.5.3 from PGDG</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE EXTENSION</code></pre><figcaption class="st-code-caption">Output (last line)</figcaption></figure>
+<p>Do a dry run first, then the real run. <strong>Where:</strong> shell, as the postgres user:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres /usr/lib/postgresql/18/bin/pg_repack --dry-run -d lab13 -t orders
+sudo -u postgres /usr/lib/postgresql/18/bin/pg_repack -d lab13 -t orders</code></pre><figcaption class="st-code-caption">Dry run, then repack one table</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>-d lab13</td><td>Database to connect to</td></tr><tr><td>-t orders</td><td>Repack only this table (repeat -t for more tables)</td></tr><tr><td>-N, --dry-run</td><td>List what would be repacked and exit</td></tr><tr><td>-x, --only-indexes</td><td>Repack only the indexes of the given table</td></tr><tr><td>-T, --wait-timeout=SECS</td><td>How long to wait for the exclusive locks before cancelling conflicting queries</td></tr><tr><td>-D, --no-kill-backend</td><td>Skip the table instead of cancelling other sessions when the timeout passes</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO: Dry run enabled, not executing repack
+INFO: repacking table &quot;public.orders&quot;
+INFO: repacking table &quot;public.orders&quot;</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Check:</strong> the size query now shows 4000 kB of table and 2288 kB of indexes. That is a little more than after VACUUM FULL because 'delivered' is a longer value than 'paid'. pg_repack requirements from its documentation:</p>
+<ul class="wp-block-list"><li>The table must have a PRIMARY KEY or a UNIQUE index on NOT NULL columns.</li><li>Only superusers or owners of the tables and indexes can use it.</li><li>It needs free disk space about twice the size of the table and its indexes.</li><li>No DDL on the table while it runs, and it cannot process temporary tables.</li><li>The pg_repack client and the extension version must match, so install it from the same repository as the server.</li></ul>
+<h2 class="wp-block-heading" id="preventing-bloat-with-fillfactor-and-hot-updates">Preventing bloat with fillfactor and HOT updates</h2>
+<p>A HOT update writes the new row version on the same page and adds no index entries. The documentation lists two conditions: the update does not change any column used by an index (BRIN indexes excepted), and there is enough free space on the page that holds the old row. You control the second condition with the table's <code class="inline-code">fillfactor</code>: the percentage of each page INSERT fills, between 10 and 100, default 100.</p>
+<h3 class="wp-block-heading" id="step-13-measure-hot-updates-then-lower-fillfactor">Step 13: Measure HOT updates, then lower fillfactor</h3>
+<p><strong>Where:</strong> psql on lab13, as postgres. First put the rows back in primary key order with <code class="inline-code">CLUSTER</code>, another table rewrite (same ACCESS EXCLUSIVE lock as VACUUM FULL), so the updated rows are spread evenly over the pages. Then reset the table's counters so the HOT numbers below count only this test. <code class="inline-code">pg_stat_reset_single_table_counters</code> is restricted to superusers by default.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CLUSTER orders USING orders_pkey;
+SELECT pg_stat_reset_single_table_counters(&#39;orders&#39;::regclass);
+
+UPDATE orders SET status = &#39;returned&#39; WHERE order_id % 50 = 7;
+
+SELECT n_tup_upd, n_tup_hot_upd,
+       round(100.0 * n_tup_hot_upd / nullif(n_tup_upd, 0), 1) AS hot_pct
+  FROM pg_stat_user_tables
+ WHERE relname = &#39;orders&#39;;</code></pre><figcaption class="st-code-caption">HOT ratio with fillfactor 100 (the default)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> n_tup_upd | n_tup_hot_upd | hot_pct
+-----------+---------------+---------
+      4000 |             0 |     0.0
+(1 row)</code></pre><figcaption class="st-code-caption">Output (last query)</figcaption></figure>
+<p>The update did not touch an indexed column, yet 0% of updates were HOT: the pages were 100% full, so every new version went to another page and needed new entries in all three indexes. Statistics counters are sent at the end of a transaction, so if you see zeros, wait a second and query again.</p>
+<p>Now leave 20% of each page free. Changing the setting does not move existing rows; the ALTER TABLE documentation says you need a rewrite such as VACUUM FULL or CLUSTER to apply it:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER TABLE orders SET (fillfactor = 80);
+CLUSTER orders;
+SELECT reloptions FROM pg_class WHERE relname = &#39;orders&#39;;
+SELECT pg_size_pretty(pg_relation_size(&#39;orders&#39;)) AS table_size;
+
+SELECT pg_stat_reset_single_table_counters(&#39;orders&#39;::regclass);
+UPDATE orders SET status = &#39;refunded&#39; WHERE order_id % 50 = 7;</code></pre><figcaption class="st-code-caption">Apply fillfactor 80 and repeat the update</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                reloptions
+------------------------------------------
+ {autovacuum_enabled=false,fillfactor=80}
+(1 row)
+
+ table_size
+------------
+ 5000 kB
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><code class="inline-code">CLUSTER orders</code> without USING reuses the index chosen last time. Run the HOT query again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> n_tup_upd | n_tup_hot_upd | hot_pct
+-----------+---------------+---------
+      4000 |          4000 |   100.0
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Every update was HOT. Now change an indexed column instead (reset the counters first, then run the HOT query):</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">UPDATE orders SET updated_at = now() WHERE order_id % 50 = 7;</code></pre><figcaption class="st-code-caption">Update an indexed column</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> n_tup_upd | n_tup_hot_upd | hot_pct
+-----------+---------------+---------
+      4000 |             0 |     0.0
+(1 row)</code></pre><figcaption class="st-code-caption">Output (HOT query)</figcaption></figure>
+<p>Free page space does not help when an indexed column changes. The trade-off is clear in the numbers: fillfactor 80 made the table 25% bigger (4000 kB to 5000 kB) to buy HOT updates. Use it on tables with frequent updates of non-indexed columns (status, counters, last_seen timestamps that are not indexed). Leave tables that are only inserted into at 100. And question every index on a frequently updated column: each one turns HOT updates into index bloat.</p>
+<p><strong>Undo:</strong> ALTER TABLE orders RESET (fillfactor); then rewrite the table if you want the pages packed again.</p>
+<h3 class="wp-block-heading" id="step-14-clean-up-the-lab">Step 14: Clean up the lab</h3>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Drop only the lab database</p><div class="st-callout-body"><p>DROP DATABASE deletes the database and all its files permanently. Check the name before you press Enter.</p></div></aside>
+<p><strong>Where:</strong> a shell, as the postgres user.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -c &quot;DROP DATABASE lab13;&quot;
+sudo -u postgres psql -Atc &quot;SELECT count(*) FROM pg_database WHERE datname = &#39;lab13&#39;;&quot;</code></pre><figcaption class="st-code-caption">Remove the lab</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">DROP DATABASE
+0</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>If you do not need pg_repack elsewhere, remove it with sudo apt-get remove postgresql-18-repack.</p>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="error-function-pgstattuple-unknown-does-not-exist">ERROR:  function pgstattuple(unknown) does not exist</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  function pgstattuple(unknown) does not exist
+LINE 1: SELECT * FROM pgstattuple(&#39;pg_class&#39;);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Extensions are created per database. You created pgstattuple in lab13, then connected to another database. Fix: run <code class="inline-code">CREATE EXTENSION pgstattuple;</code> in the database you are checking.</p>
+<h3 class="wp-block-heading" id="error-permission-denied-for-function-pgstattuple">ERROR:  permission denied for function pgstattuple</h3>
+<p>Even the table owner gets this error. The documentation says only the role <code class="inline-code">pg_stat_scan_tables</code> has EXECUTE on these functions by default (superusers bypass it). Fix: give your monitoring role that predefined role instead of superuser.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">GRANT pg_stat_scan_tables TO app_owner;</code></pre><figcaption class="st-code-caption">Let a monitoring role use pgstattuple</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">GRANT ROLE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h3 class="wp-block-heading" id="error-reindex-concurrently-cannot-run-inside-a-transaction-block">ERROR:  REINDEX CONCURRENTLY cannot run inside a transaction block</h3>
+<p>You ran it after BEGIN, or from a tool that wraps every script in a transaction. Fix: run it on its own, in autocommit mode. In psql, do not wrap it in BEGIN; in a migration tool, mark that migration as non-transactional.</p>
+<h3 class="wp-block-heading" id="an-index-ending-in-ccnew-marked-invalid">An index ending in _ccnew marked INVALID</h3>
+<p>If a concurrent reindex is cancelled or fails (a statement_timeout, a lost connection, a duplicate in a unique index), it leaves its half-built copy behind. In the lab, a statement_timeout of 3s while another session held an open UPDATE produced this:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  canceling statement due to statement timeout
+
+Indexes:
+    &quot;orders_pkey&quot; PRIMARY KEY, btree (order_id)
+    &quot;idx_orders_customer&quot; btree (customer_id)
+    &quot;idx_orders_customer_ccnew&quot; btree (customer_id) INVALID
+    &quot;idx_orders_updated&quot; btree (updated_at)</code></pre><figcaption class="st-code-caption">Output (from \d orders)</figcaption></figure>
+<p>The invalid index is not used by queries but is still updated on every write. Find every one in the database, drop it, and retry:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT indexrelid::regclass AS index_name, indrelid::regclass AS table_name
+  FROM pg_index
+ WHERE NOT indisvalid;
+
+DROP INDEX CONCURRENTLY idx_orders_customer_ccnew;
+REINDEX INDEX CONCURRENTLY idx_orders_customer;</code></pre><figcaption class="st-code-caption">Find and remove leftover invalid indexes</figcaption></figure>
+<p>The documentation's rule: a name ending in <code class="inline-code">_ccnew</code> is the unfinished new copy, so drop it and run REINDEX CONCURRENTLY again. A name ending in <code class="inline-code">_ccold</code> is the old index that could not be dropped; the rebuild succeeded, so just drop it. A number may follow the suffix, such as _ccnew1.</p>
+<h3 class="wp-block-heading" id="warning-relation-must-have-a-primary-key-or-not-null-unique-keys">WARNING: relation must have a primary key or not-null unique keys</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING: relation &quot;public.order_events&quot; must have a primary key or not-null unique keys</code></pre><figcaption class="st-code-caption">Output (pg_repack)</figcaption></figure>
+<p>pg_repack skipped the table, and its exit status is still 0, so a cron job will not notice. Fix: add a primary key (or a unique index on NOT NULL columns) first, or use VACUUM FULL in a maintenance window. Check the output of scheduled pg_repack runs for WARNING lines.</p>
+<h3 class="wp-block-heading" id="bloat-comes-straight-back-after-a-rewrite">Bloat comes straight back after a rewrite</h3>
+<p>A rewrite only removes the symptom. If a session sits <strong>idle in transaction</strong> for hours, VACUUM cannot remove anything that died after its snapshot started, as the lab showed:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">tuples: 0 removed, 64000 remain, 4000 are dead but not yet removable</code></pre><figcaption class="st-code-caption">Output (VACUUM VERBOSE, while a REPEATABLE READ transaction was open)</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pid, state, age(backend_xmin) AS xmin_age, now() - xact_start AS xact_age
+  FROM pg_stat_activity
+ WHERE backend_xmin IS NOT NULL
+ ORDER BY age(backend_xmin) DESC;</code></pre><figcaption class="st-code-caption">Find the session holding back cleanup</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pid  |        state        | xmin_age |    xact_age
+------+---------------------+----------+-----------------
+ 3091 | idle in transaction |        1 | 00:00:01.111693
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Once that transaction ended, the next VACUUM reported 4000 removed. Fix the cause: end or terminate the old session (<a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10</a>), set <code class="inline-code">idle_in_transaction_session_timeout</code>, check old replication slots and prepared transactions, and tune autovacuum for the table (Part 12).</p>
+<h3 class="wp-block-heading" id="running-vacuum-full-from-a-nightly-cron-job">Running VACUUM FULL from a nightly cron job</h3>
+<p>Scheduled VACUUM FULL takes a full lock every night to shrink a table that will grow back the next day. The documentation's advice is to run standard VACUUM often enough that VACUUM FULL is never needed. Keep rewrites for one-time events such as a large purge.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>Create a table payments (payment_id bigint primary key, status text, amount numeric) with 100,000 rows. Delete every row where payment_id % 4 &lt;&gt; 0, run VACUUM, and use pgstattuple to report free_percent. Has the file shrunk?</li><li>Rebuild only the primary key index of payments without blocking writes, and confirm with pgstatindex that avg_leaf_density is close to 90.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answer</p><div class="st-callout-body"><p>1. After the delete and VACUUM, <code class="inline-code">pg_relation_size</code> is unchanged and free_percent is about 69% (69.07 in a test run, with the table still 5024 kB as before the delete), because the remaining rows sit on every page and VACUUM can only truncate empty pages at the end. 2. Run <code class="inline-code">REINDEX INDEX CONCURRENTLY payments_pkey;</code> and then <code class="inline-code">SELECT avg_leaf_density FROM pgstatindex('payments_pkey');</code>. In the test it went from 22.63 to 89.13. The table stays the same size until you run VACUUM FULL or pg_repack.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># Sizes of a table and its indexes
+sudo -u postgres psql -d mydb -c &quot;SELECT pg_size_pretty(pg_relation_size(&#39;orders&#39;)), pg_size_pretty(pg_indexes_size(&#39;orders&#39;));&quot;
+
+# Cheap check: estimated dead rows and HOT updates
+sudo -u postgres psql -d mydb -c &quot;SELECT relname, n_live_tup, n_dead_tup, n_tup_upd, n_tup_hot_upd FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;&quot;
+
+# Install the measuring extension (once per database)
+sudo -u postgres psql -d mydb -c &quot;CREATE EXTENSION IF NOT EXISTS pgstattuple;&quot;
+
+# Exact table bloat (full scan) and approximate (faster)
+sudo -u postgres psql -d mydb -c &quot;SELECT * FROM pgstattuple(&#39;orders&#39;);&quot;
+sudo -u postgres psql -d mydb -c &quot;SELECT * FROM pgstattuple_approx(&#39;orders&#39;);&quot;
+
+# B-tree index density (healthy is near 90)
+sudo -u postgres psql -d mydb -c &quot;SELECT avg_leaf_density, leaf_pages, deleted_pages FROM pgstatindex(&#39;orders_pkey&#39;);&quot;
+
+# Let a monitoring role use pgstattuple
+sudo -u postgres psql -d mydb -c &quot;GRANT pg_stat_scan_tables TO monitor;&quot;
+
+# Rebuild indexes without blocking writes
+sudo -u postgres psql -d mydb -c &quot;REINDEX (VERBOSE) TABLE CONCURRENTLY orders;&quot;
+
+# Find invalid indexes left by a failed concurrent build
+sudo -u postgres psql -d mydb -c &quot;SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;&quot;
+
+# Check disk space before any table rewrite
+df -h /var/lib/postgresql/18/main
+
+# Rewrite the table (ACCESS EXCLUSIVE lock: maintenance window only)
+sudo -u postgres psql -d mydb -c &quot;VACUUM FULL orders;&quot;
+
+# Online rewrite with pg_repack
+sudo apt-get install -y postgresql-18-repack
+sudo -u postgres psql -d mydb -c &quot;CREATE EXTENSION pg_repack;&quot;
+sudo -u postgres /usr/lib/postgresql/18/bin/pg_repack --dry-run -d mydb -t orders
+sudo -u postgres /usr/lib/postgresql/18/bin/pg_repack -d mydb -t orders
+
+# Leave room for HOT updates, then rewrite to apply it
+sudo -u postgres psql -d mydb -c &quot;ALTER TABLE orders SET (fillfactor = 80);&quot;</code></pre><figcaption class="st-code-caption">Every command from this part, in order</figcaption></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Bloat is free and dead space inside table and index files; plain VACUUM makes it reusable but does not shrink the file.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>n_dead_tup can be 0 on a table that is mostly empty, so measure free space with pgstattuple or pgstattuple_approx.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>pgstatindex shows B-tree leaf density; a fresh index is near 90%, and sparse pages stay allocated until a rebuild.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>REINDEX CONCURRENTLY rebuilds indexes without blocking writes; drop any _ccnew or _ccold INVALID index a failed run leaves.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>VACUUM FULL and CLUSTER shrink tables but take an ACCESS EXCLUSIVE lock and need free space about the size of the table plus indexes.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>pg_repack does the same rewrite online, needs a primary key, and locks exclusively only at the start and end.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>fillfactor below 100 plus fewer indexes on updated columns gives HOT updates and less bloat; long transactions bring bloat back.</li></ul>
+<p>In Part 14 we look at transaction ID wraparound and freezing.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, postgresql, bloat, vacuum, reindex</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/" rel="prev">PostgreSQL DBA Part 12: VACUUM and Autovacuum Tuning</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/" rel="next">PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 10: Connections, Sessions and pg_stat_activity</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

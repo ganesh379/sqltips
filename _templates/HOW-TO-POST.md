@@ -128,4 +128,7 @@ d:\Apps\sqltips-static\
 - [ ] Internal links to 2-3 related posts
 - [ ] Alt text on all images
 - [ ] URL slug is clean and readable
+- [ ] Related tutorials for the new post added to `_tools/site_data.json` (`"related"`, 3 posts that cover a closely related topic)
+- [ ] Rebuilt and verified (updates sitemaps, JSON-LD, related blocks, image attributes and the search index):
+      `python _tools/seo_fix.py; python _tools/site_optimize.py; sh _tools/build_all.sh`
 - [ ] Tested locally: `cmd /c "npx -y serve -l 3456 -s ."`

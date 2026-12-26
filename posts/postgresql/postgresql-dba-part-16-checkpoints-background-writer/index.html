@@ -1,0 +1,745 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="How PostgreSQL 18 checkpoints and the background writer work: read checkpoint logs, fix checkpoints occurring too frequently, tune max_wal_size.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning">
+<meta property="og:description" content="How PostgreSQL 18 checkpoints and the background writer work: read checkpoint logs, fix checkpoints occurring too frequently, tune max_wal_size.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="postgresql">
+<meta property="article:tag" content="checkpoint">
+<meta property="article:tag" content="background-writer">
+<meta property="article:tag" content="performance">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning">
+<meta property="article:published_time" content="2026-11-17T22:47:29+05:30">
+<meta property="article:modified_time" content="2026-11-17T22:47:29+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning">
+<meta name="twitter:description" content="How PostgreSQL 18 checkpoints and the background writer work: read checkpoint logs, fix checkpoints occurring too frequently, tune max_wal_size.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="33 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/","name":"PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-11-17T22:47:29+05:30","dateModified":"2026-11-17T22:47:29+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/#article","headline":"PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"How PostgreSQL 18 checkpoints and the background writer work: read checkpoint logs, fix checkpoints occurring too frequently, tune max_wal_size.","datePublished":"2026-11-17T22:47:29+05:30","dateModified":"2026-11-17T22:47:29+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, postgresql, checkpoint, background-writer, performance"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-16-checkpoints-background-writer" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-11-17T22:47:29+05:30" itemprop="datePublished">17/11/2026</time></span><span class="st-read-time">33 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 16: Checkpoints and Background Writer Tuning" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-16-checkpoints-and-background--uw73f-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#look-at-the-checkpointer-and-its-settings">Look at the checkpointer and its settings</a></li><li><a href="#watch-a-checkpoint-happen">Watch a checkpoint happen</a></li><li><a href="#scheduled-and-forced-checkpoints">Scheduled and forced checkpoints</a></li><li><a href="#measure-what-frequent-checkpoints-cost">Measure what frequent checkpoints cost</a></li><li><a href="#how-to-choose-checkpoint-settings-for-steady-performance">How to choose checkpoint settings for steady performance</a></li><li><a href="#the-background-writer-who-writes-your-dirty-pages">The background writer: who writes your dirty pages?</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is Part 16 of the PostgreSQL DBA series. A <strong>checkpoint</strong> is the moment PostgreSQL makes sure every change recorded in the WAL so far has also been written to the real table and index files. Checkpoints decide how long crash recovery takes, how much WAL your server writes and whether your disks see a smooth stream of writes or sudden bursts. The <strong>background writer</strong> is a helper process that cleans dirty pages in memory so your queries do not have to.</p>
+<p>In Part 15 (WAL explained: write-ahead log, wal_level and segments) you saw that WAL is the notebook PostgreSQL writes in before it touches the data files. By the end of this part you will be able to read every number in a checkpoint log line, tell scheduled checkpoints from forced ones, fix the <em>checkpoints are occurring too frequently</em> warning, tune <code class="inline-code">max_wal_size</code> and <code class="inline-code">checkpoint_timeout</code>, and check whether the background writer is doing its job. Every command was run on PostgreSQL 18 on Ubuntu and the outputs are real.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>What a checkpoint does, what triggers one, and why PostgreSQL spreads its writes over several minutes.</li><li>How to read the checkpoint lines in the server log and the <code class="inline-code">pg_stat_checkpointer</code> view (both changed in PostgreSQL 17 and 18).</li><li>How a small <code class="inline-code">max_wal_size</code> causes forced checkpoints and more than doubles WAL volume, and how to fix it.</li><li>What the background writer does, and how to see who writes dirty pages with <code class="inline-code">pg_stat_bgwriter</code> and <code class="inline-code">pg_stat_io</code>.</li><li>Which settings need only a reload, their defaults, and how to undo every change.</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 15 of this series, especially <a href="/posts/postgresql/postgresql-dba-part-1-dba-role-and-architecture/">Part 1</a> (server processes and memory), <a href="/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/">Part 5</a> (postgresql.conf, reload vs restart) and Part 15 (WAL, LSNs and full page writes).</li><li>One Ubuntu server (we call it db1) with PostgreSQL 18 installed from the PGDG repository as in Part 2, cluster <strong>18 main</strong> running on port 5432.</li><li>A user with sudo rights. SQL runs as the postgres operating system user through psql.</li><li>About 2 GB of free disk space for the test database and the extra WAL.</li><li>A lab server, not production. Several steps deliberately set bad values to show the symptoms.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>When a query changes a row, PostgreSQL changes the 8 kB page in <strong>shared buffers</strong> (its memory cache) and writes a WAL record. The page in memory is now newer than the copy on disk. Such a page is called a <strong>dirty page</strong> or dirty buffer. PostgreSQL does not rush to write it: the WAL already protects the change, and the same page may be changed again a moment later.</p>
+<p>Dirty pages cannot stay in memory forever. If the server crashed, recovery would have to replay WAL all the way back to the oldest unwritten change. A <strong>checkpoint</strong> puts a limit on that. The checkpointer process writes every dirty page to the data files, asks the operating system to flush them to disk (fsync), then writes a checkpoint record into the WAL and saves its position in the control file <code class="inline-code">global/pg_control</code>. After that, crash recovery only needs to start from the checkpoint's <strong>redo point</strong>, and older WAL segments can be recycled or removed.</p>
+<p>A simple comparison: WAL is the notebook PostgreSQL writes in first, and the checkpoint is the moment it copies the notebook into the real ledger and draws a line. Anything above the line no longer needs the notebook.</p>
+<p>A checkpoint starts for one of these reasons, and the log line names the reason:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Reason in the log</th><th>What triggered it</th></tr></thead><tbody><tr><td>time</td><td>checkpoint_timeout passed since the last checkpoint (default 5min). If no WAL was written since the previous checkpoint, it is skipped.</td></tr><tr><td>wal</td><td>The WAL written since the last checkpoint is about to exceed max_wal_size (default 1GB).</td></tr><tr><td>immediate force wait</td><td>Someone ran the CHECKPOINT command.</td></tr><tr><td>shutdown</td><td>A clean server stop always ends with a checkpoint.</td></tr></tbody></table></figure>
+<p>Writing thousands of pages at once would flood the disks and slow every query. So a scheduled checkpoint is <strong>throttled</strong>: the checkpointer spreads the writes so that it finishes when about <code class="inline-code">checkpoint_completion_target</code> (default 0.9) of the interval has passed. A slow checkpoint is normal. A checkpoint that writes for 4 minutes out of 5 is working as designed.</p>
+<p>Checkpoints also have a hidden cost. With <code class="inline-code">full_page_writes</code> on (the default, see Part 15), the first change to a page after each checkpoint writes the whole 8 kB page into the WAL. More frequent checkpoints mean more of these <strong>full page images</strong>, so more WAL, more archive space and more replication traffic.</p>
+<p>The <strong>background writer</strong> (bgwriter) is a separate process with a different job. Every <code class="inline-code">bgwriter_delay</code> (200ms) it looks ahead in shared buffers and writes some dirty pages that are likely to be reused soon, so that a session that needs a free buffer finds a clean one. If no clean buffer is available, the session (a <strong>client backend</strong>) must write the dirty page itself before it can read new data, and the query waits for that write. The background writer does not replace checkpoints; it only reduces how often queries write pages themselves.</p>
+<p>Three processes write data pages, and you will measure each of them in this part:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Process</th><th>When it writes</th><th>Where you see it</th></tr></thead><tbody><tr><td>checkpointer</td><td>Every checkpoint: all dirty pages</td><td>pg_stat_checkpointer, pg_stat_io (backend_type checkpointer), checkpoint log lines</td></tr><tr><td>background writer</td><td>Every 200ms: a few pages likely to be reused soon</td><td>pg_stat_bgwriter, pg_stat_io (backend_type background writer)</td></tr><tr><td>client backend</td><td>When a query needs a buffer and only dirty ones are free</td><td>pg_stat_io (backend_type client backend, column writes)</td></tr></tbody></table></figure>
+<aside class="st-callout st-callout--note" role="note"><p class="st-callout-title">Changed in PostgreSQL 17 and 18</p><div class="st-callout-body"><p>Before PostgreSQL 17, checkpoint counters lived in <code class="inline-code">pg_stat_bgwriter</code> (checkpoints_timed, checkpoints_req, buffers_checkpoint, buffers_backend). PostgreSQL 17 moved them to the new <code class="inline-code">pg_stat_checkpointer</code> view and dropped buffers_backend and buffers_backend_fsync (use <code class="inline-code">pg_stat_io</code> instead). PostgreSQL 18 added <code class="inline-code">num_done</code> and <code class="inline-code">slru_written</code> to pg_stat_checkpointer and shows SLRU buffers separately in the checkpoint log line. Since PostgreSQL 15, <code class="inline-code">log_checkpoints</code> is on by default.</p></div></aside>
+<h2 class="wp-block-heading" id="look-at-the-checkpointer-and-its-settings">Look at the checkpointer and its settings</h2>
+<h3 class="wp-block-heading" id="step-1-check-the-current-checkpoint-and-background-writer-settings">Step 1: Check the current checkpoint and background writer settings</h3>
+<p><strong>On db1, as a sudo user</strong>, list the settings this part is about, with their current value, unit, context and built-in default:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -X -c &quot;SELECT name, setting, unit, context, boot_val FROM pg_settings WHERE name IN (&#39;checkpoint_timeout&#39;,&#39;checkpoint_completion_target&#39;,&#39;checkpoint_flush_after&#39;,&#39;checkpoint_warning&#39;,&#39;max_wal_size&#39;,&#39;min_wal_size&#39;,&#39;log_checkpoints&#39;,&#39;bgwriter_delay&#39;,&#39;bgwriter_lru_maxpages&#39;,&#39;bgwriter_lru_multiplier&#39;,&#39;bgwriter_flush_after&#39;,&#39;shared_buffers&#39;,&#39;full_page_writes&#39;) ORDER BY name;&quot;</code></pre><figcaption class="st-code-caption">List checkpoint and bgwriter settings</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">             name             | setting | unit |  context   | boot_val
+------------------------------+---------+------+------------+----------
+ bgwriter_delay               | 200     | ms   | sighup     | 200
+ bgwriter_flush_after         | 64      | 8kB  | sighup     | 64
+ bgwriter_lru_maxpages        | 100     |      | sighup     | 100
+ bgwriter_lru_multiplier      | 2       |      | sighup     | 2
+ checkpoint_completion_target | 0.9     |      | sighup     | 0.9
+ checkpoint_flush_after       | 32      | 8kB  | sighup     | 32
+ checkpoint_timeout           | 300     | s    | sighup     | 300
+ checkpoint_warning           | 30      | s    | sighup     | 30
+ full_page_writes             | on      |      | sighup     | on
+ log_checkpoints              | on      |      | sighup     | on
+ max_wal_size                 | 1024    | MB   | sighup     | 1024
+ min_wal_size                 | 80      | MB   | sighup     | 80
+ shared_buffers               | 16384   | 8kB  | postmaster | 16384
+(13 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Every checkpoint and background writer setting has context <strong>sighup</strong>: it can be set only in postgresql.conf (or on the server command line) and takes effect on a <strong>reload</strong>, no restart needed. Only shared_buffers (context postmaster) needs a restart. Some values are shown in 8 kB pages: checkpoint_flush_after 32 means 256kB and bgwriter_flush_after 64 means 512kB, the Linux defaults.</p>
+<figure class="wp-block-table"><table><thead><tr><th>Parameter</th><th>Default</th><th>What it controls</th></tr></thead><tbody><tr><td>checkpoint_timeout</td><td>5min (range 30s to 1d)</td><td>Maximum time between automatic checkpoints.</td></tr><tr><td>max_wal_size</td><td>1GB</td><td>WAL allowed to build up between checkpoints before one is forced. A soft limit.</td></tr><tr><td>min_wal_size</td><td>80MB</td><td>Below this much WAL, old segments are always recycled rather than removed.</td></tr><tr><td>checkpoint_completion_target</td><td>0.9</td><td>Fraction of the interval over which checkpoint writes are spread.</td></tr><tr><td>checkpoint_warning</td><td>30s</td><td>Log a warning if WAL-triggered checkpoints come closer together than this. 0 disables.</td></tr><tr><td>checkpoint_flush_after</td><td>256kB on Linux</td><td>After this much checkpoint writing, ask the OS to flush to storage.</td></tr><tr><td>log_checkpoints</td><td>on</td><td>Log each checkpoint and restartpoint with statistics.</td></tr><tr><td>bgwriter_delay</td><td>200ms</td><td>Sleep between background writer rounds.</td></tr><tr><td>bgwriter_lru_maxpages</td><td>100</td><td>Most buffers the background writer writes per round. 0 disables background writing.</td></tr><tr><td>bgwriter_lru_multiplier</td><td>2.0</td><td>How far ahead of recent demand the background writer cleans buffers.</td></tr><tr><td>bgwriter_flush_after</td><td>512kB on Linux</td><td>After this much background writer output, ask the OS to flush.</td></tr></tbody></table></figure>
+<p>On Ubuntu, /etc/postgresql/18/main/postgresql.conf already has uncommented lines <code class="inline-code">max_wal_size = 1GB</code> and <code class="inline-code">min_wal_size = 80MB</code>; the other settings are commented out (they use the default). Check with grep:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">grep -nE &quot;^#?(checkpoint|max_wal|min_wal|bgwriter|log_checkpoints)&quot; /etc/postgresql/18/main/postgresql.conf</code></pre><figcaption class="st-code-caption">Find the lines in postgresql.conf</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">197:#bgwriter_delay = 200ms			# 10-10000ms between rounds
+198:#bgwriter_lru_maxpages = 100		# max buffers written/round, 0 disables
+199:#bgwriter_lru_multiplier = 2.0		# 0-10.0 multiplier on buffers scanned/round
+200:#bgwriter_flush_after = 512kB		# measured in pages, 0 disables
+267:#checkpoint_timeout = 5min		# range 30s-1d
+268:#checkpoint_completion_target = 0.9	# checkpoint target duration, 0.0 - 1.0
+269:#checkpoint_flush_after = 256kB		# measured in pages, 0 disables
+270:#checkpoint_warning = 30s		# 0 disables
+271:max_wal_size = 1GB
+272:min_wal_size = 80MB
+343:#max_wal_senders = 10		# max number of walsender processes
+597:#log_checkpoints = on</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h3 class="wp-block-heading" id="step-2-find-the-checkpointer-and-background-writer-processes">Step 2: Find the checkpointer and background writer processes</h3>
+<p><strong>On db1, as a sudo user</strong>, list the server processes owned by postgres, then ask PostgreSQL for the same processes:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">ps -u postgres -o pid,cmd | grep -E &quot;18/main|postgres:&quot; | grep -v grep
+sudo -u postgres psql -X -c &quot;SELECT pid, backend_type FROM pg_stat_activity WHERE backend_type IN (&#39;checkpointer&#39;,&#39;background writer&#39;,&#39;walwriter&#39;) ORDER BY backend_type;&quot;</code></pre><figcaption class="st-code-caption">Show the auxiliary processes</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> 2235 /usr/lib/postgresql/18/bin/postgres -D /var/lib/postgresql/18/main -c config_file=/etc/postgresql/18/main/postgresql.conf
+ 2236 postgres: 18/main: io worker 0
+ 2237 postgres: 18/main: io worker 1
+ 2238 postgres: 18/main: io worker 2
+ 2239 postgres: 18/main: checkpointer
+ 2240 postgres: 18/main: background writer
+ 2242 postgres: 18/main: walwriter
+ 2243 postgres: 18/main: autovacuum launcher
+ 2244 postgres: 18/main: logical replication launcher
+ pid  |   backend_type
+------+-------------------
+ 2240 | background writer
+ 2239 | checkpointer
+ 2242 | walwriter
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The checkpointer (PID 2239) and background writer (PID 2240) are separate processes started by the postmaster. The walwriter is different again: it writes WAL, not data pages. Remember PID 2239: every checkpoint line in the log carries it in square brackets.</p>
+<h3 class="wp-block-heading" id="step-3-read-where-the-last-checkpoint-is">Step 3: Read where the last checkpoint is</h3>
+<p>The control file records the latest checkpoint. <strong>On db1, as a sudo user</strong>, read it with SQL and with <code class="inline-code">pg_controldata</code> (the binary is in /usr/lib/postgresql/18/bin/):</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -X -c &quot;SELECT checkpoint_lsn, redo_lsn, redo_wal_file, checkpoint_time FROM pg_control_checkpoint();&quot;
+sudo -u postgres /usr/lib/postgresql/18/bin/pg_controldata /var/lib/postgresql/18/main | grep -iE &quot;checkpoint|REDO|state&quot;</code></pre><figcaption class="st-code-caption">Read the latest checkpoint</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> checkpoint_lsn | redo_lsn  |      redo_wal_file       |    checkpoint_time
+----------------+-----------+--------------------------+------------------------
+ 0/175EC38      | 0/175EC38 | 000000010000000000000001 | 2026-11-11 12:46:20+00
+(1 row)
+
+Database cluster state:               in production
+Latest checkpoint location:           0/175EC38
+Latest checkpoint&#39;s REDO location:    0/175EC38
+Latest checkpoint&#39;s REDO WAL file:    000000010000000000000001
+Latest checkpoint&#39;s TimeLineID:       1
+Latest checkpoint&#39;s PrevTimeLineID:   1
+Latest checkpoint&#39;s full_page_writes: on
+Latest checkpoint&#39;s NextXID:          0:752
+Latest checkpoint&#39;s NextOID:          13636
+Latest checkpoint&#39;s NextMultiXactId:  1
+Latest checkpoint&#39;s NextMultiOffset:  0
+Latest checkpoint&#39;s oldestXID:        744
+Latest checkpoint&#39;s oldestXID&#39;s DB:   1
+Latest checkpoint&#39;s oldestActiveXID:  0
+Latest checkpoint&#39;s oldestMultiXid:   1
+Latest checkpoint&#39;s oldestMulti&#39;s DB: 1
+Latest checkpoint&#39;s oldestCommitTsXid:0
+Latest checkpoint&#39;s newestCommitTsXid:0
+Time of latest checkpoint:            Wed Nov 11 12:46:20 2026</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The <strong>REDO location</strong> is where crash recovery would start reading WAL. Here it equals the checkpoint location because nothing else was happening while the checkpoint ran; on a busy server the redo point is earlier, at the moment the checkpoint started. <code class="inline-code">pg_control_checkpoint()</code> returns the same data as pg_controldata but works over a normal database connection.</p>
+<h2 class="wp-block-heading" id="watch-a-checkpoint-happen">Watch a checkpoint happen</h2>
+<h3 class="wp-block-heading" id="step-4-create-the-lab-database-and-an-orders-table">Step 4: Create the lab database and an orders table</h3>
+<p><strong>On db1, as a sudo user</strong>, create a database called lab, install the <code class="inline-code">pg_buffercache</code> extension (a contrib module shipped in the postgresql-18 package that shows what is in shared buffers), and load 200,000 orders:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -X -c &quot;CREATE DATABASE lab;&quot;
+sudo -u postgres psql -X -d lab</code></pre><figcaption class="st-code-caption">Create the lab database and connect</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE EXTENSION pg_buffercache;
+CREATE TABLE orders (
+  order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id int     NOT NULL,
+  amount      numeric(10,2) NOT NULL,
+  status      text    NOT NULL DEFAULT &#39;new&#39;,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO orders (customer_id, amount)
+SELECT (random()*999)::int + 1, round((random()*5000)::numeric, 2)
+FROM generate_series(1, 200000);</code></pre><figcaption class="st-code-caption">Run in psql, connected to lab</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE DATABASE
+CREATE EXTENSION
+CREATE TABLE
+INSERT 0 200000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Using pg_buffercache functions needs superuser or the <code class="inline-code">pg_monitor</code> role; we run as postgres. To undo the whole lab later, <code class="inline-code">DROP DATABASE lab;</code> (Step 16).</p>
+<h3 class="wp-block-heading" id="step-5-create-dirty-pages-and-count-them">Step 5: Create dirty pages and count them</h3>
+<p>Still in psql on the lab database, start from a clean slate: run a checkpoint, reset the checkpointer and bgwriter counters with <code class="inline-code">pg_stat_reset_shared()</code>, then update one order in ten and count dirty buffers with <code class="inline-code">pg_buffercache_summary()</code>:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CHECKPOINT;
+SELECT pg_stat_reset_shared(&#39;checkpointer&#39;);
+SELECT pg_stat_reset_shared(&#39;bgwriter&#39;);
+SELECT pg_size_pretty(pg_table_size(&#39;orders&#39;)) AS table_size;
+UPDATE orders SET status = &#39;paid&#39; WHERE order_id % 10 = 0;
+SELECT buffers_used, buffers_dirty, buffers_unused
+  FROM pg_buffercache_summary();</code></pre><figcaption class="st-code-caption">Reset counters, then dirty some pages</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CHECKPOINT
+ pg_stat_reset_shared
+----------------------
+
+(1 row)
+
+ pg_stat_reset_shared
+----------------------
+
+(1 row)
+
+ table_size
+------------
+ 12 MB
+(1 row)
+
+UPDATE 20000
+ buffers_used | buffers_dirty | buffers_unused
+--------------+---------------+----------------
+         4259 |          2171 |          12125
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The update changed 20,000 rows. The changes are safe in the WAL, but 2,171 buffers (about 17 MB) in shared buffers are now newer than the data files. Nothing has written them yet. pg_stat_reset_shared() takes a target name; 'checkpointer', 'bgwriter', 'io' and 'wal' are the ones used in this part, and calling it with no argument resets all of them.</p>
+<h3 class="wp-block-heading" id="step-6-run-checkpoint-and-read-the-log-line">Step 6: Run CHECKPOINT and read the log line</h3>
+<p><strong>In the same psql session</strong>, force a checkpoint with timing on, and count dirty buffers again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">\timing on
+CHECKPOINT;
+SELECT buffers_used, buffers_dirty FROM pg_buffercache_summary();</code></pre><figcaption class="st-code-caption">Force a checkpoint</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Timing is on.
+CHECKPOINT
+Time: 35.188 ms
+ buffers_used | buffers_dirty
+--------------+---------------
+         4259 |             0
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Dirty buffers dropped to 0: the checkpoint wrote all of them. The pages are still in memory (buffers_used is unchanged), they are just clean now. A manual CHECKPOINT runs at full speed, without throttling, which is why it took only 35 ms here.</p>
+<p><strong>On db1, as a sudo user</strong>, read the last two lines of the server log:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo tail -n 2 /var/log/postgresql/postgresql-18-main.log</code></pre><figcaption class="st-code-caption">Read the checkpoint log lines</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">2026-11-11 12:48:15.577 UTC [2239] LOG:  checkpoint starting: immediate force wait
+2026-11-11 12:48:15.611 UTC [2239] LOG:  checkpoint complete: wrote 2171 buffers (13.3%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=0.019 s, sync=0.013 s, total=0.035 s; sync files=9, longest=0.012 s, average=0.002 s; distance=20402 kB, estimate=34050 kB; lsn=0/4E07338, redo lsn=0/4E072E0</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Because <code class="inline-code">log_checkpoints</code> is on, every checkpoint writes these two lines. The checkpointer wrote exactly the 2,171 dirty buffers we counted. Here is what each part means:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody><tr><td>immediate force wait</td><td>Why it started: CHECKPOINT command, run at full speed, and the caller waited for it.</td></tr><tr><td>wrote 2171 buffers (13.3%)</td><td>Shared buffers written, and that number as a percentage of shared_buffers (16,384 buffers = 128MB).</td></tr><tr><td>wrote 1 SLRU buffers</td><td>Small internal caches (such as transaction status) written. Shown separately since PostgreSQL 18.</td></tr><tr><td>0 WAL file(s) added, 0 removed, 1 recycled</td><td>What happened to old WAL segments now that they are no longer needed for crash recovery.</td></tr><tr><td>write=0.019 s</td><td>Time spent writing pages. For a scheduled checkpoint this is long on purpose (throttling).</td></tr><tr><td>sync=0.013 s, sync files=9, longest, average</td><td>Time spent waiting for fsync, and how many files were synced. A long sync points to slow storage.</td></tr><tr><td>total=0.035 s</td><td>Whole checkpoint duration.</td></tr><tr><td>distance=20402 kB</td><td>WAL written since the previous checkpoint's redo point (about 20 MB).</td></tr><tr><td>estimate=34050 kB</td><td>PostgreSQL's running estimate of WAL per checkpoint cycle, used to decide how many segments to keep.</td></tr><tr><td>lsn, redo lsn</td><td>Where the checkpoint record is in the WAL, and where recovery would start.</td></tr></tbody></table></figure>
+<h3 class="wp-block-heading" id="step-7-read-pg-stat-checkpointer">Step 7: Read pg_stat_checkpointer</h3>
+<p><strong>In psql</strong>, read the checkpointer statistics since the reset in Step 5:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT num_timed, num_requested, num_done, buffers_written,
+       slru_written, write_time, sync_time
+  FROM pg_stat_checkpointer;</code></pre><figcaption class="st-code-caption">Checkpoint counters</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> num_timed | num_requested | num_done | buffers_written | slru_written | write_time | sync_time
+-----------+---------------+----------+-----------------+--------------+------------+-----------
+         0 |             1 |        1 |            2171 |            1 |         19 |        13
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>One requested checkpoint (our CHECKPOINT command), one done, 2,171 buffers written; write_time and sync_time are in milliseconds and match the log line. <code class="inline-code">num_timed</code> and <code class="inline-code">num_requested</code> count skipped checkpoints too (an idle server skips scheduled ones); <code class="inline-code">num_done</code> counts only completed ones. The Step 5 checkpoint does not appear because it ran before the reset.</p>
+<h2 class="wp-block-heading" id="scheduled-and-forced-checkpoints">Scheduled and forced checkpoints</h2>
+<h3 class="wp-block-heading" id="step-8-watch-a-scheduled-checkpoint-spread-its-writes">Step 8: Watch a scheduled checkpoint spread its writes</h3>
+<p>Now let the checkpointer work on its own schedule. <strong>In psql on lab</strong>, dirty the pages again, then watch the dirty buffer count and the checkpointer's wait event every 30 seconds with psql's <code class="inline-code">\watch</code> (i= sets the interval in seconds). Press Ctrl+C to stop it once the checkpoint has finished.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">UPDATE orders SET status = &#39;shipped&#39; WHERE order_id % 10 = 0;
+
+SELECT now()::time(0) AS at, s.buffers_dirty, a.wait_event
+  FROM pg_buffercache_summary() s, pg_stat_activity a
+ WHERE a.backend_type = &#39;checkpointer&#39; \watch i=30</code></pre><figcaption class="st-code-caption">Dirty pages over time</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">UPDATE 20000
+    at    | buffers_dirty |      wait_event
+----------+---------------+----------------------
+ 12:48:27 |          2198 | CheckpointerMain
+ 12:49:27 |          2228 | CheckpointerMain
+ 12:52:57 |          2228 | CheckpointerMain
+ 12:53:27 |          2108 | CheckpointWriteDelay
+ 12:53:57 |          1809 | CheckpointWriteDelay
+ 12:54:27 |          1509 | CheckpointWriteDelay
+ 12:54:57 |          1210 | CheckpointWriteDelay
+ 12:55:27 |           910 | CheckpointWriteDelay
+ 12:55:57 |           611 | CheckpointWriteDelay
+ 12:56:27 |           311 | CheckpointWriteDelay
+ 12:56:58 |            12 | CheckpointWriteDelay</code></pre><figcaption class="st-code-caption">Output (one row every 30 s, some idle rows removed)</figcaption></figure>
+<p>For five minutes after the last checkpoint (12:48:15) nothing happened: the checkpointer waited in its main loop (wait event <code class="inline-code">CheckpointerMain</code>). At 12:53:15, checkpoint_timeout expired and the checkpoint started. It then wrote about 300 buffers every 30 seconds, pausing between writes (wait event <code class="inline-code">CheckpointWriteDelay</code>). That steady, gentle rate is the throttling controlled by checkpoint_completion_target. <strong>As a sudo user</strong>, check the log:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo grep -A1 &quot;checkpoint starting: time&quot; /var/log/postgresql/postgresql-18-main.log</code></pre><figcaption class="st-code-caption">Find the scheduled checkpoint</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">2026-11-11 12:53:15.695 UTC [2239] LOG:  checkpoint starting: time
+2026-11-11 12:56:58.773 UTC [2239] LOG:  checkpoint complete: wrote 2228 buffers (13.6%), wrote 1 SLRU buffers; 0 WAL file(s) added, 0 removed, 2 recycled; write=223.073 s, sync=0.002 s, total=223.079 s; sync files=14, longest=0.001 s, average=0.001 s; distance=22758 kB, estimate=32921 kB; lsn=0/6440E20, redo lsn=0/6440D90</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The reason is <strong>time</strong>, and write=223.073 s: about 17 MB was trickled out over almost four minutes, while the manual checkpoint in Step 6 wrote a similar amount in 19 milliseconds. A long write time on a scheduled checkpoint is not a problem; a long <strong>sync</strong> time is the number to watch. pg_stat_checkpointer now shows the two kinds side by side:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT num_timed, num_requested, num_done, buffers_written, write_time, sync_time
+  FROM pg_stat_checkpointer;</code></pre><figcaption class="st-code-caption">Counters after the scheduled checkpoint</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> num_timed | num_requested | num_done | buffers_written | write_time | sync_time
+-----------+---------------+----------+-----------------+------------+-----------
+         1 |             1 |        2 |            4399 |     223092 |        15
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h3 class="wp-block-heading" id="step-9-shrink-max-wal-size-to-force-wal-triggered-checkpoints-lab-only">Step 9: Shrink max_wal_size to force WAL-triggered checkpoints (lab only)</h3>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Lab only</p><div class="st-callout-body"><p>The next steps set max_wal_size to 64MB to show what goes wrong. Never do this on a production server: it forces a checkpoint every few seconds under load. Step 16 restores the default.</p></div></aside>
+<p><strong>On db1, as a sudo user</strong>, edit /etc/postgresql/18/main/postgresql.conf (for example with <code class="inline-code">sudo nano /etc/postgresql/18/main/postgresql.conf</code>) and change the max_wal_size line:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+max_wal_size = 1GB
+
+# after
+max_wal_size = 64MB</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<p>max_wal_size is reloadable, so reload the cluster and verify:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -X -c &quot;SHOW max_wal_size;&quot;
+sudo grep &#39;parameter &quot;max_wal_size&quot;&#39; /var/log/postgresql/postgresql-18-main.log | tail -n 1</code></pre><figcaption class="st-code-caption">Reload and verify</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> max_wal_size
+--------------
+ 64MB
+(1 row)
+
+2026-11-11 12:57:12.734 UTC [2235] LOG:  parameter &quot;max_wal_size&quot; changed to &quot;64MB&quot;</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The postmaster (PID 2235) logged the change, and SHOW confirms the new value. <code class="inline-code">SELECT pg_reload_conf();</code> as a superuser does the same as the systemctl reload.</p>
+<h3 class="wp-block-heading" id="step-10-load-data-and-read-the-warning">Step 10: Load data and read the warning</h3>
+<p><strong>In psql on lab</strong>, reset the checkpointer counters, insert one million orders, and then calculate what share of checkpoints were forced:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pg_stat_reset_shared(&#39;checkpointer&#39;);
+
+INSERT INTO orders (customer_id, amount)
+SELECT (random()*999)::int + 1, round((random()*5000)::numeric, 2)
+FROM generate_series(1, 1000000);
+
+SELECT num_timed, num_requested,
+       round(100.0 * num_requested / NULLIF(num_timed + num_requested, 0), 1) AS pct_requested,
+       buffers_written,
+       round((write_time + sync_time) / 1000) AS io_seconds,
+       stats_reset::timestamp(0)
+  FROM pg_stat_checkpointer;</code></pre><figcaption class="st-code-caption">Bulk load with a tiny max_wal_size</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INSERT 0 1000000
+ num_timed | num_requested | pct_requested | buffers_written | io_seconds |     stats_reset
+-----------+---------------+---------------+-----------------+------------+---------------------
+         0 |             4 |         100.0 |            8041 |          2 | 2026-11-11 13:02:43
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>One insert of a million rows caused four checkpoints within seconds, all requested (pct_requested 100). <strong>As a sudo user</strong>, look at the log:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo grep -E &quot;checkpoint|HINT&quot; /var/log/postgresql/postgresql-18-main.log | tail -n 20</code></pre><figcaption class="st-code-caption">Read the warning</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">2026-11-11 13:02:45.688 UTC [2239] LOG:  checkpoints are occurring too frequently (1 second apart)
+2026-11-11 13:02:45.688 UTC [2239] HINT:  Consider increasing the configuration parameter &quot;max_wal_size&quot;.
+2026-11-11 13:02:45.688 UTC [2239] LOG:  checkpoint starting: wal
+2026-11-11 13:02:46.246 UTC [2239] LOG:  checkpoint complete: wrote 2350 buffers (14.3%), wrote 0 SLRU buffers; 0 WAL file(s) added, 2 removed, 0 recycled; write=0.495 s, sync=0.030 s, total=0.559 s; sync files=3, longest=0.019 s, average=0.010 s; distance=35952 kB, estimate=521292 kB; lsn=1/39A52208, redo lsn=1/37746C08
+2026-11-11 13:02:46.246 UTC [2239] LOG:  checkpoints are occurring too frequently (1 second apart)
+2026-11-11 13:02:46.246 UTC [2239] HINT:  Consider increasing the configuration parameter &quot;max_wal_size&quot;.</code></pre><figcaption class="st-code-caption">Output (excerpt)</figcaption></figure>
+<p>The reason is now <strong>wal</strong>, and because these checkpoints came closer together than checkpoint_warning (30s), PostgreSQL logged a warning with a hint telling you exactly what to change. The documentation's advice: an occasional warning (for example during a large one-off COPY) is not a cause for alarm, but if it appears often, raise the checkpoint settings. Notice also write=0.495 s: a WAL-triggered checkpoint is in a hurry, because max_wal_size is about to be exceeded, so its writes are much less spread out.</p>
+<h2 class="wp-block-heading" id="measure-what-frequent-checkpoints-cost">Measure what frequent checkpoints cost</h2>
+<h3 class="wp-block-heading" id="step-11-create-a-pgbench-test-database">Step 11: Create a pgbench test database</h3>
+<p>To see the cost under a realistic write load, use <code class="inline-code">pgbench</code>, the benchmark tool shipped with PostgreSQL. <strong>On db1, as a sudo user</strong>, create a separate database and fill it:</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Use a separate database</p><div class="st-callout-body"><p>pgbench -i drops and recreates tables named pgbench_accounts, pgbench_branches, pgbench_history and pgbench_tellers. Always point it at a test database like bench, never at an application database.</p></div></aside>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres createdb bench
+sudo -u postgres pgbench -i -s 50 -q bench</code></pre><figcaption class="st-code-caption">Initialise pgbench at scale 50</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>-i</td><td>Initialization mode: create and fill the pgbench tables.</td></tr><tr><td>-s 50</td><td>Scale factor: multiply the rows generated by 50 (5,000,000 rows in pgbench_accounts).</td></tr><tr><td>-q</td><td>Quiet logging: one progress message every 5 seconds instead of one per 100,000 rows.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">5000000 of 5000000 tuples (100%) of pgbench_accounts done (elapsed 4.12 s, remaining 0.00 s)
+vacuuming...
+creating primary keys...
+done in 5.75 s (drop tables 0.00 s, create tables 0.00 s, client-side generate 4.16 s, vacuum 0.33 s, primary keys 1.26 s).</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Verify the size with <code class="inline-code">sudo -u postgres psql -X -d bench -c "SELECT pg_size_pretty(pg_database_size('bench'));"</code>. It returned 755 MB, far bigger than the 128MB of shared buffers, so pages are constantly read in and pushed out, as on a real server.</p>
+<h3 class="wp-block-heading" id="step-12-run-a-write-workload-with-max-wal-size-64mb">Step 12: Run a write workload with max_wal_size = 64MB</h3>
+<p>max_wal_size is still 64MB from Step 9. <strong>On db1, as a sudo user</strong>, take a checkpoint, reset the counters, run 60 seconds of updates, then read the results. Run this same block again in Steps 13 and 15:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -X -q -d bench -c &quot;CHECKPOINT;&quot; -c &quot;SELECT pg_stat_reset_shared(&#39;checkpointer&#39;); SELECT pg_stat_reset_shared(&#39;bgwriter&#39;); SELECT pg_stat_reset_shared(&#39;wal&#39;); SELECT pg_stat_reset_shared(&#39;io&#39;);&quot; &gt; /dev/null
+
+sudo -u postgres pgbench -N -c 4 -j 2 -T 60 bench 2&gt;&amp;1 | grep -E &quot;^tps|latency average|actually processed&quot;
+
+sudo -u postgres psql -X -d bench \
+  -c &quot;SELECT num_timed, num_requested, num_done, buffers_written FROM pg_stat_checkpointer;&quot; \
+  -c &quot;SELECT wal_records, wal_fpi, pg_size_pretty(wal_bytes) AS wal_size FROM pg_stat_wal;&quot; \
+  -c &quot;SELECT buffers_clean, maxwritten_clean, buffers_alloc FROM pg_stat_bgwriter;&quot; \
+  -c &quot;SELECT backend_type, sum(writes) AS writes, sum(evictions) AS evictions, sum(fsyncs) AS fsyncs FROM pg_stat_io WHERE object = &#39;relation&#39; AND backend_type IN (&#39;client backend&#39;,&#39;checkpointer&#39;,&#39;background writer&#39;) GROUP BY backend_type ORDER BY backend_type;&quot;</code></pre><figcaption class="st-code-caption">Measurement block: reset, run 60 s, read statistics</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>pgbench option</th><th>What it does</th></tr></thead><tbody><tr><td>-N</td><td>Run the simple-update built-in script: skips updates of pgbench_tellers and pgbench_branches, avoiding contention on those small tables.</td></tr><tr><td>-c 4</td><td>Number of simulated clients (concurrent database sessions).</td></tr><tr><td>-j 2</td><td>Number of worker threads in pgbench.</td></tr><tr><td>-T 60</td><td>Run for 60 seconds.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">number of transactions actually processed: 221387
+latency average = 1.084 ms
+tps = 3689.990157 (without initial connection time)
+ num_timed | num_requested | num_done | buffers_written
+-----------+---------------+----------+-----------------
+         0 |            57 |       56 |          220320
+(1 row)
+
+ wal_records | wal_fpi | wal_size
+-------------+---------+----------
+     1105691 |  229712 | 1828 MB
+(1 row)
+
+ buffers_clean | maxwritten_clean | buffers_alloc
+---------------+------------------+---------------
+          1290 |                0 |        304966
+(1 row)
+
+   backend_type    | writes | evictions | fsyncs
+-------------------+--------+-----------+--------
+ background writer |   1290 |           |      0
+ checkpointer      | 220320 |           |    253
+ client backend    |      0 |    304468 |      0
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>In one minute the server ran 57 checkpoints, nearly one a second. The checkpointer wrote 220,320 pages and made 253 fsync calls. The WAL tells the bigger story: 1,828 MB, of which 229,712 records were full page images, because every checkpoint restarts the "first change to this page" rule.</p>
+<h3 class="wp-block-heading" id="step-13-raise-max-wal-size-and-checkpoint-timeout-and-measure-again">Step 13: Raise max_wal_size and checkpoint_timeout, and measure again</h3>
+<p><strong>On db1, as a sudo user</strong>, edit /etc/postgresql/18/main/postgresql.conf again. These values are an example for this lab; the next section explains how to choose your own:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#checkpoint_timeout = 5min		# range 30s-1d
+max_wal_size = 64MB
+
+# after
+checkpoint_timeout = 15min		# range 30s-1d
+max_wal_size = 4GB</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -X -c &quot;SELECT name, setting, unit, boot_val, pending_restart FROM pg_settings WHERE name IN (&#39;checkpoint_timeout&#39;,&#39;max_wal_size&#39;);&quot;</code></pre><figcaption class="st-code-caption">Reload and verify</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">        name        | setting | unit | boot_val | pending_restart
+--------------------+---------+------+----------+-----------------
+ checkpoint_timeout | 900     | s    | 300      | f
+ max_wal_size       | 4096    | MB   | 1024     | f
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>pending_restart is f: both values are live without a restart. The log shows <code class="inline-code">parameter "checkpoint_timeout" changed to "15min"</code> and <code class="inline-code">parameter "max_wal_size" changed to "4GB"</code>. Now run the Step 12 measurement block again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">number of transactions actually processed: 221480
+latency average = 1.084 ms
+tps = 3691.360711 (without initial connection time)
+ num_timed | num_requested | num_done | buffers_written
+-----------+---------------+----------+-----------------
+         0 |             0 |        0 |               0
+(1 row)
+
+ wal_records | wal_fpi | wal_size
+-------------+---------+----------
+      986191 |   87829 | 736 MB
+(1 row)</code></pre><figcaption class="st-code-caption">Output (first part)</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Measure (60 s, same workload)</th><th>max_wal_size 64MB</th><th>max_wal_size 4GB, timeout 15min</th></tr></thead><tbody><tr><td>Checkpoints</td><td>57 (all requested)</td><td>0</td></tr><tr><td>Pages written by the checkpointer</td><td>220,320</td><td>0</td></tr><tr><td>Full page images in WAL</td><td>229,712</td><td>87,829</td></tr><tr><td>WAL generated</td><td>1828 MB</td><td>736 MB</td></tr><tr><td>Transactions per second</td><td>3,690</td><td>3,691</td></tr></tbody></table></figure>
+<p>The same amount of work produced 2.5 times more WAL with the small setting. Every extra megabyte of WAL must be written, archived (Part 19) and streamed to standbys (Part 33). On this test machine, with fast storage and lots of free memory for the operating system cache, throughput did not change; on busier or slower storage, frequent checkpoints also cost latency. To be fair to the large setting: a 60-second run simply ends before any checkpoint is due. In steady operation it still runs one every 15 minutes, spread over about 13.5 minutes.</p>
+<h2 class="wp-block-heading" id="how-to-choose-checkpoint-settings-for-steady-performance">How to choose checkpoint settings for steady performance</h2>
+<p>The documentation's guidance comes down to a few rules. These apply to production, after you have measured your own workload:</p>
+<ul class="wp-block-list"><li><strong>Most checkpoints should be timed.</strong> Check pg_stat_checkpointer over a day or a week. If num_requested is a large share of all checkpoints, or the log shows <em>checkpoints are occurring too frequently</em> often, raise max_wal_size.</li><li><strong>Size max_wal_size from real WAL volume.</strong> The distance= field in checkpoint log lines is the WAL written per checkpoint cycle. Set max_wal_size comfortably above the distance you see at busy times, so the timeout fires first.</li><li><strong>Balance checkpoint_timeout against crash recovery time.</strong> A longer interval means fewer checkpoints and fewer full page images, but crash recovery may replay up to a full interval of WAL. The documentation warns that raising either checkpoint_timeout or max_wal_size can increase recovery time.</li><li><strong>Leave checkpoint_completion_target at 0.9.</strong> The documentation does not recommend lowering it (it causes bursts of I/O), and setting it to 1.0 is likely to make checkpoints finish late.</li><li><strong>Plan disk space for pg_wal.</strong> max_wal_size is a soft limit: under heavy load, a failing archive_command or a lagging replication slot, pg_wal can grow beyond it. Leave plenty of headroom.</li><li><strong>Leave checkpoint_flush_after at its default</strong> unless testing shows a gain. It reduces the stall at the final fsync, but the documentation notes it can hurt workloads larger than shared_buffers but smaller than the OS page cache.</li></ul>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Restartpoints on standbys</p><div class="st-callout-body"><p>A standby cannot write its own checkpoints, so it performs <strong>restartpoints</strong> at checkpoint records it replays. They are counted in the restartpoints_timed, restartpoints_req and restartpoints_done columns of pg_stat_checkpointer. Part 33 sets up a standby where you will see them.</p></div></aside>
+<h2 class="wp-block-heading" id="the-background-writer-who-writes-your-dirty-pages">The background writer: who writes your dirty pages?</h2>
+<h3 class="wp-block-heading" id="step-14-read-the-background-writer-and-pg-stat-io-numbers">Step 14: Read the background writer and pg_stat_io numbers</h3>
+<p>Look at the rest of the output from the Step 13 run, with max_wal_size 4GB and the default background writer settings:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> buffers_clean | maxwritten_clean | buffers_alloc
+---------------+------------------+---------------
+         29301 |              293 |        308516
+(1 row)
+
+   backend_type    | writes | evictions | fsyncs
+-------------------+--------+-----------+--------
+ background writer |  29301 |           |      0
+ checkpointer      |      0 |           |      0
+ client backend    | 166672 |    308184 |      0
+(3 rows)</code></pre><figcaption class="st-code-caption">Output (second part of the Step 13 run)</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>View</th><th>Meaning</th></tr></thead><tbody><tr><td>buffers_clean</td><td>pg_stat_bgwriter</td><td>Buffers written by the background writer.</td></tr><tr><td>maxwritten_clean</td><td>pg_stat_bgwriter</td><td>Times the background writer stopped a round because it hit bgwriter_lru_maxpages.</td></tr><tr><td>buffers_alloc</td><td>pg_stat_bgwriter</td><td>Buffers allocated (pages read into shared buffers).</td></tr><tr><td>writes (client backend)</td><td>pg_stat_io</td><td>Pages that query sessions had to write themselves.</td></tr><tr><td>evictions</td><td>pg_stat_io</td><td>Times a block was pushed out of a buffer to make room for another.</td></tr></tbody></table></figure>
+<p>With no checkpoints, someone still had to write dirty pages to make room for new ones. The background writer wrote 29,301, but the client backends, the sessions running your queries, wrote 166,672. maxwritten_clean = 293 means the background writer hit its limit of 100 pages per round 293 times in 60 seconds: it wanted to do more but was not allowed to.</p>
+<p>The documentation states it plainly: client backends should be able to rely on the checkpointer and background writer for most writes, and large numbers of writes by client backends could indicate a misconfiguration of shared buffers or of the checkpointer. Here the main cause is that the 755 MB database does not fit in 128MB of shared buffers; Part 28 covers shared_buffers sizing. The background writer settings are the other lever.</p>
+<h3 class="wp-block-heading" id="step-15-try-a-more-active-background-writer-then-measure">Step 15: Try a more active background writer, then measure</h3>
+<p><strong>On db1, as a sudo user</strong>, edit /etc/postgresql/18/main/postgresql.conf:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># before
+#bgwriter_lru_maxpages = 100		# max buffers written/round, 0 disables
+#bgwriter_lru_multiplier = 2.0		# 0-10.0 multiplier on buffers scanned/round
+
+# after
+bgwriter_lru_maxpages = 1000		# max buffers written/round, 0 disables
+bgwriter_lru_multiplier = 4.0		# 0-10.0 multiplier on buffers scanned/round</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -X -c &quot;SELECT name, setting FROM pg_settings WHERE name LIKE &#39;bgwriter_lru%&#39;;&quot;</code></pre><figcaption class="st-code-caption">Reload and verify</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">          name           | setting
+-------------------------+---------
+ bgwriter_lru_maxpages   | 1000
+ bgwriter_lru_multiplier | 4
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Run the Step 12 measurement block again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">number of transactions actually processed: 280709
+latency average = 0.855 ms
+tps = 4678.542205 (without initial connection time)
+ num_timed | num_requested | num_done | buffers_written
+-----------+---------------+----------+-----------------
+         0 |             0 |        0 |               0
+(1 row)
+
+ wal_records | wal_fpi | wal_size
+-------------+---------+----------
+     1212034 |   87738 | 746 MB
+(1 row)
+
+ buffers_clean | maxwritten_clean | buffers_alloc
+---------------+------------------+---------------
+        257917 |              211 |        387224
+(1 row)
+
+   backend_type    | writes | evictions | fsyncs
+-------------------+--------+-----------+--------
+ background writer | 257917 |           |      0
+ checkpointer      |      0 |           |      0
+ client backend    |   4083 |    386644 |      0
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The work moved: the background writer now wrote 257,917 pages and client backends only 4,083, down from 166,672. That is the effect you want, because a query that writes a page must wait for that write.</p>
+<p>Treat the throughput numbers with care. This run showed 4,679 tps, but an earlier run with exactly the same background writer settings on the same machine gave 2,895 tps, while two default runs gave 3,804 and 3,874. On a shared test VM, run-to-run noise is larger than the effect. The documentation also warns that the background writer causes a net increase in total I/O, since a page dirtied repeatedly may be written several times instead of once per checkpoint. So change these settings only when pg_stat_io shows client backends doing many writes <em>and</em> query latency suffers, and confirm on your own hardware with several runs.</p>
+<h3 class="wp-block-heading" id="step-16-undo-the-lab-changes">Step 16: Undo the lab changes</h3>
+<p><strong>On db1, as a sudo user</strong>, put postgresql.conf back to the Ubuntu defaults:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"># restore these lines
+#checkpoint_timeout = 5min		# range 30s-1d
+max_wal_size = 1GB
+#bgwriter_lru_maxpages = 100		# max buffers written/round, 0 disables
+#bgwriter_lru_multiplier = 2.0		# 0-10.0 multiplier on buffers scanned/round</code></pre><figcaption class="st-code-caption">/etc/postgresql/18/main/postgresql.conf</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -X -c &quot;SELECT name, setting, unit, boot_val FROM pg_settings WHERE name IN (&#39;checkpoint_timeout&#39;,&#39;max_wal_size&#39;,&#39;bgwriter_lru_maxpages&#39;,&#39;bgwriter_lru_multiplier&#39;) ORDER BY name;&quot;</code></pre><figcaption class="st-code-caption">Reload and check the defaults are back</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">          name           | setting | unit | boot_val
+-------------------------+---------+------+----------
+ bgwriter_lru_maxpages   | 100     |      | 100
+ bgwriter_lru_multiplier | 2       |      | 2
+ checkpoint_timeout      | 300     | s    | 300
+ max_wal_size            | 1024    | MB   | 1024
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>When a commented-out setting is reloaded, the log confirms it, for example <code class="inline-code">parameter "checkpoint_timeout" removed from configuration file, reset to default</code>. Then remove the test databases:</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Destructive</p><div class="st-callout-body"><p>DROP DATABASE permanently deletes the database and its files. Check the name before you press Enter, and never run these on a server where bench or lab hold real data.</p></div></aside>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -X -c &quot;DROP DATABASE bench;&quot;
+sudo -u postgres psql -X -c &quot;DROP DATABASE lab;&quot;</code></pre><figcaption class="st-code-caption">Remove the lab databases</figcaption></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">DROP DATABASE
+DROP DATABASE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="log-checkpoints-are-occurring-too-frequently">LOG: checkpoints are occurring too frequently</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">LOG:  checkpoints are occurring too frequently (1 second apart)
+HINT:  Consider increasing the configuration parameter &quot;max_wal_size&quot;.</code></pre><figcaption class="st-code-caption">Server log</figcaption></figure>
+<p><strong>Fix:</strong> raise max_wal_size in /etc/postgresql/18/main/postgresql.conf and reload (Step 13). If it appears only during a nightly bulk load, that is expected; if it appears all day, the setting is too small for your WAL volume.</p>
+<h3 class="wp-block-heading" id="error-permission-denied-to-execute-checkpoint-command">ERROR: permission denied to execute CHECKPOINT command</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  permission denied to execute CHECKPOINT command
+DETAIL:  Only roles with privileges of the &quot;pg_checkpoint&quot; role may execute this command.</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Fix:</strong> only superusers and members of the predefined role pg_checkpoint can run CHECKPOINT. If a maintenance role really needs it, <code class="inline-code">GRANT pg_checkpoint TO maint_user;</code> (undo with REVOKE). Better still, question why it needs to: the documentation says CHECKPOINT is not intended for use during normal operation. Running it from cron every minute adds I/O bursts and full page images and gains nothing.</p>
+<h3 class="wp-block-heading" id="error-column-checkpoints-timed-does-not-exist">ERROR: column "checkpoints_timed" does not exist</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  column &quot;checkpoints_timed&quot; does not exist
+LINE 1: SELECT checkpoints_timed, checkpoints_req FROM pg_stat_bgwri...
+               ^</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Fix:</strong> monitoring queries written for PostgreSQL 16 or earlier break on 17 and 18. Use the new names: checkpoints_timed is now pg_stat_checkpointer.num_timed, checkpoints_req is num_requested, buffers_checkpoint is buffers_written, checkpoint_write_time and checkpoint_sync_time are write_time and sync_time. buffers_backend was removed; use the writes column of pg_stat_io for backend_type 'client backend'.</p>
+<h3 class="wp-block-heading" id="error-10-s-is-outside-the-valid-range-for-parameter-checkpoint-timeout">ERROR: 10 s is outside the valid range for parameter "checkpoint_timeout"</h3>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ERROR:  10 s is outside the valid range for parameter &quot;checkpoint_timeout&quot; (30 s .. 86400 s)</code></pre><figcaption class="st-code-caption">Output of ALTER SYSTEM SET checkpoint_timeout = '10s';</figcaption></figure>
+<p><strong>Fix:</strong> checkpoint_timeout accepts 30s to 1d. ALTER SYSTEM rejects a bad value immediately; if you type the same value into postgresql.conf, a reload logs the error and keeps the old value, so always check with SHOW after a reload.</p>
+<h3 class="wp-block-heading" id="reading-a-long-write-time-as-a-problem">Reading a long write= time as a problem</h3>
+<p>A scheduled checkpoint with write=223 s is healthy: it is throttled to finish around 90% of the interval. Look instead at sync= and longest= (slow storage), at a high share of requested checkpoints, and at client backend writes in pg_stat_io.</p>
+<h3 class="wp-block-heading" id="setting-checkpoint-timeout-or-max-wal-size-very-high-without-checking-recovery-time-and-di">Setting checkpoint_timeout or max_wal_size very high without checking recovery time and disk</h3>
+<p>Fewer checkpoints means more WAL to replay after a crash and more WAL kept in pg_wal. Before raising them, make sure the recovery time is acceptable and that the disk holding /var/lib/postgresql/18/main/pg_wal has room well beyond max_wal_size.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>On your lab server, set max_wal_size to 128MB, reload, and load one million rows into a test table. How many checkpoints were requested, and what reason does the log show for them?</li><li>Write one query that shows, since the last reset, the share of requested checkpoints and the number of pages each of the three writer processes wrote. Restore max_wal_size = 1GB afterwards.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answer</p><div class="st-callout-body"><p>1) Count with <code class="inline-code">SELECT num_timed, num_requested FROM pg_stat_checkpointer;</code> after a <code class="inline-code">pg_stat_reset_shared('checkpointer')</code>; the log lines say <em>checkpoint starting: wal</em>, usually with the <em>too frequently</em> warning. In our lab run this gave 2 requested checkpoints, against 4 with 64MB in Step 10, because each cycle can now hold about twice as much WAL. 2) <code class="inline-code">SELECT c.num_requested, c.num_timed, round(100.0 * c.num_requested / NULLIF(c.num_timed + c.num_requested, 0), 1) AS pct_requested, (SELECT string_agg(backend_type || '=' || writes, ', ') FROM pg_stat_io WHERE object = 'relation' AND context = 'normal' AND backend_type IN ('checkpointer','background writer','client backend')) AS writes FROM pg_stat_checkpointer c;</code> Then set max_wal_size = 1GB in /etc/postgresql/18/main/postgresql.conf and run sudo systemctl reload postgresql@18-main.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># Show checkpoint and background writer settings
+sudo -u postgres psql -X -c &quot;SELECT name, setting, unit, context, boot_val FROM pg_settings WHERE name LIKE &#39;checkpoint%&#39; OR name LIKE &#39;bgwriter%&#39; OR name IN (&#39;max_wal_size&#39;,&#39;min_wal_size&#39;,&#39;log_checkpoints&#39;);&quot;
+
+# Find the checkpointer and background writer processes
+sudo -u postgres psql -X -c &quot;SELECT pid, backend_type FROM pg_stat_activity WHERE backend_type IN (&#39;checkpointer&#39;,&#39;background writer&#39;);&quot;
+
+# Where is the last checkpoint and redo point?
+sudo -u postgres psql -X -c &quot;SELECT checkpoint_lsn, redo_lsn, redo_wal_file, checkpoint_time FROM pg_control_checkpoint();&quot;
+sudo -u postgres /usr/lib/postgresql/18/bin/pg_controldata /var/lib/postgresql/18/main | grep -i checkpoint
+
+# Count dirty buffers (needs the pg_buffercache extension in that database)
+sudo -u postgres psql -X -d lab -c &quot;SELECT buffers_used, buffers_dirty FROM pg_buffercache_summary();&quot;
+
+# Force a checkpoint (superuser or pg_checkpoint; not for routine use)
+sudo -u postgres psql -X -c &quot;CHECKPOINT;&quot;
+
+# Read checkpoint log lines
+sudo grep -E &quot;checkpoint (starting|complete)|too frequently&quot; /var/log/postgresql/postgresql-18-main.log | tail -n 20
+
+# Checkpoint health: share of requested checkpoints
+sudo -u postgres psql -X -c &quot;SELECT num_timed, num_requested, round(100.0 * num_requested / NULLIF(num_timed + num_requested, 0), 1) AS pct_requested, buffers_written, stats_reset FROM pg_stat_checkpointer;&quot;
+
+# Who writes dirty pages?
+sudo -u postgres psql -X -c &quot;SELECT buffers_clean, maxwritten_clean, buffers_alloc FROM pg_stat_bgwriter;&quot;
+sudo -u postgres psql -X -c &quot;SELECT backend_type, sum(writes) AS writes, sum(fsyncs) AS fsyncs FROM pg_stat_io WHERE object = &#39;relation&#39; GROUP BY backend_type ORDER BY writes DESC NULLS LAST;&quot;
+
+# WAL volume and full page images
+sudo -u postgres psql -X -c &quot;SELECT wal_records, wal_fpi, pg_size_pretty(wal_bytes) FROM pg_stat_wal;&quot;
+
+# Reset counters before a measurement
+sudo -u postgres psql -X -c &quot;SELECT pg_stat_reset_shared(&#39;checkpointer&#39;); SELECT pg_stat_reset_shared(&#39;bgwriter&#39;); SELECT pg_stat_reset_shared(&#39;io&#39;); SELECT pg_stat_reset_shared(&#39;wal&#39;);&quot;
+
+# After editing max_wal_size, checkpoint_timeout or bgwriter_* in /etc/postgresql/18/main/postgresql.conf: reload (no restart needed)
+sudo systemctl reload postgresql@18-main
+sudo -u postgres psql -X -c &quot;SELECT name, setting, pending_restart FROM pg_settings WHERE name IN (&#39;max_wal_size&#39;,&#39;checkpoint_timeout&#39;);&quot;</code></pre><figcaption class="st-code-caption">All commands from this part</figcaption></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>A checkpoint writes every dirty page to the data files, syncs them and records a redo point; crash recovery starts there, and older WAL can be recycled.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Checkpoints start on time (checkpoint_timeout, default 5min), on WAL volume (max_wal_size, default 1GB), on CHECKPOINT, or at shutdown; the log line names the reason.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Scheduled checkpoints are throttled by checkpoint_completion_target (0.9); a long write= time is normal, a long sync= time is not.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>In PostgreSQL 17 and 18, checkpoint statistics are in pg_stat_checkpointer; backend writes are in pg_stat_io.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Frequent requested checkpoints and the <em>too frequently</em> warning mean max_wal_size is too small; in the lab it made 2.5 times more WAL.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>The background writer cleans buffers ahead of demand so queries do not write pages themselves; tune it only after measuring client backend writes.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>All checkpoint and bgwriter settings need only a reload; record the old value and know how to undo every change.</li></ul>
+<p>In Part 17 we move to backup and recovery with logical backups using pg_dump, pg_dumpall and pg_restore.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, postgresql, checkpoint, background-writer, performance</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/" rel="prev">PostgreSQL DBA Part 15: WAL Explained, wal_level and Segments</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/" rel="next">PostgreSQL DBA Part 17: pg_dump, pg_dumpall and pg_restore</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 5: postgresql.conf, Reload vs Restart</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-1-dba-role-and-architecture/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 1: What a DBA Does and How PostgreSQL Works</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-28-memory-tuning/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 28: Memory Tuning, shared_buffers and work_mem</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

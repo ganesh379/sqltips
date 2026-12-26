@@ -1,0 +1,796 @@
+﻿<!DOCTYPE html>
+<html lang="en-US" prefix="og: https://ogp.me/ns#">
+<head><meta charset="UTF-8">
+	
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Search Engine Optimization by Rank Math PRO - https://rankmath.com/ -->
+<title>PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing</title>
+<link rel="preconnect" href="https://firebasestorage.googleapis.com">
+<meta name="description" content="Check Postgres transaction ID wraparound risk with age(datfrozenxid), see VACUUM freeze rows, and recover when writes stop, tested on PostgreSQL 18.">
+<meta name="robots" content="follow, index, max-snippet:-1, max-video-preview:-1, max-image-preview:large">
+<meta name="generator" content="sqltips-admin">
+<link rel="canonical" href="https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/">
+<meta property="og:locale" content="en_US">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing">
+<meta property="og:description" content="Check Postgres transaction ID wraparound risk with age(datfrozenxid), see VACUUM freeze rows, and recover when writes stop, tested on PostgreSQL 18.">
+<meta property="og:url" content="https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/">
+<meta property="og:site_name" content="SQL Tips">
+<meta property="article:tag" content="postgresql-dba-series">
+<meta property="article:tag" content="postgresql">
+<meta property="article:tag" content="vacuum">
+<meta property="article:tag" content="wraparound">
+<meta property="article:tag" content="autovacuum">
+<meta property="article:section" content="PostgreSQL">
+<meta property="og:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-og.jpg?alt=media">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing">
+<meta property="article:published_time" content="2026-11-08T22:24:44+05:30">
+<meta property="article:modified_time" content="2026-11-08T22:24:44+05:30">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing">
+<meta name="twitter:description" content="Check Postgres transaction ID wraparound risk with age(datfrozenxid), see VACUUM freeze rows, and recover when writes stop, tested on PostgreSQL 18.">
+<meta name="twitter:image" content="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-og.jpg?alt=media">
+<meta name="twitter:label1" content="Written by">
+<meta name="twitter:data1" content="PT Ganesh">
+<meta name="twitter:label2" content="Time to read">
+<meta name="twitter:data2" content="32 minutes">
+<!-- /Rank Math WordPress SEO plugin -->
+
+<link rel="dns-prefetch" href="//www.googletagmanager.com">
+<link href="https://fonts.gstatic.com/" crossorigin rel="preconnect">
+<link href="https://fonts.googleapis.com/" crossorigin rel="preconnect">
+<link rel="stylesheet" href="/article.min.css?v=87f196d2">
+
+
+
+<!-- Google tag (gtag.js) snippet added by Site Kit -->
+<!-- Google Analytics snippet added by Site Kit -->
+<script src="https://www.googletagmanager.com/gtag/js?id=GT-MQRT4NL5" id="google_gtagjs-js" async></script>
+<script id="google_gtagjs-js-after">
+window.dataLayer = window.dataLayer || [];function gtag(){dataLayer.push(arguments);}
+gtag("set","linker",{"domains":["sqltips.in"]});
+gtag("js", new Date());
+gtag("set", "developer_id.dZTNiMT", true);
+gtag("config", "GT-MQRT4NL5");
+//# sourceURL=google_gtagjs-js-after
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7491448216620938"
+     crossorigin="anonymous"></script>
+<meta name="google-site-verification" content="IFvmOD7md9QJtkKtEi8NNRL1xJREUGj2F4hslZ0O2_U">
+<!-- Google AdSense meta tags added by Site Kit -->
+<meta name="google-adsense-platform-account" content="ca-host-pub-2644536267352236">
+<meta name="google-adsense-platform-domain" content="sitekit.withgoogle.com">
+<!-- End Google AdSense meta tags added by Site Kit -->
+
+
+				
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap" media="print" onload="this.onload=null;this.media='all'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;600;700&amp;display=swap"></noscript>
+<link rel="stylesheet" href="/site.min.css?v=6b7796e6">
+<link id="st-preconnect" rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<script type="application/ld+json" class="st-schema">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://sqltips.in/#organization","name":"SQL Tips","url":"https://sqltips.in/","logo":{"@type":"ImageObject","url":"https://sqltips.in/wp-content/uploads/2026/02/sqltips-logo-512.png","width":512,"height":512},"sameAs":["https://www.instagram.com/daily_sql_notes/"]},{"@type":"WebSite","@id":"https://sqltips.in/#website","url":"https://sqltips.in/","name":"SQL Tips","publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US"},{"@type":"Person","@id":"https://sqltips.in/author/ganesh379/","name":"PT Ganesh","url":"https://sqltips.in/author/ganesh379/","jobTitle":"PostgreSQL DBA and SQL developer","sameAs":["https://www.linkedin.com/in/pudi-tirumala-ganesh-1b6427288/"]},{"@type":"WebPage","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/#webpage","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/","name":"PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing","isPartOf":{"@id":"https://sqltips.in/#website"},"inLanguage":"en-US","datePublished":"2026-11-08T22:24:44+05:30","dateModified":"2026-11-08T22:24:44+05:30","primaryImageOfPage":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-1200.webp?alt=media"}},{"@type":"BlogPosting","@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/#article","headline":"PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing","url":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/","mainEntityOfPage":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/#webpage"},"isPartOf":{"@id":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/#webpage"},"author":{"@id":"https://sqltips.in/author/ganesh379/"},"publisher":{"@id":"https://sqltips.in/#organization"},"inLanguage":"en-US","description":"Check Postgres transaction ID wraparound risk with age(datfrozenxid), see VACUUM freeze rows, and recover when writes stop, tested on PostgreSQL 18.","datePublished":"2026-11-08T22:24:44+05:30","dateModified":"2026-11-08T22:24:44+05:30","articleSection":"PostgreSQL","isAccessibleForFree":true,"image":{"@type":"ImageObject","url":"https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-1200.webp?alt=media","width":1200,"height":630},"keywords":"postgresql-dba-series, postgresql, vacuum, wraparound, autovacuum"}]}</script>
+<script type="application/ld+json" class="st-breadcrumb-jsonld">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://sqltips.in/"},{"@type":"ListItem","position":2,"name":"PostgreSQL","item":"https://sqltips.in/category/postgresql/"},{"@type":"ListItem","position":3,"name":"PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing","item":"https://sqltips.in/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/"}]}</script>
+<script>
+(function(){
+  try {
+    var saved = localStorage.getItem('sqltips-theme');
+    var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (saved === 'dark' || (!saved && prefersDark)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    }
+  } catch(e){}
+})();
+</script>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1122" media="(prefers-color-scheme: dark)">
+<link rel="alternate" type="application/rss+xml" title="SQL Tips" href="/feed.xml">
+</head>
+
+<body class="wp-custom-logo wp-embed-responsive wp-theme-generatepress sticky-menu-fade right-sidebar nav-float-right one-container header-aligned-left dropdown-hover featured-image-active single single-post st-admin-post category-postgresql" itemtype="https://schema.org/Blog" itemscope>
+	<a class="screen-reader-text skip-link" href="#content" title="Skip to content">Skip to content</a>		<header class="st-header" id="st-header">
+    <div class="st-header-bar">
+      <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+        <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradHdr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradHdr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradHdr)" stroke-width="2.5" fill="none"/>
+        </svg>
+        <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+      </a>
+      <nav class="st-nav" aria-label="Primary">
+        <a href="/">Home</a>
+        <a href="/learn/">Learn</a>
+        <a href="/category/sql/">SQL</a>
+        <a href="/category/plsql/">PL/SQL</a>
+        <a href="/category/postgresql/">PostgreSQL</a>
+        <a href="/category/interview-questions/">Interview Questions</a>
+        <a href="/author/">Author</a>
+        <a href="/contact-us/">Contact</a>
+      </nav>
+      <div class="st-header-actions">
+        <button type="button" class="st-search-trigger" aria-label="Search articles">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="st-search-label">Search</span>
+          <span class="st-kbd">⌘K</span>
+        </button>
+        <button type="button" class="st-theme-toggle" aria-label="Toggle dark mode" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+		
+	<div class="site grid-container container hfeed" id="page">
+				<div class="site-content" id="content">
+			
+	<div class="content-area" id="primary">
+		<main class="site-main" id="main">
+
+<article id="post-postgresql-dba-part-14-transaction-id-wraparound-freezing" class="post type-post status-publish format-standard has-post-thumbnail hentry category-postgresql st-admin-post" itemtype="https://schema.org/CreativeWork" itemscope>
+	<div class="inside-article">
+		<header class="entry-header">
+			<div class="gp-custom-category-section"><a href="/category/postgresql/">PostgreSQL</a></div><h1 class="entry-title" itemprop="headline">PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing</h1>
+			<div class="entry-meta">
+				<div class="gp-post-date-author"><span class="posted-on"><time class="entry-date published" datetime="2026-11-08T22:24:44+05:30" itemprop="datePublished">08/11/2026</time></span><span class="st-read-time">32 min read</span> <span class="byline">by <span class="author vcard" itemprop="author" itemtype="https://schema.org/Person" itemscope><a class="url fn n" href="/author/ganesh379/" title="View all posts by PT Ganesh" rel="author" itemprop="url"><span class="author-name" itemprop="name">PT Ganesh</span></a></span></span></div>
+			</div>
+		</header>
+		<img class="single-featured-image" alt="PostgreSQL DBA Part 14: Transaction ID Wraparound and Freezing" src="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-1200.webp?alt=media" srcset="https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-300.webp?alt=media 300w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-768.webp?alt=media 768w, https://firebasestorage.googleapis.com/v0/b/sqltips-a8307.firebasestorage.app/o/uploads%2F2026%2F11%2Fpostgresql-dba-part-14-transaction-id-wraparound-a-aqv6y-1200.webp?alt=media 1200w" sizes="(max-width: 980px) calc(100vw - 32px), 860px" width="1200" height="630" fetchpriority="high" decoding="async">
+		<div class="entry-content" itemprop="text">
+<details class="st-toc"><summary>In this article</summary><ol><li><a href="#what-you-will-learn">What you will learn</a></li><li><a href="#prerequisites">Prerequisites</a></li><li><a href="#how-it-works">How it works</a></li><li><a href="#build-a-lab-table">Build a lab table</a></li><li><a href="#check-how-close-you-are-to-wraparound">Check how close you are to wraparound</a></li><li><a href="#watch-vacuum-freeze-rows">Watch VACUUM freeze rows</a></li><li><a href="#see-an-autovacuum-to-prevent-wraparound">See an autovacuum to prevent wraparound</a></li><li><a href="#lab-reproduce-a-wraparound-emergency-safely">Lab: reproduce a wraparound emergency safely</a></li><li><a href="#recover-in-the-order-the-documentation-gives">Recover, in the order the documentation gives</a></li><li><a href="#settings-that-control-freezing">Settings that control freezing</a></li><li><a href="#common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</a></li><li><a href="#practice-exercise">Practice exercise</a></li><li><a href="#quick-reference">Quick reference</a></li><li><a href="#summary-and-what-s-next">Summary and what&#39;s next</a></li></ol></details>
+<p>This is Part 14 of the PostgreSQL DBA series. <strong>Transaction ID wraparound</strong> is what happens when PostgreSQL's 32-bit transaction counter runs out of room: old rows would suddenly look like they were written in the future and vanish from every query. PostgreSQL prevents this by <strong>freezing</strong> old rows during VACUUM, and if freezing falls too far behind, it stops accepting writes to protect your data.</p>
+<p>In Part 13 (table and index bloat) you saw what happens when VACUUM cannot keep up with dead rows. This part covers the other job VACUUM must never fall behind on. By the end you will be able to measure how close every database and table is to wraparound, watch VACUUM freeze rows, recognise the warning and error messages, and recover a database that has stopped accepting writes, in the order the PostgreSQL documentation gives. You will reproduce a real wraparound emergency on a throwaway cluster, so the first time you see these messages is not in production.</p>
+<h2 class="wp-block-heading" id="what-you-will-learn">What you will learn</h2>
+<ul class="wp-block-list"><li>Why a 32-bit transaction ID needs freezing, and what a frozen row is</li><li>How to check wraparound risk with <code class="inline-code">age(datfrozenxid)</code> and <code class="inline-code">age(relfrozenxid)</code></li><li>The difference between a normal VACUUM, an aggressive VACUUM and <code class="inline-code">VACUUM (FREEZE)</code></li><li>What an autovacuum "to prevent wraparound" is and why you should not cancel it</li><li>The exact WARNING and ERROR messages near wraparound, and the documented recovery steps</li><li>Which settings control freezing (<code class="inline-code">vacuum_freeze_min_age</code>, <code class="inline-code">autovacuum_freeze_max_age</code> and friends) and their defaults</li></ul>
+<h2 class="wp-block-heading" id="prerequisites">Prerequisites</h2>
+<ul class="wp-block-list"><li>Parts 1 to 13 of this series, especially <a href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">Part 11 (MVCC, xmin and xmax)</a>, Part 12 (VACUUM and autovacuum) and <a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10 (sessions and pg_stat_activity)</a>.</li><li>One Ubuntu server (24.04 LTS) with PostgreSQL 18 from the PGDG repository, cluster <strong>18 main</strong> running on port 5432, set up as in Part 2. We call this server db1.</li><li>A user with sudo rights. SQL commands are run in psql as the postgres operating system user, which connects as the database superuser postgres.</li><li>About 300 MB of free disk space. The emergency lab writes a large server log on purpose.</li></ul>
+<h2 class="wp-block-heading" id="how-it-works">How it works</h2>
+<p>Every transaction that changes data gets a <strong>transaction ID</strong> (XID). As you saw in <a href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/">Part 11</a>, each row version stores the XID that created it in its hidden <code class="inline-code">xmin</code> column. To decide whether you can see a row, PostgreSQL compares that <code class="inline-code">xmin</code> with your own transaction: older means visible, newer means "in the future" and invisible.</p>
+<p>The XID is a 32-bit number, so there are only about 4 billion of them. PostgreSQL does not stop at the end. It treats the XID space as a circle, like the hands of a clock: for any XID, the 2 billion XIDs behind it count as the past and the 2 billion ahead count as the future. That works as long as no row is more than about 2 billion transactions old.</p>
+<p>Now picture a row written at XID 1,000 that nobody touches for years. After a little more than 2 billion new transactions, XID 1,000 is no longer "behind" the current XID on the circle. It is ahead. The row suddenly looks like it was written in the future, and every query stops returning it. The documentation calls this catastrophic data loss, adding that the data is still there, which is cold comfort if you cannot get at it.</p>
+<p>The fix is <strong>freezing</strong>. When VACUUM finds a row whose creating transaction is old enough that every current and future transaction must see it, it sets a <strong>frozen</strong> flag in the row header. A frozen row is treated as older than every normal XID, forever, so it can never jump into the future. Since PostgreSQL 9.4 freezing only sets a flag bit; the original <code class="inline-code">xmin</code> is kept for forensic use.</p>
+<p>PostgreSQL tracks how far behind freezing is with two numbers:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>Where</th><th>What it means</th></tr></thead><tbody><tr><td>relfrozenxid</td><td>pg_class (one row per table)</td><td>Every XID in the table older than this is frozen. Advanced only by a VACUUM that scans every page that might hold unfrozen rows.</td></tr><tr><td>datfrozenxid</td><td>pg_database (one row per database)</td><td>The oldest relfrozenxid of all tables in that database.</td></tr><tr><td>relminmxid / datminmxid</td><td>pg_class / pg_database</td><td>The same idea for multixact IDs (explained below).</td></tr></tbody></table></figure>
+<p>The function <code class="inline-code">age(xid)</code> returns the number of transactions between an XID and the current transaction counter. So <code class="inline-code">age(datfrozenxid)</code> answers the key question: how many transactions has this database gone without being fully frozen? The hard limit is about 2.1 billion (231).</p>
+<p>VACUUM has three levels of freezing work:</p>
+<figure class="wp-block-table"><table><thead><tr><th>Kind of VACUUM</th><th>Which pages it scans</th><th>When it happens</th></tr></thead><tbody><tr><td>Normal</td><td>Pages with dead rows (pages marked all-visible in the visibility map are skipped). Since PostgreSQL 18 it may also eagerly scan a few all-visible pages to freeze them.</td><td>Every regular VACUUM and autovacuum</td></tr><tr><td>Aggressive</td><td>Every page that is not already marked all-frozen</td><td>When age(relfrozenxid) passes <code class="inline-code">vacuum_freeze_table_age</code> (default 150 million), or with VACUUM (FREEZE)</td></tr><tr><td>Anti-wraparound autovacuum</td><td>An autovacuum forced on the table</td><td>When age(relfrozenxid) passes <code class="inline-code">autovacuum_freeze_max_age</code> (default 200 million). Runs even if autovacuum is turned off.</td></tr></tbody></table></figure>
+<p>If all of that fails, for example because something prevents VACUUM from freezing old rows, PostgreSQL protects itself in stages. When the oldest database is 40 million transactions from the limit, every new XID produces a WARNING. When it is 3 million away, PostgreSQL refuses to start any transaction that needs a new XID: reads still work, writes fail. You will see both in the lab.</p>
+<p><strong>Multixact IDs</strong> (MXIDs) are a second 32-bit counter. When more than one transaction locks the same row (for example two sessions running <code class="inline-code">SELECT ... FOR SHARE</code>), PostgreSQL stores a multixact ID in the row's <code class="inline-code">xmax</code> instead of a single XID. Multixacts wrap around the same way and are frozen by the same VACUUM, with their own settings. You check them with <code class="inline-code">mxid_age()</code>.</p>
+<h2 class="wp-block-heading" id="build-a-lab-table">Build a lab table</h2>
+<h3 class="wp-block-heading" id="step-1-create-the-lab-database-and-an-orders-table">Step 1: Create the lab database and an orders table</h3>
+<p>On db1, as your sudo user, create a scratch database:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres psql -X -c &quot;CREATE DATABASE freezelab;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE DATABASE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Then open psql in it with <code class="inline-code">sudo -u postgres psql -d freezelab</code> and run the following. The two extensions ship with PostgreSQL 18 (the contrib modules are part of the postgresql-18 package): <code class="inline-code">pg_visibility</code> reads the visibility map, and <code class="inline-code">pageinspect</code> shows raw row headers.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE EXTENSION pg_visibility;
+CREATE EXTENSION pageinspect;
+
+CREATE TABLE orders (
+    order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id int           NOT NULL,
+    amount      numeric(10,2) NOT NULL,
+    created_at  timestamptz   NOT NULL DEFAULT now()
+);
+
+INSERT INTO orders (customer_id, amount)
+SELECT (random() * 999)::int + 1,
+       round((random() * 5000)::numeric, 2)
+  FROM generate_series(1, 100000);</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE EXTENSION
+CREATE EXTENSION
+CREATE TABLE
+INSERT 0 100000</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>You now have 100,000 rows, all created by a single INSERT, so they all share one transaction ID.</p>
+<h3 class="wp-block-heading" id="step-2-look-at-the-transaction-id-stored-in-each-row">Step 2: Look at the transaction ID stored in each row</h3>
+<p>In the same psql session, in database freezelab:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT order_id, xmin, age(xmin) AS xmin_age
+  FROM orders
+ ORDER BY order_id
+ LIMIT 3;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> order_id |  xmin  | xmin_age 
+----------+--------+----------
+        1 | 100776 |        1
+        2 | 100776 |        1
+        3 | 100776 |        1
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>All rows carry the same <code class="inline-code">xmin</code>, the XID of the INSERT. Your number will be different; this test server had already used about 100,000 transactions. <code class="inline-code">xmin_age</code> is 1 because only one transaction has started since. On a busy production server the same rows would be millions of transactions old within days.</p>
+<p><strong>Check:</strong> <code class="inline-code">SELECT pg_current_xact_id();</code> returns a number larger than the <code class="inline-code">xmin</code> above.</p>
+<h2 class="wp-block-heading" id="check-how-close-you-are-to-wraparound">Check how close you are to wraparound</h2>
+<h3 class="wp-block-heading" id="step-3-check-every-database-with-age-datfrozenxid">Step 3: Check every database with age(datfrozenxid)</h3>
+<p>This is the query to put in your monitoring. Run it in psql as postgres, in any database:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT datname,
+       age(datfrozenxid)       AS xid_age,
+       mxid_age(datminmxid)    AS mxid_age,
+       round(100.0 * age(datfrozenxid)
+             / current_setting(&#39;autovacuum_freeze_max_age&#39;)::int, 2)
+                               AS pct_to_forced_vacuum,
+       round(100.0 * age(datfrozenxid) / 2147483647, 4)
+                               AS pct_to_wraparound
+  FROM pg_database
+ ORDER BY xid_age DESC;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">  datname  | xid_age | mxid_age | pct_to_forced_vacuum | pct_to_wraparound 
+-----------+---------+----------+----------------------+-------------------
+ postgres  |  100033 |        0 |                 0.05 |            0.0047
+ template1 |  100033 |        0 |                 0.05 |            0.0047
+ template0 |  100033 |        0 |                 0.05 |            0.0047
+ freezelab |  100033 |        0 |                 0.05 |            0.0047
+(4 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Column</th><th>What it tells you</th></tr></thead><tbody><tr><td>xid_age</td><td>Transactions since the database was last fully frozen. Hard limit about 2.1 billion.</td></tr><tr><td>mxid_age</td><td>The same for multixact IDs. 0 here because nothing has used row locks shared by several transactions.</td></tr><tr><td>pct_to_forced_vacuum</td><td>How far along the way to autovacuum_freeze_max_age (200 million). At 100% anti-wraparound autovacuums start.</td></tr><tr><td>pct_to_wraparound</td><td>How far along the way to the hard limit of 231 - 1. This is the number that must never get near 100.</td></tr></tbody></table></figure>
+<p>On a healthy server xid_age sawtooths: it climbs to around 200 million, an anti-wraparound autovacuum freezes the oldest tables, and it drops again. Values steadily climbing past 200 million, and especially past 500 million, mean freezing is being held back and you should find out why (Step 16 shows where to look).</p>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">What to alert on</p><div class="st-callout-body"><p>A common practice is to alert when age(datfrozenxid) passes about 500 million (25% of the way to wraparound) and to page someone above 1 billion. These are rules of thumb, not documented limits. The documented limits are the warning at 40 million and the write stop at 3 million transactions before wraparound.</p></div></aside>
+<h3 class="wp-block-heading" id="step-4-find-the-oldest-tables-with-age-relfrozenxid">Step 4: Find the oldest tables with age(relfrozenxid)</h3>
+<p>A database is only as young as its oldest table. In psql, connected to freezelab, use the documentation's query with a size column added. It takes the older of the table and its TOAST table (the side table that stores large values), because both must be frozen:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT c.oid::regclass AS table_name,
+       greatest(age(c.relfrozenxid), age(t.relfrozenxid)) AS xid_age,
+       mxid_age(c.relminmxid) AS mxid_age,
+       pg_size_pretty(pg_total_relation_size(c.oid)) AS size
+  FROM pg_class c
+  LEFT JOIN pg_class t ON c.reltoastrelid = t.oid
+ WHERE c.relkind IN (&#39;r&#39;, &#39;m&#39;)
+ ORDER BY xid_age DESC
+ LIMIT 5;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">      table_name       | xid_age | mxid_age |  size  
+-----------------------+---------+----------+--------
+ pg_statistic          |  100033 |        0 | 360 kB
+ pg_type               |  100033 |        0 | 240 kB
+ pg_foreign_table      |  100033 |        0 | 16 kB
+ pg_authid             |  100033 |        0 | 72 kB
+ pg_statistic_ext_data |  100033 |        0 | 16 kB
+(5 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Right now system catalogs top the list because they are as old as the database. On a real server you would see your biggest, least-vacuumed tables here. Run this in each database whose <code class="inline-code">xid_age</code> is high in Step 3; it only sees tables in the current database.</p>
+<h2 class="wp-block-heading" id="watch-vacuum-freeze-rows">Watch VACUUM freeze rows</h2>
+<h3 class="wp-block-heading" id="step-5-run-a-normal-vacuum-and-read-the-freezing-lines">Step 5: Run a normal VACUUM and read the freezing lines</h3>
+<p>In psql, connected to freezelab:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM (VERBOSE) orders;
+
+SELECT relfrozenxid, age(relfrozenxid) AS xid_age,
+       relpages, relallvisible, relallfrozen
+  FROM pg_class
+ WHERE relname = &#39;orders&#39;;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  vacuuming &quot;freezelab.public.orders&quot;
+INFO:  finished vacuuming &quot;freezelab.public.orders&quot;: index scans: 0
+pages: 0 removed, 736 remain, 736 scanned (100.00% of total), 0 eagerly scanned
+tuples: 0 removed, 100000 remain, 0 are dead but not yet removable
+removable cutoff: 100777, which was 0 XIDs old when operation ended
+new relfrozenxid: 100776, which is 1 XIDs ahead of previous value
+frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+visibility map: 736 pages set all-visible, 0 pages set all-frozen (0 were all-visible)
+index scan not needed: 0 pages from table (0.00% of total) had 0 dead item identifiers removed
+avg read rate: 0.000 MB/s, avg write rate: 4.696 MB/s
+buffer usage: 1529 hits, 0 reads, 4 dirtied
+WAL usage: 740 records, 4 full page images, 76602 bytes, 0 buffers full
+system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+VACUUM
+ relfrozenxid | xid_age | relpages | relallvisible | relallfrozen 
+--------------+---------+----------+---------------+--------------
+       100776 |       1 |      736 |           736 |            0
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The lines that matter for this part:</p>
+<ul class="wp-block-list"><li><strong>new relfrozenxid</strong>: VACUUM scanned every page, so it could advance relfrozenxid to the oldest XID still in the table (the INSERT's XID).</li><li><strong>frozen: 0 pages</strong>: nothing was frozen. The rows are only 1 transaction old, far younger than vacuum_freeze_min_age (50 million), so freezing them now would be wasted work if they changed soon.</li><li><strong>visibility map: 736 pages set all-visible, 0 pages set all-frozen</strong>: future normal VACUUMs can skip these pages, but an aggressive VACUUM will still have to visit them to freeze them.</li><li><strong>0 eagerly scanned</strong>: eager scanning is new in PostgreSQL 18. A normal VACUUM may now also visit some all-visible but not all-frozen pages to freeze them early, so the next aggressive VACUUM has less to do.</li></ul>
+<p>In the second result, <code class="inline-code">relallfrozen</code> is a new column in PostgreSQL 18: the number of pages marked all-frozen. Compare it with <code class="inline-code">relpages</code> to see how much of a table still needs freezing.</p>
+<h3 class="wp-block-heading" id="step-6-freeze-everything-with-vacuum-freeze">Step 6: Freeze everything with VACUUM (FREEZE)</h3>
+<p><code class="inline-code">FREEZE</code> is the same as running VACUUM with vacuum_freeze_min_age and vacuum_freeze_table_age set to zero: an aggressive scan that freezes every row it can. In psql, connected to freezelab:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">VACUUM (FREEZE, VERBOSE) orders;
+
+SELECT relfrozenxid, age(relfrozenxid) AS xid_age,
+       relpages, relallvisible, relallfrozen
+  FROM pg_class
+ WHERE relname = &#39;orders&#39;;
+
+SELECT * FROM pg_visibility_map_summary(&#39;orders&#39;);</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">INFO:  aggressively vacuuming &quot;freezelab.public.orders&quot;
+INFO:  finished vacuuming &quot;freezelab.public.orders&quot;: index scans: 0
+pages: 0 removed, 736 remain, 736 scanned (100.00% of total), 0 eagerly scanned
+tuples: 0 removed, 100000 remain, 0 are dead but not yet removable
+removable cutoff: 100777, which was 0 XIDs old when operation ended
+new relfrozenxid: 100777, which is 1 XIDs ahead of previous value
+frozen: 736 pages from table (100.00% of total) had 100000 tuples frozen
+visibility map: 0 pages set all-visible, 736 pages set all-frozen (736 were all-visible)
+index scan not needed: 0 pages from table (0.00% of total) had 0 dead item identifiers removed
+avg read rate: 0.000 MB/s, avg write rate: 0.000 MB/s
+buffer usage: 1530 hits, 0 reads, 0 dirtied
+WAL usage: 1473 records, 0 full page images, 293730 bytes, 0 buffers full
+system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+VACUUM
+ relfrozenxid | xid_age | relpages | relallvisible | relallfrozen 
+--------------+---------+----------+---------------+--------------
+       100777 |       0 |      736 |           736 |          736
+(1 row)
+
+ all_visible | all_frozen 
+-------------+------------
+         736 |        736
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Now the first line says <strong>aggressively vacuuming</strong>, all 100,000 tuples were frozen, and all 736 pages are marked all-frozen in the visibility map. relfrozenxid is at the current XID, so the age is 0. From now on every VACUUM can skip these pages completely until a row on them changes.</p>
+<p>Notice the cost: 1,473 WAL records for a 6 MB table. Freezing writes to every page it touches, which also produces WAL (the change log that replicas and backups read). That is why PostgreSQL does not freeze young rows by default.</p>
+<h3 class="wp-block-heading" id="step-7-see-the-frozen-flag-in-the-row-header">Step 7: See the frozen flag in the row header</h3>
+<p>In psql, connected to freezelab, read the first two rows of page 0 with pageinspect:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT lp, t_xmin, t_xmax,
+       heap_tuple_infomask_flags(t_infomask, t_infomask2) AS flags
+  FROM heap_page_items(get_raw_page(&#39;orders&#39;, 0))
+ WHERE lp &lt;= 2;
+
+SELECT order_id, xmin, age(xmin) AS xmin_age
+  FROM orders
+ ORDER BY order_id
+ LIMIT 2;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> lp | t_xmin | t_xmax |                                               flags                                               
+----+--------+--------+---------------------------------------------------------------------------------------------------
+  1 | 100776 |      0 | (&quot;{HEAP_HASVARWIDTH,HEAP_XMIN_COMMITTED,HEAP_XMIN_INVALID,HEAP_XMAX_INVALID}&quot;,{HEAP_XMIN_FROZEN})
+  2 | 100776 |      0 | (&quot;{HEAP_HASVARWIDTH,HEAP_XMIN_COMMITTED,HEAP_XMIN_INVALID,HEAP_XMAX_INVALID}&quot;,{HEAP_XMIN_FROZEN})
+(2 rows)
+
+ order_id |  xmin  | xmin_age 
+----------+--------+----------
+        1 | 100776 |        1
+        2 | 100776 |        1
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The second set of flags contains <code class="inline-code">HEAP_XMIN_FROZEN</code>, which is how frozen is stored (the two bits XMIN_COMMITTED and XMIN_INVALID set together). The <code class="inline-code">t_xmin</code> value is unchanged at 100776, and so is the <code class="inline-code">xmin</code> column you query. So <code class="inline-code">age(xmin)</code> is not a way to check freezing: use <code class="inline-code">relfrozenxid</code>, <code class="inline-code">relallfrozen</code> or <code class="inline-code">pg_visibility_map_summary()</code>.</p>
+<h2 class="wp-block-heading" id="see-an-autovacuum-to-prevent-wraparound">See an autovacuum to prevent wraparound</h2>
+<p>In production the forced vacuum appears at 200 million transactions. To see one in a minute, lower the limit for one table. The storage parameter autovacuum_freeze_max_age can only be set lower than the server setting, and its minimum is 100,000.</p>
+<h3 class="wp-block-heading" id="step-8-lower-the-per-table-limit-and-use-up-110-000-xids">Step 8: Lower the per-table limit and use up 110,000 XIDs</h3>
+<p>In psql, connected to freezelab. The procedure <code class="inline-code">burn_xids</code> is a lab helper: each loop asks for a transaction ID and commits, so each loop uses one XID. Never create it on a real server.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER TABLE orders SET (autovacuum_freeze_max_age = 100000,
+                        log_autovacuum_min_duration = 0);
+
+CREATE PROCEDURE burn_xids(n int)
+LANGUAGE plpgsql AS $$
+BEGIN
+  FOR i IN 1..n LOOP
+    PERFORM pg_current_xact_id();  -- assigns a new transaction ID
+    COMMIT;                        -- ends it, so the next loop gets a new one
+  END LOOP;
+END $$;
+
+CALL burn_xids(110000);
+
+SELECT age(relfrozenxid) AS xid_age
+  FROM pg_class
+ WHERE relname = &#39;orders&#39;;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ALTER TABLE
+CREATE PROCEDURE
+CALL
+ xid_age 
+---------
+  110002
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The table is now 110,002 transactions old, over its limit of 100,000. Within about a minute (autovacuum_naptime is 60 seconds) the autovacuum launcher notices. Because the table has <code class="inline-code">log_autovacuum_min_duration = 0</code>, the run is logged. On db1, as your sudo user:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo grep -A12 &quot;to prevent wraparound&quot; /var/log/postgresql/postgresql-18-main.log</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">2026-11-06 12:54:38.822 UTC [2950] LOG:  automatic vacuum to prevent wraparound of table &quot;freezelab.public.orders&quot;: index scans: 0
+	pages: 0 removed, 736 remain, 1 scanned (0.14% of total), 0 eagerly scanned
+	tuples: 0 removed, 100000 remain, 0 are dead but not yet removable
+	removable cutoff: 210779, which was 0 XIDs old when operation ended
+	new relfrozenxid: 210779, which is 110002 XIDs ahead of previous value
+	frozen: 0 pages from table (0.00% of total) had 0 tuples frozen
+	visibility map: 0 pages set all-visible, 0 pages set all-frozen (0 were all-visible)
+	index scan not needed: 0 pages from table (0.00% of total) had 0 dead item identifiers removed
+	avg read rate: 0.000 MB/s, avg write rate: 0.000 MB/s
+	buffer usage: 57 hits, 0 reads, 0 dirtied
+	WAL usage: 1 records, 0 full page images, 351 bytes, 0 buffers full
+	system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-11-06 12:54:38.869 UTC [2950] LOG:  automatic analyze of table &quot;freezelab.public.orders&quot;</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>automatic vacuum to prevent wraparound</strong> is the anti-wraparound autovacuum. It scanned only 1 of 736 pages because Step 6 had marked every page all-frozen, and still advanced relfrozenxid by 110,002. This is why regular freezing matters: a forced vacuum on a well-frozen table is cheap, and one on a never-frozen 500 GB table reads all of it.</p>
+<p>While such a run is in progress, its query in <code class="inline-code">pg_stat_activity</code> ends with <strong>(to prevent wraparound)</strong>. Unlike a normal autovacuum, it is not automatically cancelled when another session needs a conflicting lock, so an ALTER TABLE or a TRUNCATE can queue behind it. Do not terminate it: it will simply start again, from the beginning, a minute later.</p>
+<p><strong>Check:</strong> in psql, connected to freezelab:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT age(relfrozenxid) AS xid_age, last_autovacuum
+  FROM pg_class c
+  JOIN pg_stat_user_tables s ON s.relid = c.oid
+ WHERE c.relname = &#39;orders&#39;;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> xid_age |        last_autovacuum        
+---------+-------------------------------
+       1 | 2026-11-06 12:54:38.822574+00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<h3 class="wp-block-heading" id="step-9-undo-the-lab-settings">Step 9: Undo the lab settings</h3>
+<p>In psql, connected to freezelab, remove the two storage parameters so the table uses the server settings again:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ALTER TABLE orders RESET (autovacuum_freeze_max_age, log_autovacuum_min_duration);</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ALTER TABLE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Check:</strong> <code class="inline-code">SELECT reloptions FROM pg_class WHERE relname = 'orders';</code> returns NULL.</p>
+<h2 class="wp-block-heading" id="lab-reproduce-a-wraparound-emergency-safely">Lab: reproduce a wraparound emergency safely</h2>
+<p>Wraparound emergencies are rare, so most DBAs see the messages for the first time during an outage. In this lab you build a second, disposable cluster called <strong>wraplab</strong> on port 5433, leave a forgotten prepared transaction in it (a classic real-world cause), and move its transaction counter close to the limit with <code class="inline-code">pg_resetwal</code>.</p>
+<aside class="st-callout st-callout--danger" role="note"><p class="st-callout-title">Lab only: never run pg_resetwal on a real cluster to do this</p><div class="st-callout-body"><p>pg_resetwal rewrites the cluster's control information. The documentation says it should be used only as a last resort, when the server will not start because of corruption, and that afterwards you should immediately dump your data, run initdb and restore. Here it is used only on the throwaway wraplab cluster to fast-forward the XID counter. Never run these steps against 18 main or any cluster that holds data you care about.</p></div></aside>
+<h3 class="wp-block-heading" id="step-10-create-the-disposable-wraplab-cluster">Step 10: Create the disposable wraplab cluster</h3>
+<p>On db1, as your sudo user. <code class="inline-code">max_prepared_transactions</code> is 0 by default, which disables prepared transactions, and it can only be set at server start, so set it before starting the cluster:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo pg_createcluster 18 wraplab --port 5433
+echo &quot;max_prepared_transactions = 5&quot; | sudo tee /etc/postgresql/18/wraplab/conf.d/lab.conf
+sudo pg_ctlcluster 18 wraplab start
+pg_lsclusters</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>18 wraplab</td><td>Major version and name of the new cluster. Its data goes to /var/lib/postgresql/18/wraplab and its config to /etc/postgresql/18/wraplab/.</td></tr><tr><td>--port 5433</td><td>Port for the new cluster, so it does not clash with 18 main on 5432.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Creating new PostgreSQL cluster 18/wraplab ...
+/usr/lib/postgresql/18/bin/initdb -D /var/lib/postgresql/18/wraplab --auth-local peer --auth-host scram-sha-256 --no-instructions
+...
+max_prepared_transactions = 5
+Ver Cluster Port Status Owner    Data directory                 Log file
+18  main    5432 online postgres /var/lib/postgresql/18/main    /var/log/postgresql/postgresql-18-main.log
+18  wraplab 5433 online postgres /var/lib/postgresql/18/wraplab /var/log/postgresql/postgresql-18-wraplab.log</code></pre><figcaption class="st-code-caption">Output (initdb messages trimmed)</figcaption></figure>
+<p>Both clusters are online. The Ubuntu packaging reads every file in conf.d, so lab.conf is picked up.</p>
+<h3 class="wp-block-heading" id="step-11-leave-a-forgotten-prepared-transaction">Step 11: Leave a forgotten prepared transaction</h3>
+<p>A <strong>prepared transaction</strong> (<code class="inline-code">PREPARE TRANSACTION</code>) is the first half of a two-phase commit, used by external transaction managers. It survives disconnects and restarts until someone runs COMMIT PREPARED or ROLLBACK PREPARED. While it exists, VACUUM cannot freeze anything newer than its XID. The documentation warns that leaving one for a long time can, in extreme cases, cause the database to stop to prevent wraparound. Connect with <code class="inline-code">sudo -u postgres psql -p 5433</code> and run:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE payments (
+    payment_id int PRIMARY KEY,
+    amount     numeric(10,2) NOT NULL
+);
+
+BEGIN;
+INSERT INTO payments VALUES (1, 499.00);
+PREPARE TRANSACTION &#39;pay_batch_42&#39;;
+
+SELECT gid, transaction, prepared FROM pg_prepared_xacts;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE TABLE
+BEGIN
+INSERT 0 1
+PREPARE TRANSACTION
+     gid      | transaction |           prepared           
+--------------+-------------+------------------------------
+ pay_batch_42 |         753 | 2026-11-06 12:56:12.58082+00
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>XID 753 is now pinned. Quit psql and stop the cluster, as your sudo user:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo pg_ctlcluster 18 wraplab stop</code></pre></figure>
+<h3 class="wp-block-heading" id="step-12-fast-forward-the-transaction-counter-lab-only">Step 12: Fast-forward the transaction counter (lab only)</h3>
+<p>On db1, as your sudo user. First a dry run with <code class="inline-code">-n</code>, which prints the current and new values without changing anything:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo ls /var/lib/postgresql/18/wraplab/pg_xact
+sudo -u postgres /usr/lib/postgresql/18/bin/pg_resetwal -n -x 0x7FD00000 \
+    /var/lib/postgresql/18/wraplab | grep -i &quot;NextXID\|oldestXID:\|Values to be changed&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">0000
+Latest checkpoint&#39;s NextXID:          0:754
+Latest checkpoint&#39;s oldestXID:        744
+Values to be changed:
+NextXID:                              2144337920</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Then do it for real, create the commit status file for the new XID range, and start the cluster:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres /usr/lib/postgresql/18/bin/pg_resetwal -x 0x7FD00000 /var/lib/postgresql/18/wraplab
+sudo -u postgres dd if=/dev/zero of=/var/lib/postgresql/18/wraplab/pg_xact/07FD bs=256k count=1 status=none
+sudo pg_ctlcluster 18 wraplab start</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>-n</td><td>Dry run: print the values reconstructed from pg_control and the values about to be changed, then exit.</td></tr><tr><td>-x 0x7FD00000</td><td>Set the next transaction ID. The documentation suggests a multiple of 0x100000; 0x7FD00000 is 2,144,337,920, about 3.1 million short of the limit for this cluster.</td></tr><tr><td>dd ... pg_xact/07FD</td><td>pg_xact stores two bits of commit status per XID in 256 kB files, each covering 0x100000 XIDs. 0x7FD00000 / 0x100000 = 0x7FD, so the server needs a file named 07FD; dd creates it filled with zeros.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Write-ahead log reset</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>The server log, /var/log/postgresql/postgresql-18-wraplab.log, already shows the first warning at startup:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING:  database with OID 1 must be vacuumed within 3146471 transactions
+HINT:  To avoid XID assignment failures, execute a database-wide VACUUM in that database.
+	You might also need to commit or roll back old prepared transactions, or drop stale replication slots.
+LOG:  recovering prepared transaction 753 from shared memory
+LOG:  database system is ready to accept connections</code></pre><figcaption class="st-code-caption">Output (log lines, timestamps removed)</figcaption></figure>
+<h3 class="wp-block-heading" id="step-13-see-the-wraparound-warning">Step 13: See the wraparound WARNING</h3>
+<p>Connect with <code class="inline-code">sudo -u postgres psql -p 5433</code> and run:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">INSERT INTO payments VALUES (2, 120.00);
+
+SELECT datname, age(datfrozenxid) AS xid_age,
+       2147483647 - age(datfrozenxid) AS xids_left
+  FROM pg_database
+ ORDER BY xid_age DESC;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING:  database &quot;template1&quot; must be vacuumed within 3146471 transactions
+HINT:  To avoid transaction ID assignment failures, execute a database-wide VACUUM in that database.
+You might also need to commit or roll back old prepared transactions, or drop stale replication slots.
+INSERT 0 1
+  datname  |  xid_age   | xids_left 
+-----------+------------+-----------
+ postgres  | 2144337177 |   3146470
+ template1 | 2144337177 |   3146470
+ template0 | 2144337177 |   3146470
+(3 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Every statement that takes a new XID now prints this WARNING, in the client and in the server log. All three databases have the same age because the prepared transaction holds them all back; the message names template1 (OID 1). In production, this is the moment to act. Writes still work.</p>
+<h3 class="wp-block-heading" id="step-14-hit-the-write-stop">Step 14: Hit the write stop</h3>
+<p>Still in psql on port 5433, use up the remaining XIDs. <code class="inline-code">client_min_messages = error</code> hides the 146,000 warnings from your screen, but every one still goes to the server log, which grows to about 80 MB.</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE PROCEDURE burn_xids(n int)
+LANGUAGE plpgsql AS $$
+BEGIN
+  FOR i IN 1..n LOOP
+    PERFORM pg_current_xact_id();
+    COMMIT;
+  END LOOP;
+END $$;
+
+SET client_min_messages = error;
+CALL burn_xids(150000);
+RESET client_min_messages;
+
+INSERT INTO payments VALUES (3, 75.00);
+SELECT count(*) FROM payments;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">WARNING:  database &quot;template1&quot; must be vacuumed within 3146470 transactions
+HINT:  To avoid transaction ID assignment failures, execute a database-wide VACUUM in that database.
+You might also need to commit or roll back old prepared transactions, or drop stale replication slots.
+CREATE PROCEDURE
+SET
+ERROR:  database is not accepting commands that assign new transaction IDs to avoid wraparound data loss in database &quot;template1&quot;
+HINT:  Execute a database-wide VACUUM in that database.
+You might also need to commit or roll back old prepared transactions, or drop stale replication slots.
+CONTEXT:  SQL statement &quot;SELECT pg_current_xact_id()&quot;
+PL/pgSQL function burn_xids(integer) line 4 at PERFORM
+RESET
+ERROR:  database is not accepting commands that assign new transaction IDs to avoid wraparound data loss in database &quot;template1&quot;
+HINT:  Execute a database-wide VACUUM in that database.
+You might also need to commit or roll back old prepared transactions, or drop stale replication slots.
+ count 
+-------
+     1
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>This is the documented error. PostgreSQL stopped 3 million transactions short of wraparound. In this state, transactions already in progress can continue and read-only queries work (the SELECT returned), but anything that needs a new XID fails. Note that the payments count is 1: row 1 belongs to the prepared transaction, which was never committed.</p>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Do not stop the server or use single-user mode</p><div class="st-callout-body"><p>The documentation says it is not necessary or desirable to stop the postmaster or enter single-user mode to recover from this. VACUUM still runs normally. Single-user mode takes the system down and disables the wraparound safeguards, so it is riskier. Follow the steps below instead.</p></div></aside>
+<h2 class="wp-block-heading" id="recover-in-the-order-the-documentation-gives">Recover, in the order the documentation gives</h2>
+<p>The documentation lists four steps: resolve old prepared transactions, end long-running transactions, drop stale replication slots, then VACUUM. The first three remove whatever is stopping VACUUM from freezing; without them, VACUUM runs and nothing improves.</p>
+<h3 class="wp-block-heading" id="step-15-resolve-old-prepared-transactions">Step 15: Resolve old prepared transactions</h3>
+<p>On the wraplab cluster, in psql as postgres:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT gid, database, owner, prepared,
+       age(transaction) AS xid_age
+  FROM pg_prepared_xacts
+ ORDER BY age(transaction) DESC;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">     gid      | database |  owner   |           prepared           |  xid_age   
+--------------+----------+----------+------------------------------+------------
+ pay_batch_42 | postgres | postgres | 2026-11-06 12:56:12.58082+00 | 2144483638
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>A prepared transaction 2.1 billion XIDs old is the blocker. In real life, first ask the team that owns the transaction manager whether it should be committed or rolled back. Here it is abandoned, so roll it back. ROLLBACK PREPARED does not need a new XID, so it works even in this state:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">ROLLBACK PREPARED &#39;pay_batch_42&#39;;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">ROLLBACK PREPARED</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p><strong>Check:</strong> <code class="inline-code">SELECT count(*) FROM pg_prepared_xacts;</code> returns 0.</p>
+<h3 class="wp-block-heading" id="step-16-check-long-running-sessions-and-replication-slots">Step 16: Check long-running sessions and replication slots</h3>
+<p>In psql on port 5433, look for sessions holding an old XID or snapshot (see <a href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/">Part 10</a> for terminating sessions) and for replication slots holding back <code class="inline-code">xmin</code>:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT pid, datname, usename, state, xact_start,
+       age(backend_xid)  AS xid_age,
+       age(backend_xmin) AS xmin_age
+  FROM pg_stat_activity
+ WHERE pid &lt;&gt; pg_backend_pid()
+   AND (backend_xid IS NOT NULL OR backend_xmin IS NOT NULL)
+ ORDER BY greatest(age(backend_xid), age(backend_xmin)) DESC;
+
+SELECT slot_name, slot_type, active,
+       age(xmin) AS xmin_age, age(catalog_xmin) AS catalog_xmin_age
+  FROM pg_replication_slots;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text"> pid | datname | usename | state | xact_start | xid_age | xmin_age 
+-----+---------+---------+-------+------------+---------+----------
+(0 rows)
+
+ slot_name | slot_type | active | xmin_age | catalog_xmin_age 
+-----------+-----------+--------+----------+------------------
+(0 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Both are empty in the lab. In production, commit, roll back or terminate (<code class="inline-code">pg_terminate_backend(pid)</code>) any session with a huge xid_age or xmin_age, and drop slots with a huge xmin_age that belong to replicas that no longer exist (<code class="inline-code">SELECT pg_drop_replication_slot('slot_name');</code>). The documentation warns that if you drop a slot for a replica that still exists, that replica may need to be rebuilt.</p>
+<h3 class="wp-block-heading" id="step-17-vacuum-every-database">Step 17: VACUUM every database</h3>
+<p>On db1, as your sudo user. <code class="inline-code">vacuumdb</code> runs a plain VACUUM in every database you can connect to. It must run as a superuser, otherwise VACUUM skips system catalogs and cannot advance datfrozenxid:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo -u postgres vacuumdb --all --port 5433</code></pre></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td>--all</td><td>Vacuum all databases (those that allow connections; template0 does not).</td></tr><tr><td>--port 5433</td><td>Connect to the wraplab cluster.</td></tr></tbody></table></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">vacuumdb: vacuuming database &quot;postgres&quot;
+WARNING:  database &quot;template1&quot; must be vacuumed within 3000000 transactions
+HINT:  To avoid XID assignment failures, execute a database-wide VACUUM in that database.
+You might also need to commit or roll back old prepared transactions, or drop stale replication slots.
+vacuumdb: vacuuming database &quot;template1&quot;
+WARNING:  bypassing nonessential maintenance of table &quot;template1.pg_catalog.pg_proc&quot; as a failsafe after 0 index scans
+DETAIL:  The table&#39;s relfrozenxid or relminmxid is too far in the past.
+HINT:  Consider increasing configuration parameter &quot;maintenance_work_mem&quot; or &quot;autovacuum_work_mem&quot;.
+You might also need to consider other ways for VACUUM to keep up with the allocation of transaction IDs.
+WARNING:  bypassing nonessential maintenance of table &quot;template1.pg_toast.pg_toast_1255&quot; as a failsafe after 0 index scans
+...
+WARNING:  database &quot;template0&quot; must be vacuumed within 3000000 transactions
+HINT:  To avoid XID assignment failures, execute a database-wide VACUUM in that database.
+You might also need to commit or roll back old prepared transactions, or drop stale replication slots.</code></pre><figcaption class="st-code-caption">Output (99 similar failsafe warnings trimmed)</figcaption></figure>
+<p>Two things to read here. First, <strong>bypassing nonessential maintenance ... as a failsafe</strong>: this is the vacuum failsafe. When a table's age passes <code class="inline-code">vacuum_failsafe_age</code> (default 1.6 billion), VACUUM stops cost-based throttling and skips index cleanup to finish freezing as fast as possible. Second, by the time vacuumdb reached database postgres, autovacuum had already fixed it: anti-wraparound autovacuum is always on, and Step 15 removed its blocker.</p>
+<p>The last warning names template0. It does not allow connections, so vacuumdb skips it, but autovacuum processes it for wraparound. Wait a minute and check, in psql on port 5433:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT datname, datallowconn, age(datfrozenxid) AS xid_age
+  FROM pg_database
+ ORDER BY xid_age DESC;
+
+INSERT INTO payments VALUES (3, 75.00);
+SELECT * FROM payments ORDER BY payment_id;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">  datname  | datallowconn | xid_age 
+-----------+--------------+---------
+ postgres  | t            |  146471
+ template1 | t            |       0
+ template0 | f            |       0
+(3 rows)
+
+INSERT 0 1
+ payment_id | amount 
+------------+--------
+          2 | 120.00
+          3 |  75.00
+(2 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Every database is young again and the INSERT works. Do not use VACUUM FULL here (it needs a new XID, so it fails) or VACUUM FREEZE (it does far more work than needed); the documentation warns against both in this situation. Once writes work, review autovacuum settings so it cannot happen again (Part 12).</p>
+<h3 class="wp-block-heading" id="step-18-remove-the-lab">Step 18: Remove the lab</h3>
+<aside class="st-callout st-callout--warning" role="note"><p class="st-callout-title">Check the cluster name before dropping</p><div class="st-callout-body"><p>pg_dropcluster deletes the cluster's data directory and configuration. Make sure the name is wraplab, not main.</p></div></aside>
+<p>On db1, as your sudo user:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash">sudo pg_dropcluster 18 wraplab --stop
+sudo rm -f /var/log/postgresql/postgresql-18-wraplab.log
+pg_lsclusters
+sudo -u postgres psql -X -c &quot;DROP DATABASE freezelab;&quot;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">Ver Cluster Port Status Owner    Data directory              Log file
+18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log
+DROP DATABASE</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>Only 18 main remains.</p>
+<h2 class="wp-block-heading" id="settings-that-control-freezing">Settings that control freezing</h2>
+<p>Run this in psql on 18 main to see your current values:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">SELECT name, setting, unit, context
+  FROM pg_settings
+ WHERE name IN (&#39;autovacuum_freeze_max_age&#39;, &#39;autovacuum_multixact_freeze_max_age&#39;,
+                &#39;vacuum_freeze_min_age&#39;, &#39;vacuum_freeze_table_age&#39;,
+                &#39;vacuum_multixact_freeze_min_age&#39;, &#39;vacuum_multixact_freeze_table_age&#39;,
+                &#39;vacuum_failsafe_age&#39;, &#39;vacuum_multixact_failsafe_age&#39;,
+                &#39;vacuum_max_eager_freeze_failure_rate&#39;)
+ ORDER BY name;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">                 name                 |  setting   | unit |  context   
+--------------------------------------+------------+------+------------
+ autovacuum_freeze_max_age            | 200000000  |      | postmaster
+ autovacuum_multixact_freeze_max_age  | 400000000  |      | postmaster
+ vacuum_failsafe_age                  | 1600000000 |      | user
+ vacuum_freeze_min_age                | 50000000   |      | user
+ vacuum_freeze_table_age              | 150000000  |      | user
+ vacuum_max_eager_freeze_failure_rate | 0.03       |      | user
+ vacuum_multixact_failsafe_age        | 1600000000 |      | user
+ vacuum_multixact_freeze_min_age      | 5000000    |      | user
+ vacuum_multixact_freeze_table_age    | 150000000  |      | user
+(9 rows)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<figure class="wp-block-table"><table><thead><tr><th>Setting</th><th>Default</th><th>What it controls</th></tr></thead><tbody><tr><td>vacuum_freeze_min_age</td><td>50 million</td><td>How old an XID must be before VACUUM freezes rows that carry it. Capped at half of autovacuum_freeze_max_age.</td></tr><tr><td>vacuum_freeze_table_age</td><td>150 million</td><td>Table age at which VACUUM becomes aggressive. Capped at 95% of autovacuum_freeze_max_age.</td></tr><tr><td>autovacuum_freeze_max_age</td><td>200 million</td><td>Table age at which an anti-wraparound autovacuum is forced, even with autovacuum off. Restart needed.</td></tr><tr><td>vacuum_failsafe_age</td><td>1.6 billion</td><td>Table age at which VACUUM drops throttling and index cleanup to finish freezing (at least 105% of autovacuum_freeze_max_age).</td></tr><tr><td>vacuum_max_eager_freeze_failure_rate</td><td>0.03</td><td>New in PostgreSQL 18. How many all-visible pages a normal VACUUM may try and fail to freeze, as a fraction of the table, before it stops eager scanning. 0 disables eager scanning.</td></tr><tr><td>vacuum_multixact_* / autovacuum_multixact_freeze_max_age</td><td>5 million / 150 million / 400 million / 1.6 billion</td><td>The same controls for multixact IDs.</td></tr></tbody></table></figure>
+<p>The <code class="inline-code">context</code> column tells you how to apply a change (Part 5): <strong>postmaster</strong> needs <code class="inline-code">sudo systemctl restart postgresql@18-main</code>; the others can be set in /etc/postgresql/18/main/postgresql.conf and applied with <code class="inline-code">SELECT pg_reload_conf();</code>.</p>
+<p>Should you raise autovacuum_freeze_max_age? The documentation says the only downside of a higher value is disk space: pg_xact keeps commit status back to that horizon, about 50 MB at the default and about half a gigabyte at the maximum of 2 billion (pg_commit_ts can grow to about 2 GB and 20 GB if track_commit_timestamp is on). Raising it means fewer forced vacuums, but each one has more to do, and you get less warning time.</p>
+<p>For big tables that only receive INSERTs, the documentation suggests lowering the table's <code class="inline-code">autovacuum_freeze_min_age</code> so the insert-triggered autovacuums freeze rows early, while each page is still in memory. In psql, as an example on a new table:</p>
+<figure class="st-code"><pre class="wp-block-code" data-lang="PostgreSQL"><code class="language-postgresql">CREATE TABLE audit_log (
+    log_id    bigint GENERATED ALWAYS AS IDENTITY,
+    logged_at timestamptz NOT NULL DEFAULT now(),
+    message   text
+);
+
+ALTER TABLE audit_log SET (autovacuum_freeze_min_age = 1000000);
+
+SELECT relname, reloptions
+  FROM pg_class
+ WHERE relname = &#39;audit_log&#39;;</code></pre></figure>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Plain text"><code class="language-text">CREATE TABLE
+ALTER TABLE
+  relname  |             reloptions              
+-----------+-------------------------------------
+ audit_log | {autovacuum_freeze_min_age=1000000}
+(1 row)</code></pre><figcaption class="st-code-caption">Output</figcaption></figure>
+<p>To undo it: <code class="inline-code">ALTER TABLE audit_log RESET (autovacuum_freeze_min_age);</code></p>
+<h2 class="wp-block-heading" id="common-mistakes-and-how-to-fix-them">Common mistakes and how to fix them</h2>
+<h3 class="wp-block-heading" id="warning-database-mydb-must-be-vacuumed-within-n-transactions">WARNING: database "mydb" must be vacuumed within N transactions</h3>
+<p>This is the 40-million warning. Do not wait for the error. Follow Steps 15 to 17 now: find old prepared transactions, long-running sessions and stale replication slots, remove them, then VACUUM the named database as a superuser. A non-superuser VACUUM skips system catalogs and cannot advance datfrozenxid.</p>
+<h3 class="wp-block-heading" id="error-database-is-not-accepting-commands-that-assign-new-transaction-ids-to-avoid-wraparou">ERROR: database is not accepting commands that assign new transaction IDs to avoid wraparound data loss</h3>
+<p>Writes are stopped. Same fix, in the same order. Do not restart into single-user mode, and do not run VACUUM FULL or VACUUM FREEZE. If autovacuum is already running "(to prevent wraparound)" on the table, let it finish; it has the failsafe enabled.</p>
+<h3 class="wp-block-heading" id="cancelling-or-killing-an-autovacuum-to-prevent-wraparound">Cancelling or killing an autovacuum "(to prevent wraparound)"</h3>
+<p>It holds a lock that blocks DDL such as ALTER TABLE, so it is tempting to terminate it. It will restart a minute later and scan from the beginning. Let it run, and schedule DDL after it. To make these runs short, keep tables frozen with regular VACUUM so most pages are already all-frozen, as Step 8 showed.</p>
+<h3 class="wp-block-heading" id="turning-autovacuum-off-to-stop-it-using-resources">Turning autovacuum off to stop it "using resources"</h3>
+<p>Anti-wraparound autovacuum still runs, but now on a huge backlog, at a time you did not choose. Keep <code class="inline-code">autovacuum = on</code> and tune it instead (Part 12).</p>
+<h3 class="wp-block-heading" id="error-prepared-transactions-are-disabled">ERROR: prepared transactions are disabled</h3>
+<p>PostgreSQL adds the hint <em>Set "max_prepared_transactions" to a nonzero value.</em> You see this if you run PREPARE TRANSACTION while <code class="inline-code">max_prepared_transactions = 0</code> (the default). If your application does not use two-phase commit, leave it at 0: that makes forgotten prepared transactions impossible.</p>
+<h3 class="wp-block-heading" id="checking-age-xmin-on-rows-to-see-if-they-are-frozen">Checking age(xmin) on rows to see if they are frozen</h3>
+<p>As Step 7 showed, freezing keeps the original xmin, so age(xmin) keeps growing. Check relfrozenxid, relallfrozen or pg_visibility_map_summary() instead.</p>
+<h2 class="wp-block-heading" id="practice-exercise">Practice exercise</h2>
+<ol class="wp-block-list"><li>On 18 main, list the three databases with the highest age(datfrozenxid) and show what percentage of autovacuum_freeze_max_age each has used.</li><li>Create a table with 10,000 rows, run a normal VACUUM, and use pg_visibility_map_summary() to show that no page is all-frozen. Then make every page all-frozen without using the FREEZE option.</li></ol>
+<aside class="st-callout st-callout--tip" role="note"><p class="st-callout-title">Answer</p><div class="st-callout-body"><p>1. Use the Step 3 query with LIMIT 3 at the end. 2. After CREATE EXTENSION pg_visibility, a plain VACUUM gives all_frozen = 0. Run SET vacuum_freeze_min_age = 0; SET vacuum_freeze_table_age = 0; and VACUUM again: the documentation says FREEZE is equivalent to these two settings at zero, so pg_visibility_map_summary() now shows all_frozen equal to all_visible. RESET both settings afterwards.</p></div></aside>
+<h2 class="wp-block-heading" id="quick-reference">Quick reference</h2>
+<figure class="st-code"><pre class="wp-block-code" data-lang="Shell"><code class="language-bash"># Age of every database (run on 18 main)
+sudo -u postgres psql -c &quot;SELECT datname, age(datfrozenxid), mxid_age(datminmxid) FROM pg_database ORDER BY 2 DESC;&quot;
+
+# Oldest tables in one database (include TOAST)
+sudo -u postgres psql -d mydb -c &quot;SELECT c.oid::regclass, greatest(age(c.relfrozenxid), age(t.relfrozenxid)) AS xid_age FROM pg_class c LEFT JOIN pg_class t ON c.reltoastrelid = t.oid WHERE c.relkind IN (&#39;r&#39;,&#39;m&#39;) ORDER BY 2 DESC LIMIT 10;&quot;
+
+# Freezing details for one table
+sudo -u postgres psql -d mydb -c &quot;VACUUM (VERBOSE) orders;&quot;
+sudo -u postgres psql -d mydb -c &quot;SELECT relpages, relallvisible, relallfrozen FROM pg_class WHERE relname = &#39;orders&#39;;&quot;
+
+# Freeze a table completely
+sudo -u postgres psql -d mydb -c &quot;VACUUM (FREEZE, VERBOSE) orders;&quot;
+
+# Running anti-wraparound autovacuums
+sudo -u postgres psql -c &quot;SELECT pid, datname, query FROM pg_stat_activity WHERE query LIKE &#39;%to prevent wraparound%&#39;;&quot;
+
+# Emergency step 1: old prepared transactions
+sudo -u postgres psql -c &quot;SELECT gid, database, age(transaction) FROM pg_prepared_xacts ORDER BY 3 DESC;&quot;
+
+# Emergency step 2: old transactions and snapshots
+sudo -u postgres psql -c &quot;SELECT pid, datname, age(backend_xid), age(backend_xmin) FROM pg_stat_activity WHERE backend_xid IS NOT NULL OR backend_xmin IS NOT NULL;&quot;
+
+# Emergency step 3: replication slots holding xmin
+sudo -u postgres psql -c &quot;SELECT slot_name, active, age(xmin), age(catalog_xmin) FROM pg_replication_slots;&quot;
+
+# Emergency step 4: VACUUM every database as superuser
+sudo -u postgres vacuumdb --all</code></pre></figure>
+<h2 class="wp-block-heading" id="summary-and-what-s-next">Summary and what's next</h2>
+<ul class="wp-block-list st-checklist"><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Transaction IDs are 32 bits; a row more than about 2 billion transactions old would look like it is in the future.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>VACUUM freezes old rows by setting a flag; the original xmin is kept.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Monitor age(datfrozenxid) per database and age(relfrozenxid) per table; investigate anything climbing well past 200 million.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Aggressive VACUUM starts at vacuum_freeze_table_age (150 million); anti-wraparound autovacuum at autovacuum_freeze_max_age (200 million), even with autovacuum off.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Never cancel an autovacuum "(to prevent wraparound)".</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>At 40 million XIDs left you get WARNINGs; at 3 million, writes stop.</li><li class="is-checked"><span class="st-check is-checked" aria-hidden="true"></span>Recover in order: prepared transactions, long-running sessions, stale replication slots, then a superuser VACUUM of each database. No single-user mode, no VACUUM FULL, no VACUUM FREEZE.</li></ul>
+<p>In Part 15 we look at WAL: the write-ahead log, wal_level and WAL segments.</p>
+		</div>
+		<footer class="entry-meta" aria-label="Entry meta">
+			<span class="tags-links"><span class="gp-icon icon-tags"><svg viewBox="0 0 512 512" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="1em" height="1em"><path d="M20 39.5c-8.836 0-16 7.163-16 16v176c0 4.243 1.686 8.313 4.687 11.314l224 224c6.248 6.248 16.378 6.248 22.626 0l176-176c6.244-6.244 6.25-16.364.013-22.615l-223.5-224A15.999 15.999 0 00196.5 39.5H20zm56 96c0-13.255 10.745-24 24-24s24 10.745 24 24-10.745 24-24 24-24-10.745-24-24z"/></svg></span><span class="screen-reader-text">Tags </span>postgresql-dba-series, postgresql, vacuum, wraparound, autovacuum</span>
+			<nav id="nav-below" class="post-navigation" aria-label="Posts"><div class="nav-previous"><span class="prev"><a href="/posts/postgresql/postgresql-dba-part-13-table-index-bloat/" rel="prev">PostgreSQL DBA Part 13: Table and Index Bloat, Find and Fix</a></span></div><div class="nav-next"><span class="next"><a href="/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/" rel="next">PostgreSQL DBA Part 15: WAL Explained, wal_level and Segments</a></span></div></nav>
+		</footer>
+		<div class="author-box">
+			<div class="avatar"><img alt="PT Ganesh" src="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=250&amp;r=g" srcset="https://secure.gravatar.com/avatar/95bdd81adb2b8fc895bfdf0b73021910a4fb8f19b399ab07fd9a6e69fa03b398?s=500&amp;r=g 2x" class="avatar avatar-250 photo" height="250" width="250" loading="lazy" decoding="async"></div>
+			<div class="author-info">
+				<p class="author-title" itemprop="author" itemscope itemtype="http://schema.org/Person"><span itemprop="name">PT Ganesh</span></p>
+				<div class="author-summary"><p class="author-description">An experienced PostgreSQL DBA/SQL developer with years of expertise in designing and implementing robust database solutions. Proficient in writing complex queries, developing stored procedures, and conducting performance tuning to deliver highly efficient data-driven applications that meet business requirements.</p></div>
+				<div class="author-links"><h4 class="author-readmore"><a href="/author/ganesh379/" title="Read more about PT Ganesh" class="author-button">Read more about PT Ganesh</a></h4></div>
+			</div>
+		</div>
+	</div>
+</article>
+<!-- st-related -->
+<section class="st-related" aria-labelledby="st-related-title">
+<h2 id="st-related-title" class="st-related-title">Related tutorials</h2>
+<ul class="st-related-list">
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 11: MVCC, xmin/xmax and Row Visibility</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-10-connections-sessions/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 10: Connections, Sessions and pg_stat_activity</span></a></li>
+<li><a class="st-related-card" href="/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/"><span class="st-related-cat">PostgreSQL</span><span class="st-related-name">PostgreSQL DBA Part 5: postgresql.conf, Reload vs Restart</span></a></li>
+</ul>
+</section>
+<!-- /st-related -->
+
+</main>
+	</div>
+
+	<div class="widget-area sidebar is-right-sidebar" id="right-sidebar">
+	<div class="inside-right-sidebar">
+		<div class="sx-side" data-side-toc></div>
+		<div class="sx-side"><h2>Latest guides</h2>
+<ul style="font-size:15px;" class="wp-block-latest-posts__list alignleft cat_widget wp-block-latest-posts"><li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/">PostgreSQL DBA Part 43: Password Policy, SCRAM and Secrets</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/">PostgreSQL DBA Part 42: Auditing with pgAudit</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-41-row-level-security/">PostgreSQL DBA Part 41: Row-Level Security (RLS) Policies</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-40-ssl-tls-client-connections-all/">PostgreSQL DBA Part 40: SSL/TLS for Client Connections</a></li>
+<li><a class="wp-block-latest-posts__post-title" href="/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/">PostgreSQL DBA Part 39: Read Scaling with HAProxy and pgpool-II</a></li>
+</ul>
+<a class="sx-side-all" href="/#latest">All guides</a></div>
+	</div>
+</div>
+	</div>
+</div>
+<footer class="st-footer" aria-label="Site">
+    <div class="st-footer-card">
+      <div class="st-footer-grid">
+        <div class="st-footer-about">
+          <a href="/" class="sqltips-brand-logo st-brand" aria-label="SQL Tips home">
+            <svg class="sqltips-brand-icon" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <defs><linearGradient id="stLogoGradFtr" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#2563EB"/><stop offset="100%" stop-color="#06B6D4"/></linearGradient></defs>
+          <ellipse cx="18" cy="8" rx="14" ry="5" fill="url(#stLogoGradFtr)" opacity="0.95"/>
+          <path d="M4 8v7c0 2.76 6.27 5 14 5s14-2.24 14-5V8" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+          <path d="M4 15v7c0 2.76 6.27 5 14 5s14-2.24 14-5v-7" stroke="url(#stLogoGradFtr)" stroke-width="2.5" fill="none"/>
+        </svg>
+            <span class="sqltips-brand-text">SQL<span class="tips">Tips</span><span class="domain">.in</span></span>
+          </a>
+          <p>Practical SQL, PL/SQL and PostgreSQL tutorials, worked examples and interview preparation for developers and DBAs.</p>
+          <p class="st-footer-social"><a href="https://www.instagram.com/daily_sql_notes/" target="_blank" rel="me noopener noreferrer" aria-label="Follow SQL Tips on Instagram"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.2" fill="currentColor" stroke="none"/></svg><span>@daily_sql_notes</span></a></p>
+<p class="st-readers" data-st-readers hidden></p>
+        </div>
+        <nav class="st-footer-col" aria-label="Topics">
+          <p class="st-footer-title">Topics</p>
+          <ul>
+            <li><a href="/learn/">Visual SQL Lessons</a></li>
+            <li><a href="/category/sql/">SQL Tutorials</a></li>
+            <li><a href="/category/plsql/">PL/SQL Guides</a></li>
+            <li><a href="/category/postgresql/">PostgreSQL</a></li>
+            <li><a href="/category/interview-questions/">Interview Questions</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Featured tutorials">
+          <p class="st-footer-title">Featured tutorials</p>
+          <ul>
+            <li><a href="/posts/interview-questions/mastering-oracle-sql-joins-the-ultimate-guide-to-data-retrieval-and-performance/">Oracle SQL Joins Guide</a></li>
+            <li><a href="/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/">SQL Window Functions</a></li>
+            <li><a href="/posts/interview-questions/query-optimization-in-sql-best-practices-and-examples/">Query Optimization Tips</a></li>
+            <li><a href="/posts/interview-questions/what-is-cursor-in-sql-types-examples-benefits/">SQL Cursors Explained</a></li>
+          </ul>
+        </nav>
+        <nav class="st-footer-col" aria-label="Site">
+          <p class="st-footer-title">Site</p>
+          <ul>
+            <li><a href="/about-us/">About Us</a></li>
+            <li><a href="/author/">Author</a></li>
+            <li><a href="/contact-us/">Contact Us</a></li>
+            <li><a href="/privacy-policy-2/">Privacy Policy</a></li>
+            <li><a href="/terms-and-conditions/">Terms and Conditions</a></li>
+            <li><a href="/disclaimer/">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="st-footer-bottom">
+        <span>&copy; 2026 SQL Tips &bull; All rights reserved</span>
+        <span>Made for SQL, PL/SQL &amp; PostgreSQL developers</span>
+      </div>
+    </div>
+  </footer>
+
+        
+
+    
+<script src="/site.min.js?v=994392b0" defer></script>
+<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":["/admin/*","/wp-content/*","/*\\?(.+)"]}}]},"eagerness":"moderate"}]}</script>
+</body>
+</html>

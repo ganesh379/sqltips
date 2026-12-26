@@ -8,6 +8,16 @@
 
   // Articles index for instant client-side search
   let searchArticles = [];
+  // The guide list is large, so it is fetched on the first search, Topics or
+  // Saved tap (a touch on the button already starts it), not on every page
+  let indexLoad = null;
+  function loadIndex() {
+    if (!indexLoad) indexLoad = fetch('/search-index.json').then(r => r.json()).then(d => { searchArticles = d; }).catch(() => { indexLoad = null; });
+    return indexLoad;
+  }
+  const NEEDS_INDEX = '.open-search-trigger, .header-search-btn, .st-search-trigger, [data-action="search"], [data-sheet]';
+  document.addEventListener('pointerover', e => { if (e.target.closest && e.target.closest(NEEDS_INDEX)) loadIndex(); }, { passive: true });
+  document.addEventListener('focusin', e => { if (e.target.closest(NEEDS_INDEX)) loadIndex(); });
   const SAVE_KEY = 'sqltips-saved-v1';
 
   function getSavedPosts() {
@@ -76,31 +86,6 @@
   }
 
   // 3. Category Filter Chips (Homepage)
-  function initCategoryFilters() {
-    const chips = document.querySelectorAll('.filter-chips .chip-btn');
-    const cards = document.querySelectorAll('.posts-grid .post-card');
-    if (!chips.length || !cards.length) return;
-
-    chips.forEach(chip => {
-      chip.addEventListener('click', function () {
-        chips.forEach(c => c.classList.remove('active'));
-        this.classList.add('active');
-
-        const cat = this.getAttribute('data-filter') || 'all';
-
-        cards.forEach(card => {
-          const cardCat = card.getAttribute('data-category');
-          if (cat === 'all' || cardCat === cat) {
-            card.style.display = 'flex';
-          } else {
-            card.style.display = 'none';
-          }
-        });
-      });
-    });
-  }
-
-  // 4. Code Blocks with Header Dots and Copy Button
   function initCodeBlocks() {
     document.querySelectorAll('pre.wp-block-code, pre.wp-block-preformatted, .article-code-block pre').forEach(pre => {
       // Check if already enhanced
@@ -162,7 +147,11 @@
       modal.classList.add('open');
       document.body.style.overflow = 'hidden';
       setTimeout(() => input && input.focus(), 50);
-      renderResults(input ? input.value : '');
+      if (searchArticles.length) renderResults(input ? input.value : '');
+      else {
+        if (resultsContainer) resultsContainer.innerHTML = '<p class="sx-loading" role="status">Loading guides</p>';
+        loadIndex().then(() => renderResults(input ? input.value : ''));
+      }
     }
 
     function closeModal() {
@@ -204,21 +193,6 @@
       }
     });
 
-    // Load search index
-    fetch('/search-index.json')
-      .then(r => r.json())
-      .then(data => {
-        searchArticles = data;
-      })
-      .catch(() => {
-        // Fallback: extract from DOM
-        searchArticles = Array.from(document.querySelectorAll('.post-card')).map(c => ({
-          title: c.querySelector('.post-card-title')?.innerText || '',
-          url: c.querySelector('a')?.getAttribute('href') || '',
-          category: c.getAttribute('data-category') || '',
-          img: c.querySelector('img')?.getAttribute('src') || ''
-        }));
-      });
 
     const escapeHTML = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const track = (name, params) => { if (typeof window.gtag === 'function') window.gtag('event', name, params); };
@@ -280,17 +254,9 @@
       selectedIndex = 0;
       resultsContainer.setAttribute('role', 'listbox');
       resultsContainer.innerHTML = matched.map((item, i) => `
-        <a href="${escapeHTML(item.url)}" class="search-item ${i === 0 ? 'selected' : ''}" data-idx="${i}" role="option" aria-selected="${i === 0}">
-          ${item.img ? `<div class="search-item-thumb washed"><img src="${escapeHTML(item.img)}" alt="" loading="lazy" width="64" height="40"></div>` : ''}
-          <div style="min-width: 0; flex: 1;">
-            <span class="pill-badge ${escapeHTML(item.category || 'sql')}" style="font-size: 10.5px; padding: 2px 8px;">
-              ${escapeHTML(item.categoryLabel || item.category || 'Guide')}
-            </span>
-            <div style="margin-top: 4px; font-weight: 700; font-size: 15px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-              ${escapeHTML(item.title)}
-            </div>
-            ${item.desc ? `<div class="search-item-desc">${escapeHTML(item.desc)}</div>` : ''}
-          </div>
+        <a href="${escapeHTML(item.url)}" class="search-item ${i === 0 ? 'selected' : ''}" data-topic="${escapeHTML(item.category || 'sql')}" data-idx="${i}" role="option" aria-selected="${i === 0}">
+          <span class="sx-hit"><b>${escapeHTML(item.title)}</b>
+          <small><span class="sx-topic">${escapeHTML(item.categoryLabel || 'Guide')}</span>${item.mins ? ' ' + item.mins + ' min' : ''}</small></span>
         </a>
       `).join('');
     }
@@ -383,58 +349,89 @@
   }
 
   // Ensure Mobile Bottom Navigation is present across all pages
-  function ensureMobileBottomNav() {
-    if (document.querySelector('.mobile-bottom-nav')) return;
+  const TOPICS = [['sql', 'SQL'], ['plsql', 'PL/SQL'], ['postgresql', 'PostgreSQL'], ['interview-questions', 'Interview questions']];
+  const escText = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+  // Bottom sheet on phones, centred dialog on larger screens
+  function openSheet(title, body) {
+    let sheet = document.querySelector('.sx-sheet');
+    if (!sheet) {
+      sheet = document.createElement('dialog');
+      sheet.className = 'sx-sheet';
+      sheet.setAttribute('aria-labelledby', 'sx-sheet-t');
+      sheet.addEventListener('click', e => { if (e.target === sheet || e.target.closest('[data-close]')) sheet.close(); });
+      document.body.appendChild(sheet);
+    }
+    sheet.innerHTML = '<div class="sx-sheet-h"><h2 id="sx-sheet-t">' + title + '</h2><button type="button" data-close aria-label="Close">&times;</button></div>' + body;
+    if (!sheet.open) sheet.showModal();
+    sheet.scrollTop = 0;
+  }
+
+  function openTopics(again) {
+    if (!searchArticles.length && again !== true) loadIndex().then(() => { if (document.querySelector('.sx-sheet[open] .sx-topics')) openTopics(true); });
+    const n = {};
+    searchArticles.forEach(e => [e.category].concat(e.cats || []).forEach(c => { n[c] = (n[c] || 0) + 1; }));
+    openSheet('Topics', '<ul class="sx-topics">' + TOPICS.map(t => '<li data-topic="' + t[0] + '"><a href="/category/' + t[0] + '/">' + t[1] + (n[t[0]] ? '<small>' + n[t[0]] + ' guides</small>' : '') + '</a></li>').join('') +
+      '<li><hr></li><li><a href="/author/">Author</a></li><li><a href="/about-us/">About</a></li><li><a href="/contact-us/">Contact</a></li></ul>');
+  }
+
+  function openSaved(again) {
+    if (!searchArticles.length && again !== true) { loadIndex().then(() => openSaved(true)); return; }
+    const saved = getSavedPosts();
+    const list = searchArticles.filter(e => saved[e.url.split('/').filter(Boolean).pop()]);
+    openSheet('Saved guides', list.length
+      ? '<ul>' + list.map(e => '<li data-topic="' + escText(e.category) + '"><a href="' + escText(e.url) + '">' + escText(e.title) + '</a></li>').join('') + '</ul>'
+      : '<p>Nothing saved yet. Tap the bookmark on any guide and it will wait for you here, on this device.</p>');
+  }
+
+  function ensureMobileBottomNav() {
+    document.querySelectorAll('.mobile-bottom-nav').forEach(n => n.remove());
+    const path = window.location.pathname;
+    const here = path.startsWith('/learn/') ? 'learn' : /^\/(category|posts|tag|sql-2|plsql-2|postgresql|interview-questions)\//.test(path) ? 'topics' : /^\/(page\/\d+\/)?(index\.html)?$/.test(path) ? 'home' : '';
+    const on = k => (k === here ? ' class="active"' : '');
+    const icon = d => '<svg viewBox="0 0 24 24" aria-hidden="true">' + d + '</svg>';
     const nav = document.createElement('nav');
     nav.className = 'mobile-bottom-nav';
-    nav.setAttribute('aria-label', 'Mobile Navigation');
-
-    const path = window.location.pathname;
-    // Match whole path segments so /sql-queries-for-interview/ isn't treated as the SQL section
-    const isIq = /\/interview-questions(\/|$)/.test(path);
-    const isPg = !isIq && /\/postgresql(\/|$)/.test(path);
-    const isPlsql = !isIq && /\/plsql(-2)?(\/|$)/.test(path);
-    const isSql = !isIq && !isPg && !isPlsql && /\/sql(-2)?(\/|$)/.test(path);
-    const isHome = path === '/' || path === '/index.html' || (!isSql && !isPlsql && !isPg && !isIq);
-
-    nav.innerHTML = `
-      <a href="/" class="${isHome ? 'active' : ''}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-          <polyline points="9 22 9 12 15 12 15 22"></polyline>
-        </svg>
-        <span>Home</span>
-      </a>
-      <a href="/category/sql/" class="${isSql ? 'active' : ''}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
-          <path d="M3 5V19A9 3 0 0 0 21 19V5"></path>
-        </svg>
-        <span>SQL</span>
-      </a>
-      <a href="/category/plsql/" class="${isPlsql ? 'active' : ''}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="16 18 22 12 16 6"></polyline>
-          <polyline points="8 6 2 12 8 18"></polyline>
-        </svg>
-        <span>PL/SQL</span>
-      </a>
-      <a href="/category/postgresql/" class="${isPg ? 'active' : ''}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-          <polyline points="2 17 12 22 22 17"></polyline>
-        </svg>
-        <span>Postgres</span>
-      </a>
-      <a href="/category/interview-questions/" class="${isIq ? 'active' : ''}">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
-        </svg>
-        <span>Interview</span>
-      </a>
-    `;
+    nav.setAttribute('aria-label', 'Main');
+    nav.innerHTML =
+      '<a href="/"' + on('home') + '>' + icon('<path d="M4 11l8-7 8 7v9h-5.5v-6h-5v6H4z"/>') + '<span>Home</span></a>' +
+      '<a href="/learn/"' + on('learn') + '>' + icon('<circle cx="12" cy="12" r="9"/><path d="M10 8.5l5.5 3.5-5.5 3.5z"/>') + '<span>Learn</span></a>' +
+      '<button type="button" data-sheet="topics"' + on('topics') + '>' + icon('<path d="M4 6h16M4 12h16M4 18h10"/>') + '<span>Topics</span></button>' +
+      '<button type="button" data-sheet="saved">' + icon('<path d="M18 21l-6-4-6 4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/>') + '<span>Saved</span></button>' +
+      '<button type="button" class="open-search-trigger">' + icon('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>') + '<span>Search</span></button>';
+    nav.querySelector('[data-sheet="topics"]').addEventListener('click', openTopics);
+    nav.querySelector('[data-sheet="saved"]').addEventListener('click', openSaved);
     document.body.appendChild(nav);
+  }
+
+  // Homepage: picking a topic changes the WHERE value and the rows under it
+  function initHeroQuery() {
+    const box = document.querySelector('.sx-q');
+    if (!box) return;
+    const value = box.querySelector('[data-q-value]');
+    box.addEventListener('click', e => {
+      const btn = e.target.closest('[data-q]');
+      if (!btn) return;
+      const key = btn.getAttribute('data-q');
+      box.querySelectorAll('[data-q]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+      box.querySelectorAll('[data-rows]').forEach(r => { r.hidden = r.getAttribute('data-rows') !== key; });
+      value.textContent = "'" + (key || '%') + "'";
+      value.classList.remove('is-new'); void value.offsetWidth; value.classList.add('is-new');
+    });
+  }
+
+  // Desktop: the article's contents list sits beside the text
+  function initSideToc() {
+    const toc = document.querySelector('.entry-content .st-toc ol'), slot = document.querySelector('[data-side-toc]');
+    if (!toc || !slot) return;
+    slot.innerHTML = '<h2>In this article</h2><div class="st-toc"></div>';
+    slot.lastElementChild.appendChild(toc.cloneNode(true));
+    document.documentElement.classList.add('has-side-toc');
+  }
+
+  // Scroll the topic tabs so the current one is visible
+  function initTabs() {
+    document.querySelectorAll('.sx-tabs').forEach(t => { const a = t.querySelector('[aria-current]'); if (a) t.scrollLeft = a.offsetLeft - (t.clientWidth - a.offsetWidth) / 2; });
   }
 
   // Ensure Search Modal is present across all pages
@@ -565,12 +562,14 @@
     const bar = btn.querySelector('.st-totop-bar');
     const LEN = 2 * Math.PI * 21;
     bar.style.strokeDasharray = LEN;
-    let ticking = false;
+    let ticking = false, lastY = window.scrollY;
     const update = () => {
       ticking = false;
       const max = document.documentElement.scrollHeight - innerHeight;
       const y = window.scrollY;
-      btn.classList.toggle('is-visible', y > 480);
+      // phones: only while scrolling up, so it never covers what is being read
+      if (innerWidth > 900 || Math.abs(y - lastY) > 4) btn.classList.toggle('is-visible', y > 480 && (innerWidth > 900 || y < lastY));
+      lastY = y;
       bar.style.strokeDashoffset = LEN * (1 - (max > 0 ? Math.min(1, y / max) : 0));
     };
     window.addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } }, { passive: true });
@@ -606,88 +605,45 @@
     update();
   }
 
-  // Cards and sections fade up as they come into view. Only elements below
-  // the fold at load are touched, so nothing visible on arrival is hidden.
-  function initReveal() {
-    if (reduceMotion || !('IntersectionObserver' in window)) return;
-    const items = [...document.querySelectorAll('.post-card, .topic-card, .st-related li, .st-related-card, .archive article, .st-footer-card, .section-title')];
-    const fold = innerHeight;
-    const io = new IntersectionObserver(entries => {
-      entries.forEach(e => {
-        if (!e.isIntersecting) return;
-        e.target.classList.add('is-in');
-        io.unobserve(e.target);
-      });
-    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
-    let row = 0, lastTop = null;
-    items.forEach(el => {
-      const top = el.getBoundingClientRect().top;
-      if (top < fold) return;                                // already on screen: leave it alone
-      if (lastTop !== null && Math.abs(top - lastTop) < 4) row++; else row = 0;
-      lastTop = top;
-      el.style.setProperty('--st-delay', Math.min(row, 4) * 70 + 'ms');
-      el.classList.add('st-reveal');
-      io.observe(el);
-    });
-  }
-
-  // Thumbnails: soft shimmer while loading, then fade in (no empty white box)
-  function initThumbFade() {
-    document.querySelectorAll('.post-card-thumb img, .hero-featured-thumb img, .archive .post-image img, .st-related img').forEach(img => {
-      if (img.complete && img.naturalWidth) return;
-      const box = img.parentElement;
-      box.classList.add('st-thumb-loading');
-      img.classList.add('st-fade-img');
-      const done = () => { box.classList.remove('st-thumb-loading'); img.classList.add('is-loaded'); };
-      img.addEventListener('load', done, { once: true });
-      img.addEventListener('error', done, { once: true });
-    });
-  }
-
-  // Homepage hero: a little SQL prompt that types a few queries in turn
-  function initHeroTyping() {
-    const el = document.querySelector('.hero-terminal .ht-code');
-    if (!el || reduceMotion) return;
-    const queries = [
-      "SELECT title FROM tutorials WHERE level = 'pro';",
-      'SELECT * FROM orders FOR UPDATE SKIP LOCKED;',
-      'MERGE INTO products p USING feed f ON (p.product_id = f.product_id) ...',
-      'SELECT dept, RANK() OVER (ORDER BY salary DESC) FROM emp;',
-      "EXPLAIN ANALYZE SELECT * FROM interviews WHERE ready = 'yes';",
-    ];
-    let q = 0, i = queries[0].length, deleting = true;
-    const tick = () => {
-      if (document.hidden) { setTimeout(tick, 600); return; }
-      const text = queries[q];
-      if (deleting) {
-        i = Math.max(0, i - 2);
-        el.textContent = text.slice(0, i);
-        if (i === 0) { deleting = false; q = (q + 1) % queries.length; }
-        setTimeout(tick, i === 0 ? 350 : 18);
-      } else {
-        const next = queries[q];
-        i++;
-        el.textContent = next.slice(0, i);
-        if (i >= next.length) { deleting = true; setTimeout(tick, 2600); }
-        else setTimeout(tick, 34 + Math.random() * 40);
-      }
-    };
-    setTimeout(tick, 2600);
-  }
-
   // Article: the "In this article" list follows the section being read
   function initTocSpy() {
     const links = [...document.querySelectorAll('.st-toc a[href^="#"]')];
     if (!links.length || !('IntersectionObserver' in window)) return;
     const map = new Map();
-    links.forEach(a => { const h = document.getElementById(decodeURIComponent(a.getAttribute('href').slice(1))); if (h) map.set(h, a); });
+    links.forEach(a => { const h = document.getElementById(decodeURIComponent(a.getAttribute('href').slice(1))); if (h) map.set(h, (map.get(h) || []).concat(a)); });
+    // the last heading above the reading line is the section being read
+    const heads = [...map.keys()];
     let current = null;
-    const io = new IntersectionObserver(entries => {
-      entries.forEach(e => { if (e.isIntersecting) current = e.target; });
-      if (!current) return;
-      links.forEach(a => a.classList.toggle('is-current', a === map.get(current)));
-    }, { rootMargin: '-90px 0px -65% 0px' });
-    map.forEach((a, h) => io.observe(h));
+    const update = () => {
+      let now = null;
+      for (const h of heads) { if (h.getBoundingClientRect().top < 210) now = h; else break; }
+      if (now === current) return;
+      current = now;
+      links.forEach(a => a.classList.toggle('is-current', !!now && map.get(now).includes(a)));
+    };
+    const io = new IntersectionObserver(update, { rootMargin: '0px 0px -80% 0px' });
+    heads.forEach(h => io.observe(h));
+    let wait = 0;
+    addEventListener('scroll', () => { if (!wait) wait = setTimeout(() => { wait = 0; update(); }, 120); }, { passive: true });
+    update();
+  }
+
+  // Fetch the next page while the finger is still on the link. Chrome does this
+  // itself from the speculation rules in the page; this covers Safari and Firefox.
+  function initPrefetch() {
+    if (window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) return;
+    if (navigator.connection && navigator.connection.saveData) return;
+    const done = new Set([location.pathname]);
+    const go = e => {
+      const a = e.target.closest && e.target.closest('a[href]');
+      if (!a || a.origin !== location.origin || done.has(a.pathname) || !a.pathname.endsWith('/') || a.pathname.startsWith('/admin')) return;
+      done.add(a.pathname);
+      const l = document.createElement('link');
+      l.rel = 'prefetch'; l.href = a.pathname;
+      document.head.appendChild(l);
+    };
+    document.addEventListener('touchstart', go, { passive: true });
+    document.addEventListener('mouseover', go, { passive: true });
   }
 
   // Dark/light switch cross-fades instead of flashing
@@ -714,15 +670,18 @@
     const series = m[1], current = Number(m[2]);
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const prefix = new RegExp('^' + series.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' Part (\\d+)\\s*:\\s*(.*)$');
-    fetch('/search-index.json', { credentials: 'omit' })
-      .then(r => (r.ok ? r.json() : []))
+    fetch('/guides.json')
+      .then(r => (r.ok ? r.json() : fetch('/search-index.json').then(x => x.json())))
       .then(index => {
         const parts = [];
         (index || []).forEach(e => {
           const pm = String(e.title || '').match(prefix);
-          if (pm) parts.push({ n: Number(pm[1]), topic: pm[2], url: e.url });
+          if (pm && !(parts.some(p => p.n === Number(pm[1])) && Number(pm[1]) !== current)) parts.push({ n: Number(pm[1]), topic: pm[2], url: e.url });
         });
         if (!parts.some(p => p.n === current)) parts.push({ n: current, topic: h1.textContent.split(':').slice(1).join(':').trim(), url: location.pathname });
+        // two articles can carry the same part number: keep this one, or the newest
+        const mine = parts.findIndex(p => p.n === current && p.url === location.pathname);
+        if (mine > -1) for (let i = parts.length - 1; i >= 0; i--) if (i !== mine && parts[i].n === current) parts.splice(i, 1);
         parts.sort((a, b) => a.n - b.n);
         const prev = parts.filter(p => p.n < current).pop();
         const next = parts.find(p => p.n > current);
@@ -732,10 +691,10 @@
         box.innerHTML =
           '<div class="st-series-head"><span class="st-series-kicker">Series</span>' +
           '<strong class="st-series-name">' + esc(series) + '</strong>' +
-          '<span class="st-series-count">Part ' + current + ' · ' + parts.length + ' part' + (parts.length === 1 ? '' : 's') + ' published</span></div>' +
+          '<span class="st-series-count">Part ' + current + ' of ' + parts.length + ' so far</span></div>' +
           '<div class="st-series-pn">' +
-          (prev ? '<a class="st-series-prev" href="' + esc(prev.url) + '"><span>← Previous</span><b>Part ' + prev.n + ': ' + esc(prev.topic) + '</b></a>' : '<span></span>') +
-          (next ? '<a class="st-series-next" href="' + esc(next.url) + '"><span>Next →</span><b>Part ' + next.n + ': ' + esc(next.topic) + '</b></a>'
+          (prev ? '<a class="st-series-prev" href="' + esc(prev.url) + '"><span>Previous part</span><b>Part ' + prev.n + ': ' + esc(prev.topic) + '</b></a>' : '<span></span>') +
+          (next ? '<a class="st-series-next" href="' + esc(next.url) + '"><span>Next part</span><b>Part ' + next.n + ': ' + esc(next.topic) + '</b></a>'
             : '<span class="st-series-soon"><span>Next</span><b>Part ' + (current + 1) + ' is coming soon</b></span>') +
           '</div>' +
           '<details class="st-series-all"' + (parts.length <= 6 ? ' open' : '') + '><summary>All parts (' + parts.length + ')</summary><ol>' +
@@ -756,6 +715,7 @@
     let want = m ? '/category/' + m[1] + '/' : null;
     if (!want) {
       if (path === '/' || /^\/page\/\d+\/$/.test(path)) want = '/';
+      else if (path.startsWith('/learn/')) want = '/learn/';
       else if (path.startsWith('/author/')) want = '/author/';
       else if (path.startsWith('/contact-us/')) want = '/contact-us/';
       else want = { '/sql-2/': '/category/sql/', '/plsql-2/': '/category/plsql/', '/postgresql/': '/category/postgresql/', '/interview-questions/': '/category/interview-questions/' }[path] || null;
@@ -847,6 +807,7 @@
 
     // h1.entry-title only exists on a single post; archives use h2.
     if (!article || !heading || !content) return;
+    if (!document.body.classList.contains('single')) return; // articles only, not About or Contact
     if (article.querySelector('.st-pdf-btn')) return; // idempotent
 
     const btn = document.createElement('button');
@@ -994,12 +955,13 @@
   document.addEventListener('DOMContentLoaded', function () {
     initNavCurrent();
     initReaders();
+    initPrefetch();
     initThemeFade();
     initBackToTop();
     initHeaderScroll();
-    initThumbFade();
-    initReveal();
-    initHeroTyping();
+    initHeroQuery();
+    initTabs();
+    initSideToc();
     initTocSpy();
     initSeries();
     initRelatedTracking();
@@ -1008,7 +970,6 @@
     ensureSearchModal();
     initReadingProgress();
     initBookmarks();
-    initCategoryFilters();
     initCodeBlocks();
     initSearchModal();
     highlightCurrentPost();

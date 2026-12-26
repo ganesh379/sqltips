@@ -3,7 +3,7 @@
 # Usage: .\new-post.ps1
 # ============================================
 
-$root = "d:\Apps\sqltips-static"
+$root = if ($PSScriptRoot) { (Resolve-Path "$PSScriptRoot\..").Path } else { (Get-Location).Path }
 $templateFile = "$root\_templates\new-post-template.html"
 
 Write-Host ""
@@ -78,5 +78,8 @@ Write-Host ""
 Write-Host "NEXT STEPS:" -ForegroundColor Yellow
 Write-Host "  1. Edit $postDir\index.html — write your content" -ForegroundColor White
 Write-Host "  2. Add featured image to /wp-content/uploads/$featuredImage" -ForegroundColor White
-Write-Host "  3. Deploy:  firebase deploy" -ForegroundColor White
+Write-Host "  3. Add the post's related tutorials to _tools\site_data.json (""related"")" -ForegroundColor White
+Write-Host "  4. Rebuild sitemaps, schema, related links and search, then verify:" -ForegroundColor White
+Write-Host "       python _tools\seo_fix.py; python _tools\site_optimize.py; python _tools\build_search_index.py; python _tools\seo_verify.py" -ForegroundColor White
+Write-Host "  5. Deploy:  firebase deploy" -ForegroundColor White
 Write-Host ""
