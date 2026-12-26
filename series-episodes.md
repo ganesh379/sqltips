@@ -229,7 +229,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain main, FSM, VM and init forks plus relation file segmentation; use pg_relation_filepath safely.
   - Format: File system tour · Level: Advanced
   - Hook: Why can one PostgreSQL table have multiple files?
-- [ ] Ep 054 | 2026-12-27 | Data Checksums and Page Verification
+- [x] Ep 054 | 2026-12-27 | Data Checksums and Page Verification (posted 2026-12-27 13:00, Buffer 6b2f53ed6a8dfd2bf714c206)
   - Objective: Explain initdb checksum choice, verification tooling and limitations; distinguish checksums from backups.
   - Format: Integrity explainer · Level: Advanced
   - Hook: Can PostgreSQL detect silent data corruption?
