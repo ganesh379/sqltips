@@ -100,3 +100,4 @@
 - 2026-12-23 [PostgreSQL] postgresql create extension -> _drafts/2026-12-23-postgresql-postgresql-dba-part-45-managing-extensions.json
 - 2026-12-24 [PostgreSQL] postgresql reindex concurrently -> _drafts/2026-12-24-postgresql-postgresql-dba-part-46-routine-maintenance.json
 - 2026-12-25 [PostgreSQL] postgresql disk full -> _drafts/2026-12-25-postgresql-postgresql-dba-part-47-disk-full-emergencies.json
+- 2026-12-26 [PostgreSQL] postgresql string_agg -> _drafts/2026-12-26-postgresql-postgresql-string-agg.json

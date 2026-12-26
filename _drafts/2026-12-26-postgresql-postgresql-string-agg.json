@@ -1,0 +1,1200 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL string_agg: ORDER BY, DISTINCT and NULL Examples",
+ "slug": "postgresql-string-agg",
+ "category": "postgresql",
+ "description": "Use PostgreSQL string_agg to join rows into one string. Examples with ORDER BY, DISTINCT, FILTER, NULL handling and the common errors, on PostgreSQL 18.",
+ "focusKeyword": "postgresql string_agg",
+ "tags": [
+  "postgresql",
+  "string-agg",
+  "aggregate-functions",
+  "sql"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-pivot-rows-to-columns/",
+  "/posts/plsql/oracle-listagg-distinct/",
+  "/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 9.21 Aggregate Functions",
+   "url": "https://www.postgresql.org/docs/18/functions-aggregate.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 4.2.7 Aggregate Expressions",
+   "url": "https://www.postgresql.org/docs/18/sql-expressions.html#SYNTAX-AGGREGATES"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 9.22 Window Functions",
+   "url": "https://www.postgresql.org/docs/18/functions-window.html"
+  }
+ ],
+ "reviewNotes": "Regular Saturday article (not a series part). Tested on real PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS. Documentation followed: PostgreSQL 18 docs at /docs/18/ (postgresql.org/docs/current/ now serves a newer major version, per earlier runs). Every query was run exactly as written and all outputs are real (psql column header padding trimmed of trailing spaces only). The NULL examples were run with \\pset null '(null)'. The NULL-delimiter and LIMIT-error results are quoted inline from real runs. Sandbox note: the Ubuntu archive is blocked, so postgresql-18's liburing2 dependency was met by building liburing 2.5 from source with a placeholder package; this does not affect any SQL shown. Editor check: the Oracle LISTAGG FAQ answer states the Oracle syntax from general knowledge, not from Oracle docs; the pivot article already uses string_agg briefly for dynamic SQL, so there is no topic overlap.",
+ "generatedAt": "2026-12-26T12:34:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">string_agg</code> is the PostgreSQL function that joins the values from many rows into one string, with a separator of your choice between them. Write <code class=\"inline-code\">string_agg(emp_name, ', ')</code> with a <code class=\"inline-code\">GROUP BY</code> and you get one comma-separated list per group, such as <i>Asha, Meera, Ravi</i> for the Sales team."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To control the order of the values, put <code class=\"inline-code\">ORDER BY</code> <b>inside</b> the function call: <code class=\"inline-code\">string_agg(emp_name, ', ' ORDER BY emp_name)</code>. To remove duplicates, add <code class=\"inline-code\">DISTINCT</code>. This tutorial shows each form on a small sample table, with the real output from PostgreSQL 18, and covers the errors people hit most often: the misplaced ORDER BY, integer columns, NULL values and the DISTINCT plus ORDER BY rule."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If you are coming from Oracle, <code class=\"inline-code\">string_agg</code> is the PostgreSQL equivalent of <code class=\"inline-code\">LISTAGG</code>. The site's <a href=\"/posts/plsql/oracle-listagg-distinct/\">Oracle LISTAGG DISTINCT article</a> covers the Oracle side."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How string_agg works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">string_agg</code> is an <b>aggregate function</b>, like <code class=\"inline-code\">count</code> or <code class=\"inline-code\">sum</code>. An aggregate takes many input rows and returns one value. With <code class=\"inline-code\">GROUP BY</code> it returns one value per group. Without <code class=\"inline-code\">GROUP BY</code> it treats the whole result as one group."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The PostgreSQL 18 documentation lists two forms:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "string_agg ( value text, delimiter text ) → text\nstring_agg ( value bytea, delimiter bytea ) → bytea",
+    "caption": "Signatures from the aggregate functions reference"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation describes it in one sentence: it \"concatenates the non-null input values into a string. Each value after the first is preceded by the corresponding delimiter (if it's not null).\" Three practical rules follow from that sentence and from the aggregate rules around it:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>NULL values are skipped.</b> A NULL input adds nothing, not even a separator.",
+      "items": []
+     },
+     {
+      "content": "<b>The order is unspecified</b> unless you write <code class=\"inline-code\">ORDER BY</code> inside the call. Without it, the order you see today can change tomorrow.",
+      "items": []
+     },
+     {
+      "content": "<b>No rows means NULL, not an empty string.</b> Like every aggregate except <code class=\"inline-code\">count</code>, it returns NULL when no rows are selected.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The full syntax of an aggregate call also allows DISTINCT, ORDER BY and FILTER:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "string_agg ( [ DISTINCT ] value, delimiter [ ORDER BY sort_expression [ ASC | DESC ] [, ...] ] )\n    [ FILTER ( WHERE condition ) ]",
+    "caption": "string_agg with all optional clauses"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Create a scratch database and two small tables: employees (with one NULL city) and orders (with a repeated product). Every query below runs against this data."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE employees (\n    emp_id     integer PRIMARY KEY,\n    emp_name   text NOT NULL,\n    department text NOT NULL,\n    city       text,\n    salary     numeric(10,2) NOT NULL\n);\n\nINSERT INTO employees VALUES\n    (1, 'Asha',    'Sales',       'Pune',      62000),\n    (2, 'Ravi',    'Sales',       'Mumbai',    55000),\n    (3, 'Meera',   'Sales',       'Pune',      71000),\n    (4, 'Karan',   'Engineering', 'Bengaluru', 98000),\n    (5, 'Divya',   'Engineering', 'Hyderabad', 105000),\n    (6, 'Imran',   'Engineering', NULL,        87000),\n    (7, 'Sneha',   'Finance',     'Chennai',   76000);\n\nCREATE TABLE orders (\n    order_id    integer PRIMARY KEY,\n    customer    text NOT NULL,\n    product     text NOT NULL,\n    status      text NOT NULL\n);\n\nINSERT INTO orders VALUES\n    (101, 'Kumar Traders', 'Laptop',   'delivered'),\n    (102, 'Kumar Traders', 'Mouse',    'delivered'),\n    (103, 'Kumar Traders', 'Laptop',   'cancelled'),\n    (104, 'Gupta Stores',  'Monitor',  'delivered'),\n    (105, 'Gupta Stores',  'Keyboard', 'pending'),\n    (106, 'Patel & Sons',  'Printer',  'cancelled');",
+    "caption": "Sample tables"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 7\nCREATE TABLE\nINSERT 0 6",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "string_agg with GROUP BY: one list per group",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The most common use: list the employees of each department on one line."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name, ', ') AS team\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |        team\n-------------+---------------------\n Engineering | Karan, Divya, Imran\n Finance     | Sneha\n Sales       | Asha, Ravi, Meera\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each department becomes one row, and its names are joined with a comma and a space. The <code class=\"inline-code\">ORDER BY department</code> at the end sorts the <i>rows</i> of the result. It does nothing to the order of the names inside each list. Here the names happen to come out in insert order, but that is not guaranteed: a different plan, more data or a parallel query can change it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "string_agg ORDER BY: control the order inside the list",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sort the values alphabetically",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Put <code class=\"inline-code\">ORDER BY</code> inside the parentheses, after the delimiter:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name, ', ' ORDER BY emp_name) AS team\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |        team\n-------------+---------------------\n Engineering | Divya, Imran, Karan\n Finance     | Sneha\n Sales       | Asha, Meera, Ravi\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now every list is alphabetical, and it will stay that way whatever plan PostgreSQL picks."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sort by a different column than the one you join",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The sort key does not have to be the value you aggregate. This query lists each team from the highest salary down, and builds each item from two columns with the <code class=\"inline-code\">||</code> operator:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name || ' (' || salary || ')', ', '\n                  ORDER BY salary DESC) AS team_by_salary\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |                    team_by_salary\n-------------+-------------------------------------------------------\n Engineering | Divya (105000.00), Karan (98000.00), Imran (87000.00)\n Finance     | Sneha (76000.00)\n Sales       | Meera (71000.00), Asha (62000.00), Ravi (55000.00)\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sort by more than one key, with no GROUP BY",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Without <code class=\"inline-code\">GROUP BY</code>, the whole table is one group. The ORDER BY inside the call accepts several keys, just like a normal query:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT string_agg(emp_name, ', ' ORDER BY department, emp_name) AS everyone\n  FROM employees;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                   everyone\n-----------------------------------------------\n Divya, Imran, Karan, Sneha, Asha, Meera, Ravi\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The names are grouped by department (Engineering, Finance, Sales) and sorted by name within each department."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "The ORDER BY goes <b>after all the arguments</b>, including the delimiter. <code class=\"inline-code\">string_agg(emp_name ORDER BY emp_name, ', ')</code> is wrong; it fails with an error, shown in the common mistakes section below."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You may see older answers that sort in a subquery first and then aggregate. The documentation says this \"will usually work\" but warns that it \"can fail if the outer query level contains additional processing, such as a join\". Use ORDER BY inside the call instead."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "string_agg DISTINCT: remove duplicate values",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Kumar Traders ordered a laptop twice. Compare the plain list with a DISTINCT list:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT customer,\n       string_agg(product, ', ' ORDER BY product) AS all_products,\n       string_agg(DISTINCT product, ', ' ORDER BY product) AS unique_products\n  FROM orders\n GROUP BY customer\n ORDER BY customer;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   customer    |     all_products      |  unique_products\n---------------+-----------------------+-------------------\n Gupta Stores  | Keyboard, Monitor     | Keyboard, Monitor\n Kumar Traders | Laptop, Laptop, Mouse | Laptop, Mouse\n Patel & Sons  | Printer               | Printer\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">DISTINCT</code> goes right after the opening parenthesis. It removes repeated values before they are joined, so Laptop appears once."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The DISTINCT plus ORDER BY rule",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now try to list each customer's distinct products in the order they were first ordered:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT customer,\n       string_agg(DISTINCT product, ', ' ORDER BY order_id) AS products\n  FROM orders\n GROUP BY customer;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list\nLINE 2:        string_agg(DISTINCT product, ', ' ORDER BY order_id) ...\n                                                          ^",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation states the rule: \"If DISTINCT is specified with an order_by_clause, ORDER BY expressions can only reference columns in the DISTINCT list.\" The reason is simple. After DISTINCT, Laptop is one value, but it came from two orders (101 and 103). PostgreSQL cannot know which <code class=\"inline-code\">order_id</code> to sort it by."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The fix is to make that choice yourself. Remove duplicates in a subquery, keep the first order number for each product, then aggregate:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT customer,\n       string_agg(product, ', ' ORDER BY first_order) AS products\n  FROM (SELECT customer, product, min(order_id) AS first_order\n          FROM orders\n         GROUP BY customer, product) AS p\n GROUP BY customer\n ORDER BY customer;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   customer    |     products\n---------------+-------------------\n Gupta Stores  | Monitor, Keyboard\n Kumar Traders | Laptop, Mouse\n Patel & Sons  | Printer\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The inner query returns one row per customer and product, so the outer string_agg needs no DISTINCT and can sort by any column."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How string_agg handles NULL values",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "NULL inputs are skipped",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Imran in Engineering has no city. Compare the city list with the row counts:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(city, ', ' ORDER BY city) AS cities,\n       count(*) AS employees,\n       count(city) AS with_city\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |        cities        | employees | with_city\n-------------+----------------------+-----------+-----------\n Engineering | Bengaluru, Hyderabad |         3 |         2\n Finance     | Chennai              |         1 |         1\n Sales       | Mumbai, Pune, Pune   |         3 |         3\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Engineering has three employees but only two cities in the list, and there is no empty slot like <i>Bengaluru, Hyderabad, </i>. If you want the missing value to show, replace it with <code class=\"inline-code\">coalesce</code> before aggregating:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(coalesce(city, 'Remote'), ', ' ORDER BY emp_id) AS cities\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |            cities\n-------------+------------------------------\n Engineering | Bengaluru, Hyderabad, Remote\n Finance     | Chennai\n Sales       | Pune, Mumbai, Pune\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "|| turns the whole item into NULL",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This catches many people. When you build each item from several columns with <code class=\"inline-code\">||</code>, a single NULL column makes the whole item NULL, and string_agg then skips the whole employee:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT string_agg(emp_name || ' - ' || city, '; ' ORDER BY emp_id) AS staff\n  FROM employees\n WHERE department = 'Engineering';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                staff\n--------------------------------------\n Karan - Bengaluru; Divya - Hyderabad\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Imran has disappeared. <code class=\"inline-code\">concat_ws</code> (concatenate with separator) skips NULL arguments instead, so the employee stays in the list:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT string_agg(concat_ws(' - ', emp_name, city), '; ' ORDER BY emp_id) AS staff\n  FROM employees\n WHERE department = 'Engineering';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                    staff\n---------------------------------------------\n Karan - Bengaluru; Divya - Hyderabad; Imran\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "No rows returns NULL, not an empty string",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "There is no Marketing department. In psql, run <code class=\"inline-code\">\\pset null '(null)'</code> first so that NULL is visible instead of a blank:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT string_agg(emp_name, ', ') AS team\n  FROM employees\n WHERE department = 'Marketing';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  team\n--------\n (null)\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Application code that expects a string can break on this NULL. Wrap the aggregate in <code class=\"inline-code\">coalesce</code>, as the documentation recommends for aggregates in general:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT coalesce(string_agg(emp_name, ', '), 'No employees') AS team\n  FROM employees\n WHERE department = 'Marketing';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "     team\n--------------\n No employees\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A NULL delimiter is allowed too. It behaves like an empty string: <code class=\"inline-code\">string_agg(city, NULL ORDER BY emp_id)</code> for Sales returns <i>PuneMumbaiPune</i>, the same as <code class=\"inline-code\">''</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "More string_agg examples you will use",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "FILTER: several lists from one pass",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">FILTER (WHERE ...)</code> clause feeds only matching rows to the aggregate. With it you can build several lists in one query, one per condition:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT customer,\n       string_agg(product, ', ' ORDER BY product)\n           FILTER (WHERE status = 'delivered') AS delivered,\n       string_agg(product, ', ' ORDER BY product)\n           FILTER (WHERE status <> 'delivered') AS not_delivered\n  FROM orders\n GROUP BY customer\n ORDER BY customer;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   customer    |   delivered   | not_delivered\n---------------+---------------+---------------\n Gupta Stores  | Monitor       | Keyboard\n Kumar Traders | Laptop, Mouse | Laptop\n Patel & Sons  | (null)        | Printer\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Patel &amp; Sons has no delivered orders, so its <code class=\"inline-code\">delivered</code> list has no input rows and is NULL. This is the same idea as the FILTER pivot in the <a href=\"/posts/postgresql/postgresql-pivot-rows-to-columns/\">PostgreSQL pivot rows to columns tutorial</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "A newline as the delimiter",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Any text works as the delimiter. For one value per line, for example in an email body or a report cell, use an escape string <code class=\"inline-code\">E'\\n'</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name, E'\\n' ORDER BY emp_name) AS team\n  FROM employees\n WHERE department = 'Sales'\n GROUP BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department | team\n------------+-------\n Sales      | Asha +\n            | Meera+\n            | Ravi\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">+</code> signs are not part of the data. psql adds them to show where a value continues on the next line."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Keep only the groups you want with HAVING",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Filter groups with <code class=\"inline-code\">HAVING</code>, as with any aggregate. This lists only departments with more than one employee:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name, ', ' ORDER BY emp_name) AS team\n  FROM employees\n GROUP BY department\nHAVING count(*) > 1\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |        team\n-------------+---------------------\n Engineering | Divya, Imran, Karan\n Sales       | Asha, Meera, Ravi\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Build a column list from the catalog",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "DBAs often use string_agg to generate SQL. This query builds a SELECT list for a table from <code class=\"inline-code\">information_schema.columns</code>, with <code class=\"inline-code\">quote_ident</code> adding double quotes where a column name needs them:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT 'SELECT ' || string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)\n       || ' FROM employees;' AS select_list\n  FROM information_schema.columns\n WHERE table_schema = 'public' AND table_name = 'employees';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                            select_list\n-------------------------------------------------------------------\n SELECT emp_id, emp_name, department, city, salary FROM employees;\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "string_agg as a window function",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The documentation says any ordinary aggregate \"can be used as a window function\". With <code class=\"inline-code\">OVER</code>, every row keeps its own line and also gets the list for its group:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT emp_name, department,\n       string_agg(emp_name, ', ') OVER (PARTITION BY department) AS whole_team,\n       string_agg(emp_name, ', ') OVER (PARTITION BY department ORDER BY emp_id) AS so_far\n  FROM employees\n WHERE department IN ('Sales', 'Finance')\n ORDER BY department, emp_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " emp_name | department |    whole_team     |      so_far\n----------+------------+-------------------+-------------------\n Sneha    | Finance    | Sneha             | Sneha\n Asha     | Sales      | Asha, Ravi, Meera | Asha\n Ravi     | Sales      | Asha, Ravi, Meera | Asha, Ravi\n Meera    | Sales      | Asha, Ravi, Meera | Asha, Ravi, Meera\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Adding <code class=\"inline-code\">ORDER BY</code> inside <code class=\"inline-code\">OVER</code> changes the frame to \"rows so far\", so <code class=\"inline-code\">so_far</code> grows row by row: the documentation calls this a \"running sum\" type of behaviour. Note that the order of the names in <code class=\"inline-code\">whole_team</code> is again not guaranteed, because that window has no ORDER BY. The <a href=\"/posts/sql/mastering-sql-window-functions-types-and-uses-with-examples/\">SQL window functions guide</a> explains frames in more detail."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "string_agg vs array_agg",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">array_agg</code> is the closest relative. It collects values into an array instead of a string:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name, ', ' ORDER BY emp_name) AS as_text,\n       array_agg(emp_name ORDER BY emp_name) AS as_array\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |       as_text       |      as_array\n-------------+---------------------+---------------------\n Engineering | Divya, Imran, Karan | {Divya,Imran,Karan}\n Finance     | Sneha               | {Sneha}\n Sales       | Asha, Meera, Ravi   | {Asha,Meera,Ravi}\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The two differ on NULLs. The documentation says array_agg \"collects all the input values, including nulls\", while string_agg skips them:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT array_agg(city ORDER BY emp_id) AS with_nulls,\n       string_agg(city, ',' ORDER BY emp_id) AS without_nulls\n  FROM employees\n WHERE department = 'Engineering';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         with_nulls         |    without_nulls\n----------------------------+---------------------\n {Bengaluru,Hyderabad,NULL} | Bengaluru,Hyderabad\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "",
+      "string_agg",
+      "array_agg"
+     ],
+     [
+      "Returns",
+      "text (or bytea)",
+      "an array of the input type"
+     ],
+     [
+      "Input types",
+      "text or bytea only; cast others",
+      "any type"
+     ],
+     [
+      "NULL inputs",
+      "skipped",
+      "kept as NULL elements"
+     ],
+     [
+      "Delimiter argument",
+      "required",
+      "none"
+     ],
+     [
+      "Best for",
+      "display, reports, CSV-style output, generated SQL",
+      "further processing in SQL or the application"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To go back from a string to an array, use <code class=\"inline-code\">string_to_array</code>: <code class=\"inline-code\">string_to_array('Asha, Meera, Ravi', ', ')</code> returns <code class=\"inline-code\">{Asha,Meera,Ravi}</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Only the first N values",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An aggregate call does not accept <code class=\"inline-code\">LIMIT</code> (you get <code class=\"inline-code\">syntax error at or near \"LIMIT\"</code>). To list only the two highest-paid employees per department, sort with array_agg, slice the array, then join it with <code class=\"inline-code\">array_to_string</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       array_to_string((array_agg(emp_name ORDER BY salary DESC))[1:2], ', ') AS top_two\n  FROM employees\n GROUP BY department\n ORDER BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " department  |   top_two\n-------------+--------------\n Engineering | Divya, Karan\n Finance     | Sneha\n Sales       | Meera, Asha\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ORDER BY in the wrong place",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Putting ORDER BY before the delimiter is the most common string_agg error:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT department,\n       string_agg(emp_name ORDER BY emp_name, ', ') AS team\n  FROM employees\n GROUP BY department;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  function string_agg(text) does not exist\nLINE 2:        string_agg(emp_name ORDER BY emp_name, ', ') AS team\n               ^\nHINT:  No aggregate function matches the given name and argument types. Perhaps you misplaced ORDER BY; ORDER BY must appear after all regular arguments of the aggregate.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL reads this as a one-argument string_agg sorted by two keys (<code class=\"inline-code\">emp_name</code> and the constant <code class=\"inline-code\">', '</code>). No one-argument version exists, hence the error. The fix is in the hint: move <code class=\"inline-code\">ORDER BY emp_name</code> after <code class=\"inline-code\">', '</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Passing an integer or date",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT string_agg(emp_id, ',') FROM employees;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  function string_agg(integer, unknown) does not exist\nLINE 1: SELECT string_agg(emp_id, ',') FROM employees;\n               ^\nHINT:  No function matches the given name and argument types. You might need to add explicit type casts.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "string_agg accepts only text or bytea values. Cast the column with <code class=\"inline-code\">::text</code>, or format it with <code class=\"inline-code\">to_char</code> if you need a specific format:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT string_agg(emp_id::text, ',' ORDER BY emp_id) AS ids\n  FROM employees;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      ids\n---------------\n 1,2,3,4,5,6,7\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Other mistakes",
+    "level": 3
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Relying on the outer ORDER BY.</b> The query-level ORDER BY sorts result rows, not the values inside each list. Always sort inside the call.",
+      "items": []
+     },
+     {
+      "content": "<b>Expecting an empty string for an empty group.</b> You get NULL. Use <code class=\"inline-code\">coalesce(string_agg(...), '')</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>Losing rows to <code class=\"inline-code\">||</code> with NULL columns.</b> Use <code class=\"inline-code\">concat_ws</code> or <code class=\"inline-code\">coalesce</code> on each column.",
+      "items": []
+     },
+     {
+      "content": "<b>Using DISTINCT with an ORDER BY on another column.</b> Remove duplicates in a subquery first, as shown above.",
+      "items": []
+     },
+     {
+      "content": "<b>Filtering on the joined string.</b> <code class=\"inline-code\">WHERE team LIKE '%Asha%'</code> on an aggregated list is slow and fragile. Filter the base rows instead, for example with <code class=\"inline-code\">EXISTS</code> or <code class=\"inline-code\">FILTER</code>.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Performance tips",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "string_agg is a normal aggregate, so the cost is mostly the cost of reading and grouping the rows. Filter with <code class=\"inline-code\">WHERE</code> before aggregating, not after.",
+      "items": []
+     },
+     {
+      "content": "The documentation marks string_agg as supporting <b>partial mode</b>, which means PostgreSQL can split the work across parallel workers on large tables. An ORDER BY or DISTINCT inside the call needs the rows of each group sorted, which adds a sort step. Use them when the order or uniqueness matters, which is usually.",
+      "items": []
+     },
+     {
+      "content": "Very long lists make very wide values. A list of 100,000 customer names in one cell is rarely useful to a person. Consider a limit (the array slice trick) or returning rows instead.",
+      "items": []
+     },
+     {
+      "content": "For JSON output, <code class=\"inline-code\">json_agg</code> or <code class=\"inline-code\">jsonb_agg</code> build a proper JSON array and handle quoting for you; do not build JSON by hand with string_agg.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between string_agg and array_agg in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "string_agg returns one text value with a delimiter between items and skips NULLs. array_agg returns an array, works with any data type and keeps NULLs as array elements. Both accept ORDER BY and DISTINCT inside the call."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I order the values in string_agg?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Write ORDER BY inside the call, after the delimiter: <code class=\"inline-code\">string_agg(emp_name, ', ' ORDER BY emp_name)</code>. You can sort by any column, use DESC, and give several sort keys."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I get distinct values with string_agg?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Add DISTINCT before the value: <code class=\"inline-code\">string_agg(DISTINCT product, ', ' ORDER BY product)</code>. If you also use ORDER BY, it can only sort by the distinct value itself; to sort by another column, remove duplicates in a subquery first."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Is string_agg the same as Oracle LISTAGG?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "It does the same job. Oracle writes <code class=\"inline-code\">LISTAGG(ename, ', ') WITHIN GROUP (ORDER BY ename)</code>; PostgreSQL writes <code class=\"inline-code\">string_agg(ename, ', ' ORDER BY ename)</code>. PostgreSQL has no LISTAGG function."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Why does string_agg return NULL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Either no rows reached the aggregate (an empty group, a WHERE that matched nothing, or a FILTER that matched nothing), or every input value was NULL. Wrap the call in <code class=\"inline-code\">coalesce</code> to return a default instead."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "<code class=\"inline-code\">string_agg(value, ', ')</code> joins many rows into one string; use <code class=\"inline-code\">GROUP BY</code> for one list per group.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Put <code class=\"inline-code\">ORDER BY</code> inside the call, after the delimiter, whenever the order matters.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use <code class=\"inline-code\">DISTINCT</code> to drop repeated values; its ORDER BY may only use the distinct value.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Remember that NULL inputs are skipped and an empty group returns NULL; use <code class=\"inline-code\">coalesce</code> and <code class=\"inline-code\">concat_ws</code>.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Cast non-text values with <code class=\"inline-code\">::text</code> or <code class=\"inline-code\">to_char</code>.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use <code class=\"inline-code\">FILTER (WHERE ...)</code> for several lists in one pass, and <code class=\"inline-code\">array_agg</code> when you need an array or only the first N values.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "string_agg(emp_name, ', ') gives you a list. Run it twice and the order can change. Here is why.\n\nstring_agg joins many rows into one string in PostgreSQL, the job Oracle's LISTAGG does. Five things that trip people up:\n\n1. The order is unspecified unless ORDER BY is inside the call: string_agg(emp_name, ', ' ORDER BY emp_name). The ORDER BY at the end of the query only sorts rows.\n\n2. ORDER BY goes after the delimiter. Put it before and you get \"function string_agg(text) does not exist\".\n\n3. DISTINCT works, but its ORDER BY may only use the distinct value. Sort by another column and PostgreSQL refuses.\n\n4. NULLs are skipped, and an empty group returns NULL, not ''. Wrap it in coalesce. Building items with || drops the whole row when one column is NULL; concat_ws does not.\n\n5. Integers need a cast: string_agg(emp_id::text, ',').\n\nBonus: FILTER (WHERE status = 'delivered') builds several lists in one pass.\n\nWhich one has bitten you in production: the missing ORDER BY or the NULL?\n\nFull tutorial with examples: link in the first comment.\n\n#PostgreSQL #SQL #Database #DBA",
+  "slides": [
+   {
+    "title": "PostgreSQL string_agg, done right",
+    "body": "Join rows into one string: ORDER BY, DISTINCT, NULLs and the common errors"
+   },
+   {
+    "title": "One list per group",
+    "points": [
+     "string_agg is an aggregate, like sum or count",
+     "GROUP BY gives one list per group",
+     "The delimiter is the second argument"
+    ],
+    "code": "SELECT department,\n  string_agg(emp_name, ', ')\nFROM employees\nGROUP BY department;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "ORDER BY goes inside the call",
+    "points": [
+     "Without it the order is not guaranteed",
+     "Place it after the delimiter",
+     "Before it: string_agg(text) does not exist"
+    ],
+    "code": "SELECT department,\n  string_agg(emp_name, ', '\n    ORDER BY emp_name) AS team\nFROM employees\nGROUP BY department;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "DISTINCT removes repeats",
+    "points": [
+     "Write DISTINCT before the value",
+     "Its ORDER BY may only use that value",
+     "To sort by another column, dedupe in a subquery"
+    ],
+    "code": "SELECT customer,\n  string_agg(DISTINCT product, ', '\n    ORDER BY product)\nFROM orders\nGROUP BY customer;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "NULLs: skipped, and sometimes returned",
+    "points": [
+     "NULL inputs add nothing, not even a comma",
+     "An empty group returns NULL, not ''",
+     "|| with a NULL column drops the whole item",
+     "Use coalesce and concat_ws"
+    ]
+   },
+   {
+    "title": "Integers and filtered lists",
+    "body": "string_agg takes text or bytea only, so cast numbers with ::text. FILTER (WHERE ...) builds several lists, such as delivered and pending products, in a single pass.",
+    "code": "SELECT string_agg(emp_id::text, ','\n  ORDER BY emp_id) AS ids\nFROM employees;",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}
