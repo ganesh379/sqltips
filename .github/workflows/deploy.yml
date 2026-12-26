@@ -1,0 +1,49 @@
+# Every push to master is checked and put on sqltips.in.
+# Posts published from /admin are fetched from the live site first (the
+# predeploy step in firebase.json), so a push never removes them.
+# Cloud Functions are not deployed here: after changing functions/ or
+# admin/lib/, run `firebase deploy --only functions` from a computer.
+name: Deploy to Firebase Hosting
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one deploy at a time; a running one is never cut off
+concurrency:
+  group: firebase-live
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check lessons and SEO
+        run: |
+          node _tools/learn/test.mjs & a=$!
+          node _tools/learn/test-oracle.mjs & b=$!
+          python3 _tools/seo_verify.py & c=$!
+          wait $a && wait $b && wait $c
+      - name: Is the Firebase key set up?
+        id: key
+        env:
+          KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SQLTIPS_A8307 }}
+        run: |
+          if [ -n "$KEY" ]; then echo "ready=yes" >> "$GITHUB_OUTPUT"
+          else echo "::warning::Not deployed: the secret FIREBASE_SERVICE_ACCOUNT_SQLTIPS_A8307 is missing."; fi
+      - name: Deploy
+        if: steps.key.outputs.ready == 'yes'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SQLTIPS_A8307 }}
+          projectId: sqltips-a8307
+          channelId: live
