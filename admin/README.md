@@ -36,7 +36,7 @@ off the site and keeps it as a draft.
 
 ## Several posts at once
 
-Every post you wrote here has a tick box on the Posts page. Tick a few (or
+Every post on the Posts page has a tick box and its own **Delete** button. Tick a few (or
 **Select all**) and a bar appears at the bottom:
 
 - **Publish** puts them all on the site in **one release**, so the site is never
@@ -45,13 +45,15 @@ Every post you wrote here has a tick box on the Posts page. Tick a few (or
 - **Schedule…** sets a date and time for all of them (see below).
 - **Unpublish** takes the live ones off the site; they stay here as drafts.
 - **Delete** removes them for good. Anything that is live comes off the site
-  first, so no page is ever left up with nothing behind it. It asks twice when
-  live articles are involved, and it cannot be undone.
+  first, so no page is ever left up with nothing behind it. With more than one
+  live article you have to type DELETE, and it cannot be undone.
 
 Up to 25 go in one release; more than that is split into groups automatically.
 Changing the filter clears the ticks, so you can never act on a post you can no
-longer see. Existing articles (the ones that came from WordPress) have no tick
-box: they are files in the repository, not drafts.
+longer see. Existing articles (the ones that came from WordPress) can be deleted
+but not published or scheduled: they are files, not drafts. Their addresses are
+kept in `/removed-posts.json`, so a later `firebase deploy` removes the files
+from the repository folder too instead of putting them back online.
 
 ## Scheduling
 
@@ -164,6 +166,7 @@ articles while writing the library are listed in
 | Site chrome for new posts | `admin/lib/post-shell.tpl`, rebuilt by `node _tools/build_post_shell.mjs` |
 | Publish / unpublish | `functions/index.js` (callable, admin only) → Firebase Hosting API |
 | Bulk publish / unpublish | `adminPublishMany` / `adminUnpublishMany`, one release per batch |
+| Delete, one or many | `adminDeleteMany`: takes live posts down, then deletes the stored text |
 | Scheduled publishing | `publishScheduled` (Cloud Scheduler, every 5 minutes, IST) |
 | Access rules | `firestore.rules`, `storage.rules` (admin email + verified) |
 | Deploys from this PC | `firebase deploy` first runs `_tools/admin_sync.mjs`, which pulls admin-published posts from the live site into this folder so a manual deploy never removes them |

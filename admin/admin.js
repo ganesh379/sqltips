@@ -45,6 +45,7 @@ const unpublishFn = httpsCallable(functions, 'adminUnpublish', { timeout: 300000
 const statsFn = httpsCallable(functions, 'adminStats', { timeout: 60000 });
 // Bulk: the whole batch is one Hosting release, so it needs the long timeout
 const publishManyFn = httpsCallable(functions, 'adminPublishMany', { timeout: 540000 });
+const deleteManyFn = httpsCallable(functions, 'adminDeleteMany', { timeout: 540000 });
 const unpublishManyFn = httpsCallable(functions, 'adminUnpublishMany', { timeout: 540000 });
 
 // ---------------------------------------------------------------------------
@@ -197,12 +198,21 @@ async function route() {
 let dashPosts = [];
 let dashFilter = 'all';
 
+// A deleted writing-assistant draft leaves a small 'dismissed' note behind, so
+// it is not offered for review again. Those notes are not posts.
+let dismissedDrafts = new Set();
+function takePosts(snap) {
+  const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  dashPosts = all.filter(p => p.status !== 'dismissed');
+  dismissedDrafts = new Set(all.filter(p => p.status === 'dismissed').map(p => p.importedFrom));
+}
+
 async function openDashboard() {
   show('view-dashboard');
   try { await flushEditor(); } catch {}
   try {
     const snap = await getDocs(query(collection(db, 'posts'), orderBy('updatedAt', 'desc')));
-    dashPosts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    takePosts(snap);
     const pub = dashPosts.filter(p => p.status === 'published').length;
     $('dash-summary').textContent = `${dashPosts.length} written here (${pub} published) · ${siteIndex.length} articles live on the site`;
   } catch (err) {
@@ -288,12 +298,14 @@ function renderReaders(data) {
 // Drafts from the writing assistant (GitHub branch) -> import as a draft
 // ---------------------------------------------------------------------------
 let assistantDrafts = [];
+const pickedDrafts = new Set();    // paths of the ticked ones
 
 async function loadAssistantDrafts() {
   const box = $('ai-drafts');
   try {
     const imported = new Set(dashPosts.map(p => p.importedFrom).filter(Boolean));
-    assistantDrafts = (await listAssistantDrafts()).filter(d => !imported.has(d.path));
+    assistantDrafts = (await listAssistantDrafts()).filter(d => !imported.has(d.path) && !dismissedDrafts.has(d.path));
+    for (const path of [...pickedDrafts]) if (!assistantDrafts.some(d => d.path === path)) pickedDrafts.delete(path);
   } catch (err) {
     box.hidden = false;
     $('ai-drafts-count').textContent = '';
@@ -302,21 +314,122 @@ async function loadAssistantDrafts() {
   }
   box.hidden = !assistantDrafts.length;
   $('ai-drafts-count').textContent = assistantDrafts.length ? `(${assistantDrafts.length})` : '';
+  const pick = (d, i) => `<label class="post-pick"><input type="checkbox" data-draft="${i}"${pickedDrafts.has(d.path) ? ' checked' : ''} aria-label="Select ${esc(d.title || d.path)}"></label>`;
+  const drop = i => `<button class="btn btn-small danger" type="button" data-dismiss="${i}">Delete</button>`;
   $('ai-drafts-list').innerHTML = assistantDrafts.map((d, i) => d.error ? `
-    <li class="ai-draft is-bad"><div><strong>${esc(d.path.split('/').pop())}</strong>
-      <span class="small muted">Can't be imported: ${esc(d.error)}</span></div></li>` : `
-    <li class="ai-draft">
+    <li class="ai-draft is-bad">${pick(d, i)}<div class="ai-draft-main"><strong>${esc(d.path.split('/').pop())}</strong>
+      <span class="small muted">Can't be imported: ${esc(d.error)}</span></div><div class="ai-draft-actions">${drop(i)}</div></li>` : `
+    <li class="ai-draft">${pick(d, i)}
       <div class="ai-draft-main">
         <span class="badge">${esc((CATEGORIES[d.category] || {}).label || d.category)}</span>
         <strong>${esc(d.title)}</strong>
         <span class="small muted">${esc(d.description)}</span>
         <span class="small muted">Written ${esc(fmtDate(d.generatedAt ? new Date(d.generatedAt) : null))} · ${wordCount(d.data.blocks)} words · ${readingMinutes(d.data.blocks)} min read</span>
       </div>
-      <button class="btn btn-primary btn-small" type="button" data-import="${i}">Import</button>
+      <div class="ai-draft-actions"><button class="btn btn-primary btn-small" type="button" data-import="${i}">Import</button>${drop(i)}</div>
     </li>`).join('');
+  renderDraftPicks();
 }
 
+function renderDraftPicks() {
+  const n = pickedDrafts.size;
+  const all = $('drafts-all');
+  all.checked = n > 0 && n === assistantDrafts.length;
+  all.indeterminate = n > 0 && n < assistantDrafts.length;
+  $('drafts-picked').textContent = n ? `${n} selected` : '';
+  $('drafts-import').hidden = !assistantDrafts.some(d => !d.error && pickedDrafts.has(d.path));
+  $('drafts-delete').hidden = !n;
+}
+
+$('drafts-all').addEventListener('change', e => {
+  pickedDrafts.clear();
+  if (e.target.checked) assistantDrafts.forEach(d => pickedDrafts.add(d.path));
+  document.querySelectorAll('#ai-drafts-list [data-draft]').forEach(cb => { cb.checked = e.target.checked; });
+  renderDraftPicks();
+});
+$('ai-drafts-list').addEventListener('change', e => {
+  const cb = e.target.closest('[data-draft]');
+  if (!cb) return;
+  const { path } = assistantDrafts[Number(cb.dataset.draft)];
+  if (cb.checked) pickedDrafts.add(path); else pickedDrafts.delete(path);
+  renderDraftPicks();
+});
+
+// Turns one writing-assistant draft into a normal draft post; returns its id
+async function importDraft(d) {
+  const slugTaken = siteIndex.some(x => x.url === `/posts/${d.data.category}/${d.data.slug}/`) || dashPosts.some(p => p.slug === d.data.slug);
+  const banner = await uploadImage(await makeBanner(d.data.title, d.data.category, d.data.blocks), null, { og: true });
+  const ref_ = doc(collection(db, 'posts'));
+  await setDoc(ref_, {
+    title: d.data.title,
+    slug: slugTaken ? `${d.data.slug}-guide` : d.data.slug,
+    slugTouched: true,
+    category: d.data.category,
+    tags: d.data.tags,
+    description: d.data.description,
+    featured: { ...banner, alt: d.data.title },
+    blocksJson: JSON.stringify(d.data.blocks),
+    related: d.data.related.filter(u => siteIndex.some(x => x.url === u)),
+    status: 'draft',
+    dirty: false,
+    importedFrom: d.path,
+    assistant: { focusKeyword: d.data.focusKeyword, sources: d.data.sources, generatedAt: d.data.generatedAt },
+    ...(d.data.linkedin ? { linkedin: d.data.linkedin } : {}),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return ref_.id;
+}
+
+let draftsBusy = false;
+async function withDrafts(run) {
+  if (draftsBusy) return;
+  draftsBusy = true;
+  $('ai-drafts').classList.add('is-busy');
+  try { await run(); } finally {
+    draftsBusy = false;
+    $('ai-drafts').classList.remove('is-busy');
+    $('drafts-progress').textContent = '';
+  }
+}
+
+async function dismissDrafts(list) {
+  if (!list.length) return;
+  if (!confirm(`Delete ${list.length === 1 ? 'this draft' : `${list.length} drafts`} from the review list?\n\n${titleLines(list.map(d => ({ title: d.title || d.path.split('/').pop() })))}`)) return;
+  await withDrafts(async () => {
+    let n = 0;
+    try {
+      for (const d of list) {
+        $('drafts-progress').textContent = `Deleting ${n + 1} of ${list.length}…`;
+        await setDoc(doc(collection(db, 'posts')), { status: 'dismissed', importedFrom: d.path, title: d.title || '', updatedAt: serverTimestamp() });
+        n++;
+      }
+      toast(`${n} draft${n === 1 ? '' : 's'} deleted.`, 'is-ok');
+    } catch (err) {
+      toast(`${n ? `${n} deleted, then it stopped: ` : 'Delete failed: '}${friendlyError(err)}`, 'is-error');
+    }
+    await openDashboard();
+  });
+}
+
+const ticked = () => assistantDrafts.filter(d => pickedDrafts.has(d.path));
+$('drafts-delete').addEventListener('click', () => dismissDrafts(ticked()));
+
+$('drafts-import').addEventListener('click', () => withDrafts(async () => {
+  const list = ticked().filter(d => !d.error);
+  let n = 0;
+  const failed = [];
+  for (const d of list) {
+    $('drafts-progress').textContent = `Importing ${n + failed.length + 1} of ${list.length}…`;
+    try { await importDraft(d); n++; } catch (err) { failed.push({ title: d.title, error: friendlyError(err) }); }
+  }
+  reportBatch(n, failed, 'imported');
+  await openDashboard();
+}));
+
 $('ai-drafts-list').addEventListener('click', async e => {
+  const drop = e.target.closest('[data-dismiss]');
+  if (drop) { dismissDrafts([assistantDrafts[Number(drop.dataset.dismiss)]]); return; }
   const btn = e.target.closest('[data-import]');
   if (!btn) return;
   const d = assistantDrafts[Number(btn.dataset.import)];
@@ -324,29 +437,9 @@ $('ai-drafts-list').addEventListener('click', async e => {
   btn.disabled = true;
   btn.textContent = 'Importing…';
   try {
-    const taken = siteIndex.some(x => x.url === `/posts/${d.data.category}/${d.data.slug}/`);
-    const banner = await uploadImage(await makeBanner(d.data.title, d.data.category, d.data.blocks), null, { og: true });
-    const ref_ = doc(collection(db, 'posts'));
-    await setDoc(ref_, {
-      title: d.data.title,
-      slug: taken ? `${d.data.slug}-guide` : d.data.slug,
-      slugTouched: true,
-      category: d.data.category,
-      tags: d.data.tags,
-      description: d.data.description,
-      featured: { ...banner, alt: d.data.title },
-      blocksJson: JSON.stringify(d.data.blocks),
-      related: d.data.related.filter(u => siteIndex.some(x => x.url === u)),
-      status: 'draft',
-      dirty: false,
-      importedFrom: d.path,
-      assistant: { focusKeyword: d.data.focusKeyword, sources: d.data.sources, generatedAt: d.data.generatedAt },
-      ...(d.data.linkedin ? { linkedin: d.data.linkedin } : {}),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const id = await importDraft(d);
     toast('Imported. Read it through, then publish.', 'is-ok');
-    location.hash = `#/edit/${ref_.id}`;
+    location.hash = `#/edit/${id}`;
   } catch (err) {
     btn.disabled = false;
     btn.textContent = 'Import';
@@ -388,9 +481,12 @@ function dashState(p) {
   return { badge: 'Draft', kind: '', meta: `Edited ${fmtDate(tsToDate(p.updatedAt))}` };
 }
 
+// Where a published post really is: its category can be edited without updating the live page
+const liveUrlOf = p => `/posts/${p.publishedCategory || p.category}/${p.publishedSlug || p.slug}/`;
+
 function renderDashboard() {
   const q = $('dash-search').value.trim().toLowerCase();
-  const adminUrls = new Set(dashPosts.filter(p => p.status === 'published').map(p => `/posts/${p.category}/${p.slug}/`));
+  const adminUrls = new Set(dashPosts.filter(p => p.status === 'published').map(liveUrlOf));
   const rows = [];
   if (dashFilter !== 'static') {
     for (const p of dashPosts) {
@@ -399,11 +495,10 @@ function renderDashboard() {
       if (dashFilter === 'published' && p.status !== 'published') continue;
       if (dashFilter === 'scheduled' && st.kind !== 'sched' && st.kind !== 'bad') continue;
       rows.push({
-        id: p.id, title: p.title || 'Untitled draft', href: `#/edit/${p.id}`, category: p.category,
+        key: p.id, title: p.title || 'Untitled draft', href: `#/edit/${p.id}`, category: p.category,
         meta: st.meta, badge: st.badge, badgeKind: st.kind,
         img: p.featured && p.featured.url,
-        // the live URL is found by slug, which cannot change after publishing
-        live: p.status === 'published' ? `/posts/${p.category}/${p.slug}/` : '',
+        live: p.status === 'published' ? liveUrlOf(p) : '',
       });
     }
   }
@@ -411,14 +506,14 @@ function renderDashboard() {
     for (const e of siteIndex) {
       if (adminUrls.has(e.url)) continue;
       rows.push({
-        title: e.title, href: e.url, external: true, category: e.category,
+        key: e.url, title: e.title, href: e.url, external: true, category: e.category,
         meta: `Published ${e.date}`, badge: 'Existing article', badgeKind: 'muted', img: e.img, live: e.url,
       });
     }
   }
   const list = rows.filter(r => !q || r.title.toLowerCase().includes(q));
-  // posts that can be ticked: ours, so they have a Firestore document
-  shownIds = list.filter(r => r.id).map(r => r.id);
+  // every row can be ticked; older articles are known by their address
+  shownIds = list.map(r => r.key);
   // a post that scrolled out of the filter must not stay selected invisibly
   for (const id of [...selected]) if (!shownIds.includes(id)) selected.delete(id);
 
@@ -430,19 +525,20 @@ function renderDashboard() {
 }
 
 function postRowHtml(r) {
-  const picked = r.id && selected.has(r.id);
+  const picked = selected.has(r.key);
   const shared = r.live && justShared.has(r.live);
-  const actions = r.live ? `
+  const actions = `
       <div class="post-row-actions">
-        <button class="btn btn-small btn-li" type="button" data-share="${esc(r.live)}" title="Open LinkedIn with the post written for this article">
+        ${r.live ? `<button class="btn btn-small btn-li" type="button" data-share="${esc(r.live)}" title="Open LinkedIn with the post written for this article">
           <span class="li-mark" aria-hidden="true">in</span>${shared ? 'Share again' : 'Share'}
         </button>
         ${shared ? `<button class="btn btn-small" type="button" data-posted="${esc(r.live)}">✓ Mark posted</button>`
-          : `<a class="btn btn-small" href="#/linkedin/${esc(keyFor(r.live))}">Kit</a>`}
-      </div>` : '';
+          : `<a class="btn btn-small" href="#/linkedin/${esc(keyFor(r.live))}">Kit</a>`}` : ''}
+        <button class="btn btn-small danger post-del" type="button" data-delete="${esc(r.key)}" aria-label="Delete ${esc(r.title)}">Delete</button>
+      </div>`;
   return `
-    <li class="post-item${picked ? ' is-picked' : ''}"${r.id ? ` data-id="${esc(r.id)}"` : ''}>
-      ${r.id ? `<label class="post-pick"><input type="checkbox" data-pick="${esc(r.id)}"${picked ? ' checked' : ''} aria-label="Select ${esc(r.title)}"></label>` : ''}
+    <li class="post-item${picked ? ' is-picked' : ''}" data-id="${esc(r.key)}">
+      <label class="post-pick"><input type="checkbox" data-pick="${esc(r.key)}"${picked ? ' checked' : ''} aria-label="Select ${esc(r.title)}"></label>
       <a class="post-row" href="${esc(r.href)}"${r.external ? ' target="_blank" rel="noopener"' : ''}>
         <span class="thumb">${r.img ? `<img src="${esc(r.img)}" alt="" loading="lazy">` : ''}</span>
         <span class="post-row-main">
@@ -489,10 +585,18 @@ function istNextWeekday(target) {          // 0 Sunday … 6 Saturday
 // ---------------------------------------------------------------------------
 // Selecting posts
 // ---------------------------------------------------------------------------
-const selected = new Set();        // ids of our own posts that are ticked
+const selected = new Set();        // ticked rows: a post id, or the address of an older article
 let shownIds = [];                 // ids currently on screen, in order
 let bulkBusy = false;
 
+// what the delete actions need to know about a row
+function itemOf(key) {
+  const p = dashPosts.find(x => x.id === key);
+  if (p) return { id: key, title: p.title || 'Untitled draft', live: p.status === 'published' };
+  const e = siteIndex.find(x => x.url === key);
+  return e ? { url: key, title: e.title, live: true } : null;
+}
+// only posts written here can be published, scheduled or unpublished
 const pickedPosts = () => shownIds.filter(id => selected.has(id)).map(id => dashPosts.find(p => p.id === id)).filter(Boolean);
 
 function renderSelection() {
@@ -501,12 +605,16 @@ function renderSelection() {
   all.checked = n > 0 && n === shownIds.length;
   all.indeterminate = n > 0 && n < shownIds.length;
   $('select-all-label').textContent = all.checked ? 'Clear selection' : 'Select all';
-  $('select-count').textContent = shownIds.length ? `${shownIds.length} post${shownIds.length === 1 ? '' : 's'} you can publish from here` : '';
+  $('select-count').textContent = shownIds.length ? `${shownIds.length} post${shownIds.length === 1 ? '' : 's'} shown` : '';
   $('bulk-bar').hidden = !n;
   $('bulk-count').textContent = `${n} selected`;
   if (!n) return;
   const picks = pickedPosts();
   const live = picks.filter(p => p.status === 'published').length;
+  // older articles can only be deleted from here
+  $('bulk-publish').hidden = $('bulk-schedule').hidden = !picks.length;
+  const older = n - picks.length;
+  if (older && picks.length) $('bulk-count').textContent = `${n} selected (${older} older: delete only)`;
   $('bulk-publish').textContent = live === picks.length && live ? 'Update live' : live ? 'Publish / update' : 'Publish';
   $('bulk-unpublish').hidden = !live;
 }
@@ -540,6 +648,8 @@ $('post-list').addEventListener('change', e => {
 });
 
 $('post-list').addEventListener('click', e => {
+  const del = e.target.closest('[data-delete]');
+  if (del) { const item = itemOf(del.dataset.delete); if (item) deleteFromList([item]); return; }
   const share = e.target.closest('[data-share]');
   if (share) { shareNow(share.dataset.share); return; }
   const posted = e.target.closest('[data-posted]');
@@ -563,6 +673,14 @@ function chunk(list, size = 25) {
   return out;
 }
 
+// Titles for a confirm box, which cannot scroll on a phone
+function titleLines(list, max = 10) {
+  list = [...list].sort((a, b) => !!b.live - !!a.live);      // live ones are never in the "and more"
+  const lines = list.slice(0, max).map(p => `• ${p.title || 'Untitled draft'}${p.live ? '  (live)' : ''}`);
+  if (list.length > max) lines.push(`…and ${list.length - max} more`);
+  return lines.join('\n');
+}
+
 // Reports what came back from a batch: every failure, by title, not a count
 function reportBatch(done, failed, verb) {
   if (failed.length) {
@@ -580,7 +698,7 @@ $('bulk-publish').addEventListener('click', async () => {
   if (!picks.length) return;
   if (!auth.currentUser.emailVerified) { toast('Verify your email first (see the banner at the top).', 'is-error'); return; }
   const live = picks.filter(p => p.status === 'published').length;
-  const what = picks.map(p => `• ${p.title || 'Untitled draft'}`).join('\n');
+  const what = titleLines(picks);
   if (!confirm(`Put ${picks.length} post${picks.length === 1 ? '' : 's'} on sqltips.in now?\n\n${what}` +
     (live ? `\n\n${live} of them ${live === 1 ? 'is' : 'are'} already live and will be updated.` : ''))) return;
 
@@ -599,7 +717,7 @@ $('bulk-publish').addEventListener('click', async () => {
     }
     reportBatch(done, failed, 'published');
   } catch (err) {
-    toast('Publishing failed: ' + friendlyError(err), 'is-error');
+    toast(`${done ? `${done} published, then it stopped: ` : 'Publishing failed: '}${friendlyError(err)}`, 'is-error');
   } finally {
     bulkState(false, '');
     clearPicks();
@@ -612,52 +730,22 @@ $('bulk-unpublish').addEventListener('click', async () => {
   if (bulkBusy) return;
   const picks = pickedPosts().filter(p => p.status === 'published');
   if (!picks.length) return;
-  const what = picks.map(p => `• ${p.title}`).join('\n');
+  if (!auth.currentUser.emailVerified) { toast('Verify your email first (see the banner at the top).', 'is-error'); return; }
+  const what = titleLines(picks);
   if (!confirm(`Take ${picks.length} post${picks.length === 1 ? '' : 's'} off sqltips.in?\n\n${what}\n\nThey stay here as drafts, so nothing is lost.`)) return;
-  bulkState(true, 'Taking them off the site…');
+  let done = 0;
+  const failed = [];
   try {
-    const { data } = await unpublishManyFn({ ids: picks.map(p => p.id) });
-    reportBatch((data.unpublished || []).length, data.failed || [], 'taken off the site');
-  } catch (err) {
-    toast('Unpublish failed: ' + friendlyError(err), 'is-error');
-  } finally {
-    bulkState(false, '');
-    clearPicks();
-    await loadSiteIndex();
-    await openDashboard();
-  }
-});
-
-// Deleting is permanent. A post that is live comes off the site first,
-// otherwise the page would stay up with no draft behind it.
-$('bulk-delete').addEventListener('click', async () => {
-  if (bulkBusy) return;
-  const picks = pickedPosts();
-  if (!picks.length) return;
-  const live = picks.filter(p => p.status === 'published');
-  const what = picks.map(p => `• ${p.title || 'Untitled draft'}${p.status === 'published' ? '  (live)' : ''}`).join('\n');
-  if (!confirm(`Delete ${picks.length} post${picks.length === 1 ? '' : 's'} for good?\n\n${what}\n\n` +
-    (live.length ? `${live.length} of them ${live.length === 1 ? 'is' : 'are'} live on sqltips.in and will be removed from the site first.\n\n` : '') +
-    'This cannot be undone: the text, settings and schedule are deleted.')) return;
-  if (live.length && !confirm(`Last check: ${live.length} live article${live.length === 1 ? '' : 's'} will disappear from sqltips.in and cannot be brought back from here.\n\nDelete anyway?`)) return;
-
-  bulkState(true, live.length ? 'Taking the live ones off the site…' : 'Deleting…');
-  try {
-    if (live.length) {
-      const { data } = await unpublishManyFn({ ids: live.map(p => p.id) });
-      const stuck = (data.failed || []).filter(f => f.error !== 'Not published.');
-      if (stuck.length) {
-        alert(`Stopped: ${stuck.length} post${stuck.length === 1 ? '' : 's'} could not be taken off the site, so nothing was deleted:\n\n`
-          + stuck.map(f => `• ${f.title || f.id}: ${f.error}`).join('\n'));
-        return;
-      }
+    const batches = chunk(picks.map(p => p.id));
+    for (let i = 0; i < batches.length; i++) {
+      bulkState(true, `Taking them off the site…${batches.length > 1 ? ` group ${i + 1} of ${batches.length}` : ''}`);
+      const { data } = await unpublishManyFn({ ids: batches[i] });
+      done += (data.unpublished || []).length;
+      failed.push(...(data.failed || []));
     }
-    bulkState(true, 'Deleting…');
-    let gone = 0;
-    for (const p of picks) { await deleteDoc(doc(db, 'posts', p.id)); gone++; }
-    toast(`${gone} post${gone === 1 ? '' : 's'} deleted.`, 'is-ok');
+    reportBatch(done, failed, 'taken off the site');
   } catch (err) {
-    toast('Delete failed: ' + friendlyError(err), 'is-error');
+    toast(`${done ? `${done} taken off the site, then it stopped: ` : 'Unpublish failed: '}${friendlyError(err)}`, 'is-error');
   } finally {
     bulkState(false, '');
     clearPicks();
@@ -665,6 +753,61 @@ $('bulk-delete').addEventListener('click', async () => {
     await openDashboard();
   }
 });
+
+// Deleting is permanent. The server takes live posts off the site first and
+// deletes the stored text only once that has worked. Returns what was deleted,
+// or null when the admin said no.
+async function deleteItems(items, onProgress) {
+  if (!auth.currentUser.emailVerified) { toast('Verify your email first (see the banner at the top).', 'is-error'); return null; }
+  const n = items.length;
+  const live = items.filter(x => x.live).length;
+  const text = `Delete ${n === 1 ? 'this post' : `${n} posts`} for good?\n\n${titleLines(items)}\n\n`
+    + (live ? `${n === 1 ? 'It is' : `${live} of them ${live === 1 ? 'is' : 'are'}`} live on sqltips.in and will be removed from the site.\n\n` : '')
+    + 'This cannot be undone.';
+  if (live > 1) {
+    const typed = prompt(`${text}\n\nType DELETE to go ahead.`);
+    if (typed === null) return null;
+    if (typed.trim().toUpperCase() !== 'DELETE') { toast('Nothing was deleted: the word did not match.'); return null; }
+  } else if (!confirm(text)) return null;
+
+  const deleted = [];
+  const failed = [];
+  const batches = chunk(items);
+  try {
+    for (let i = 0; i < batches.length; i++) {
+      onProgress(`Deleting${batches.length > 1 ? ` group ${i + 1} of ${batches.length}` : ''}…${live ? ' updating the site takes about a minute.' : ''}`);
+      const { data } = await deleteManyFn({
+        ids: batches[i].filter(x => x.id).map(x => x.id),
+        urls: batches[i].filter(x => x.url).map(x => x.url),
+      });
+      deleted.push(...(data.deleted || []));
+      failed.push(...(data.failed || []));
+    }
+    reportBatch(deleted.length, failed, 'deleted');
+  } catch (err) {
+    toast(`${deleted.length ? `${deleted.length} deleted, then it stopped: ` : 'Delete failed: '}${friendlyError(err)}`, 'is-error');
+  }
+  return deleted;
+}
+
+async function deleteFromList(items) {
+  if (bulkBusy || !items.length) return;
+  bulkBusy = true;
+  $('post-list').classList.add('is-busy');
+  try {
+    const deleted = await deleteItems(items, note => { bulkState(true, note); toast(note); });
+    if (!deleted) return;
+    clearPicks();
+    await loadSiteIndex();
+    await openDashboard();
+  } finally {
+    bulkState(false, '');
+    $('post-list').classList.remove('is-busy');
+  }
+}
+
+$('bulk-delete').addEventListener('click', () =>
+  deleteFromList(shownIds.filter(k => selected.has(k)).map(itemOf).filter(Boolean)));
 
 $('bulk-clear').addEventListener('click', clearPicks);
 
@@ -931,7 +1074,7 @@ function renderStatus() {
   badge.className = `status-badge ${published ? (post.dirty || dirty ? 'warn' : 'ok') : ''}`;
   $('btn-publish').textContent = published ? 'Update live post' : 'Publish';
   $('btn-unpublish').hidden = !published;
-  $('btn-delete').hidden = published;
+  $('btn-delete').textContent = published ? 'Delete post' : 'Delete draft';
   const link = $('live-link');
   link.hidden = !published;
   if (published) link.href = `/posts/${post.category}/${post.slug}/`;
@@ -1031,6 +1174,7 @@ async function mountEditor(blocks) {
 }
 
 function markDirty() {
+  if (!post) return;             // being deleted
   dirty = true;
   $('save-state').textContent = 'Unsaved changes…';
   renderStatus();
@@ -1068,7 +1212,10 @@ async function save(manual) {
       // editor content is kept as one JSON string
       blocksJson: JSON.stringify(post.blocks || []),
       blocks: deleteField(),
-      related: post.related || [], status: post.status || 'draft',
+      related: post.related || [],
+      // only the publish function changes the status of a saved post: a scheduled
+      // one may have gone live since this page was opened
+      ...(post.createdAt ? {} : { status: 'draft' }),
       slugTouched: !!post.slugTouched,
       dirty: post.status === 'published',
       updatedAt: serverTimestamp(),
@@ -1386,12 +1533,27 @@ $('btn-unpublish').addEventListener('click', async () => {
 });
 
 $('btn-delete').addEventListener('click', async () => {
-  if (!confirm('Delete this draft permanently?')) return;
-  dirty = false;
-  await deleteDoc(doc(db, 'posts', post.id));
-  post = null;
-  toast('Draft deleted.');
-  location.hash = '#/';
+  const target = post;
+  if (saving) await saving;
+  $('btn-delete').disabled = true;
+  const wasDirty = dirty;
+  try {
+    const deleted = await deleteItems([{ id: target.id, title: target.title, live: target.status === 'published' }], note => {
+      // no autosave from here on: it would write the post back
+      post = null;
+      dirty = false;
+      $('publish-msg').textContent = note;
+    });
+    if (deleted && deleted.length) {
+      await loadSiteIndex();
+      location.hash = '#/';
+      return;
+    }
+    if (!post) { post = target; dirty = wasDirty; }
+    $('publish-msg').textContent = '';
+  } finally {
+    $('btn-delete').disabled = false;
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1422,7 +1584,7 @@ async function loadLinkedInData() {
   // always fresh: a post imported or published since the dashboard loaded
   // must be found here, with its writing-assistant kit
   jobs.push(getDocs(query(collection(db, 'posts'), orderBy('updatedAt', 'desc')))
-    .then(s => { dashPosts = s.docs.map(d => ({ id: d.id, ...d.data() })); })
+    .then(takePosts)
     .catch(() => {}));
   await Promise.all(jobs);
 }

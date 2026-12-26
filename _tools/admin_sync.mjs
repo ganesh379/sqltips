@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyPublish, applyUnpublish, refreshShared, REGISTRY } from '../admin/lib/site-update.mjs';
+import { applyPublish, applyUnpublish, applyRemoveArticle, refreshShared, REGISTRY, REMOVED } from '../admin/lib/site-update.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -26,7 +26,15 @@ export function localIO(root) {
   const file = p => join(root, p.replace(/^\//, '').split('/').join(sep));
   return {
     async read(p) { const f = file(p); return existsSync(f) ? readFileSync(f, 'utf8') : null; },
-    async write(p, text) { const f = file(p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); },
+    async write(p, text) { const f = file(p); mkdirSync(dirname(f), { recursive: true });
+      // Windows can lock a file for a moment (virus scan, indexing): try again
+      for (let n = 0; ; n++) {
+        try { writeFileSync(f, text); return; } catch (e) {
+          if (n === 8 || !['UNKNOWN', 'EBUSY', 'EPERM', 'EACCES'].includes(e.code)) throw e;
+          await new Promise(r => setTimeout(r, 100 * (n + 1)));
+        }
+      }
+    },
     async remove(p) {
       const f = file(p);
       if (existsSync(f)) rmSync(f);
@@ -63,11 +71,24 @@ async function main() {
   const io = localIO(ROOT);
   const shell = readFileSync(join(ROOT, 'admin', 'lib', 'post-shell.tpl'), 'utf8');
 
+  // older articles deleted in the admin: the live list says which
+  const gone = [];
+  if (!regFile) {
+    const res = await fetch('https://sqltips.in' + REMOVED + '?t=' + Date.now(), { headers: { 'cache-control': 'no-cache' } });
+    if (!res.ok && res.status !== 404) throw new Error(`admin_sync: could not fetch ${REMOVED} (HTTP ${res.status}); refusing to deploy without it`);
+    for (const url of res.ok ? await res.json() : []) {
+      const here = await io.read(`${url}index.html`);
+      await applyRemoveArticle(io, url, { lists: false });
+      if (here) { gone.push(url); console.log('admin_sync: deleted', url); }
+    }
+  }
+
   // posts unpublished on the live site but still here
   const local = JSON.parse((await io.read(REGISTRY)) || '[]');
   for (const p of local) {
     if (!live.find(x => x.slug === p.slug)) {
       await applyUnpublish(io, p.slug, { lists: false });
+      gone.push(`/posts/${p.category}/${p.slug}/`);
       console.log('admin_sync: removed', p.slug);
     }
   }
@@ -75,7 +96,7 @@ async function main() {
     await applyPublish(io, post, { shell, lists: false });
     console.log('admin_sync: synced', `/posts/${post.category}/${post.slug}/`);
   }
-  await refreshShared(io);
+  await refreshShared(io, { gone });
   console.log(`admin_sync: ${live.length} admin post(s) in sync`);
 }
 

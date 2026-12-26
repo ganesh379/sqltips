@@ -6,6 +6,10 @@
 // adminUnpublish({ id })   removes it again
 // adminPublishMany({ ids }) / adminUnpublishMany({ ids })
 //                          the same for several posts, in ONE Hosting release
+// adminDeleteMany({ ids, urls })
+//                          deletes posts for good: anything live comes off the
+//                          site first. urls are older articles that were never
+//                          written in the admin
 // publishScheduled         every 5 minutes: puts posts whose scheduled time
 //                          has arrived on the site by themselves
 //
@@ -24,7 +28,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { applyPublish, applyUnpublish } from './lib/site-update.mjs';
+import { applyPublish, applyUnpublish, applyRemoveArticle, refreshShared, ARTICLE_URL, REGISTRY } from './lib/site-update.mjs';
 import { CATEGORIES, istIso, slugify } from './lib/render.mjs';
 import { liveIO, localIO } from './io.js';
 import { deploy } from './hosting.js';
@@ -119,11 +123,11 @@ async function commit(io, message) {
 // half-updated between them.
 // ---------------------------------------------------------------------------
 const POST_ID = /^[\w-]{6,40}$/;
-const MAX_BATCH = 25;               // one release; the function has 300s
+const MAX_BATCH = 25;               // one release; the bulk functions have 540s
 
 // Stages one post into `io` and returns what to write to Firestore once the
 // release has succeeded. Throws HttpsError when the post is not ready.
-async function stagePublish(ref, doc, io) {
+async function stagePublish(ref, doc, io, lists = true) {
   doc.blocks = readBlocks(doc);
   validate(doc);
 
@@ -156,9 +160,9 @@ async function stagePublish(ref, doc, io) {
   if (index.some(e => e.url === url) && url !== ownUrl) {
     throw new HttpsError('already-exists', `${url} is already used by another article. Change the URL slug.`);
   }
-  if (doc.publishedSlug && doc.publishedSlug !== post.slug) await applyUnpublish(io, doc.publishedSlug);
+  if (doc.publishedSlug && doc.publishedSlug !== post.slug) await applyUnpublish(io, doc.publishedSlug, { lists });
 
-  const { url: live } = await applyPublish(io, post, { shell: shell() });
+  const { url: live } = await applyPublish(io, post, { shell: shell(), lists });
   return {
     url: live, firstPublish, title: post.title,
     patch: {
@@ -170,6 +174,7 @@ async function stagePublish(ref, doc, io) {
       scheduledFor: FieldValue.delete(),
       scheduleState: FieldValue.delete(),
       scheduleError: FieldValue.delete(),
+      scheduleFailedAt: FieldValue.delete(),
     },
   };
 }
@@ -180,6 +185,7 @@ async function stagePublish(ref, doc, io) {
 async function publishIds(ids, { strict = false } = {}) {
   const io = siteIO();
   const staged = [];
+  const lists = ids.length === 1;    // several posts: rebuild the shared pages once, at the end
   const failed = [];
   for (const id of ids) {
     const ref = db.collection('posts').doc(id);
@@ -190,13 +196,14 @@ async function publishIds(ids, { strict = false } = {}) {
       continue;
     }
     try {
-      staged.push({ ref, ...(await stagePublish(ref, snap.data(), io)) });
+      staged.push({ ref, ...(await stagePublish(ref, snap.data(), io, lists)) });
     } catch (err) {
       if (strict) throw err;
       failed.push({ id, title: snap.data().title || '', error: err.message || String(err) });
     }
   }
   if (!staged.length) return { published: [], failed };
+  if (!lists) await refreshShared(io);
 
   const titles = staged.map(s => s.title);
   await commit(io, staged.length === 1
@@ -215,6 +222,7 @@ async function publishIds(ids, { strict = false } = {}) {
 async function unpublishIds(ids, { strict = false } = {}) {
   const io = siteIO();
   const done = [];
+  const gone = [];
   const failed = [];
   for (const id of ids) {
     const ref = db.collection('posts').doc(id);
@@ -230,10 +238,12 @@ async function unpublishIds(ids, { strict = false } = {}) {
       failed.push({ id, title: doc.title || '', error: 'Not published.' });
       continue;
     }
-    await applyUnpublish(io, doc.publishedSlug);
+    const { url } = await applyUnpublish(io, doc.publishedSlug, { lists: false, category: doc.publishedCategory });
+    if (url) gone.push(url);
     done.push({ ref, id, title: doc.title || doc.publishedSlug });
   }
   if (!done.length) return { unpublished: [], failed };
+  await refreshShared(io, { gone });
 
   const titles = done.map(d => d.title);
   await commit(io, done.length === 1
@@ -243,6 +253,50 @@ async function unpublishIds(ids, { strict = false } = {}) {
     await d.ref.set({ status: 'draft', dirty: false, publishedSlug: null, publishedCategory: null }, { merge: true });
   }
   return { unpublished: done.map(d => ({ id: d.id, title: d.title })), failed };
+}
+
+// Deletes posts for good, live ones included, in one release. The stored text
+// goes last, so a release that fails leaves everything as it was.
+async function deletePosts(ids, urls) {
+  const io = siteIO();
+  const gone = [], done = [], failed = [];
+  for (const id of ids) {
+    const ref = db.collection('posts').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) { done.push({ id, title: '' }); continue; }      // already deleted
+    const doc = snap.data();
+    if (doc.publishedSlug) {
+      const { url } = await applyUnpublish(io, doc.publishedSlug, { lists: false, category: doc.publishedCategory });
+      if (url) gone.push(url);
+    }
+    done.push({ ref, id, title: doc.title || 'Untitled draft', from: doc.importedFrom || '' });
+  }
+  if (urls.length) {
+    const registry = JSON.parse((await io.read(REGISTRY)) || '[]');
+    for (const url of urls) {
+      if (registry.some(p => `/posts/${p.category}/${p.slug}/` === url)) {
+        failed.push({ url, title: url, error: 'This one was written in the admin. Delete it from its own row.' });
+      } else if (!(await io.read(`${url}index.html`))) {
+        failed.push({ url, title: url, error: 'It is not on the site any more.' });
+      } else {
+        await applyRemoveArticle(io, url, { lists: false });
+        gone.push(url);
+        done.push({ url, title: url });
+      }
+    }
+  }
+  if (gone.length) {
+    await refreshShared(io, { gone });
+    await commit(io, `Delete ${gone.length} post${gone.length === 1 ? '' : 's'}: ${done.map(d => d.title).join('; ').slice(0, 300)}`);
+  }
+  for (const d of done) {
+    if (!d.ref) continue;
+    // one that came from the writing assistant leaves a note, or the admin
+    // would offer the same draft for review again
+    if (d.from) await d.ref.set({ status: 'dismissed', importedFrom: d.from, title: d.title, updatedAt: Timestamp.now() });
+    else await d.ref.delete();
+  }
+  return { deleted: done.map(({ id, url, title }) => ({ id, url, title })), failed };
 }
 
 // Checks and de-duplicates the ids a caller sent
@@ -273,14 +327,26 @@ export const adminUnpublish = onCall(async request => {
 
 // Bulk: publish or update several posts in one release. Posts that are not
 // ready are reported back by id instead of stopping the others.
-export const adminPublishMany = onCall(async request => {
+const LONG = { timeoutSeconds: 540 };
+export const adminPublishMany = onCall(LONG, async request => {
   requireAdmin(request);
   return publishIds(readIds(request));
 });
 
-export const adminUnpublishMany = onCall(async request => {
+export const adminUnpublishMany = onCall(LONG, async request => {
   requireAdmin(request);
   return unpublishIds(readIds(request));
+});
+
+export const adminDeleteMany = onCall(LONG, async request => {
+  requireAdmin(request);
+  const data = request.data || {};
+  const urls = [...new Set((Array.isArray(data.urls) ? data.urls : []).map(String))];
+  const ids = Array.isArray(data.ids) && data.ids.length ? readIds(request) : [];
+  if (!ids.length && !urls.length) throw new HttpsError('invalid-argument', 'No posts were given.');
+  if (ids.length + urls.length > MAX_BATCH) throw new HttpsError('invalid-argument', `Up to ${MAX_BATCH} posts at a time.`);
+  for (const url of urls) if (!ARTICLE_URL.test(url)) throw new HttpsError('invalid-argument', 'One of the article addresses is not valid.');
+  return deletePosts(ids, urls);
 });
 
 // ---------------------------------------------------------------------------
@@ -298,6 +364,7 @@ export const adminUnpublishMany = onCall(async request => {
 export const publishScheduled = onSchedule({
   schedule: 'every 5 minutes',
   timeZone: 'Asia/Kolkata',
+  timeoutSeconds: 540,
   retryCount: 0,                     // a failure is recorded on the post, not retried blindly
 }, async () => {
   const snap = await db.collection('posts')

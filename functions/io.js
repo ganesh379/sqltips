@@ -10,10 +10,13 @@ export function liveIO(site) {
   const changes = new Map();
   const origin = `https://${site}.web.app`;
   const stamp = Date.now();
-  return {
-    changes,
-    async read(path) {
-      if (changes.has(path)) return changes.get(path);
+  // One IO object is one release, so a page only needs downloading once
+  const seen = new Map();
+  const load = path => {
+    if (!seen.has(path)) seen.set(path, download(path));
+    return seen.get(path);
+  };
+  async function download(path) {
       const res = await fetch(`${origin}${path}?v=${stamp}`, { headers: { 'cache-control': 'no-cache' } });
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(`Could not read ${path} from the live site (HTTP ${res.status})`);
@@ -21,7 +24,10 @@ export function liveIO(site) {
       // Firebase serves 404.html with status 404, but guard against HTML fallbacks for JSON/XML anyway
       if (/\.(json|xml)$/.test(path) && text.trimStart().startsWith('<!')) return null;
       return text;
-    },
+  }
+  return {
+    changes,
+    async read(path) { return changes.has(path) ? changes.get(path) : load(path); },
     async write(path, text) { changes.set(path, text); },
     async remove(path) { changes.set(path, null); },
     async listHtml() {

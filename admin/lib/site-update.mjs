@@ -13,6 +13,9 @@ import {
 import { byNewest, coverSizes, writeLists, neighbours, refreshNav } from './lists.mjs';
 
 export const REGISTRY = '/admin-posts.json';
+// Addresses of older articles (made before the admin) that were deleted from it.
+// Kept so the next `firebase deploy` from a computer does not bring them back.
+export const REMOVED = '/removed-posts.json';
 const STOP = new Set(('a about above after again all also an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having here how if in into is it its itself just let like make many may more most much must my no nor not now of off on once only or other our out over own same see should so some such than that the their them then there these they this those through to too under until up use used using very was we were what when where which while who why will with would you your yours example examples following given get one two three first second also new value values table tables data query queries sql select from where').split(' '));
 
 function thumb(img, prefer = 768) {
@@ -139,16 +142,38 @@ export async function applyPublish(io, post, { shell, lists = true }) {
     if (x) await io.write(idx, sitemapIndexLastmod(x, post.modifiedAt || post.publishedAt));
   }
 
+  // a new post may take the address of a deleted one
+  const removed = parseJson(await io.read(REMOVED), []);
+  if (removed.includes(postUrl(post))) await io.write(REMOVED, JSON.stringify(removed.filter(u => u !== postUrl(post)), null, 1));
+
   const entry = { ...post, status: 'published' };
   await io.write(REGISTRY, JSON.stringify(registry.filter(p => p.slug !== post.slug).concat([entry]), null, 1));
   return { url: postUrl(post) };
 }
 
-export async function applyUnpublish(io, slug, { keepRegistry = false, lists = true } = {}) {
+// category: where the page is, for a post that is missing from the registry
+export async function applyUnpublish(io, slug, { keepRegistry = false, lists = true, category = null } = {}) {
   const registry = parseJson(await io.read(REGISTRY), []);
-  const post = registry.find(p => p.slug === slug);
+  const post = registry.find(p => p.slug === slug) || (category ? { slug, category } : null);
   if (!post) return { removed: false };
+  await takeDown(io, post, lists);
+  if (!keepRegistry) await io.write(REGISTRY, JSON.stringify(registry.filter(p => p.slug !== slug), null, 1));
+  return { removed: true, url: postUrl(post) };
+}
 
+export const ARTICLE_URL = /^\/posts\/([a-z0-9-]+)\/([a-z0-9-]+)\/$/;
+
+// Deletes an older article, one that was never written in the admin
+export async function applyRemoveArticle(io, url, { lists = true } = {}) {
+  const m = ARTICLE_URL.exec(url);
+  if (!m) return { removed: false };
+  await takeDown(io, { category: m[1], slug: m[2] }, lists);
+  const removed = parseJson(await io.read(REMOVED), []);
+  if (!removed.includes(url)) await io.write(REMOVED, JSON.stringify(removed.concat([url]).sort(), null, 1));
+  return { removed: true, url };
+}
+
+async function takeDown(io, post, lists) {
   await io.remove(postPath(post));
   let index = parseJson(await io.read('/search-index.json'), []);
   const around = neighbours(postUrl(post), index);
@@ -158,21 +183,35 @@ export async function applyUnpublish(io, slug, { keepRegistry = false, lists = t
   if (sm) await io.write('/post-sitemap.xml', removeSitemap(sm, post));
   if (lists) {
     await writeLists(io, index);
-    await updateSidebars(io, index.slice().sort(byNewest).slice(0, 5), null);
+    await updateSidebars(io, index.slice().sort(byNewest).slice(0, 5), null, [postUrl(post)]);
     await updateNeighbours(io, around, index);
   }
-
-  if (!keepRegistry) await io.write(REGISTRY, JSON.stringify(registry.filter(p => p.slug !== slug), null, 1));
-  return { removed: true };
 }
 
-async function updateSidebars(io, latest, skip) {
-  for (const path of await io.listHtml()) {
-    if (path === skip || path.startsWith('/admin/')) continue;
-    const html = await io.read(path);
-    if (!html || !html.includes('id="right-sidebar"')) continue;
-    const updated = sidebarLatest(html, latest);
-    if (updated !== html) await io.write(path, updated);
+// Cards and "read more" lines that point at articles which are gone
+function dropLinks(html, gone) {
+  for (const url of gone) {
+    if (!html.includes(`href="${url}"`)) continue;
+    html = html.replace(/<li><a (?:class="st-related-card" )?href="([^"]+)">(?:(?!<\/li>)[\s\S])*<\/a><\/li>\n?/g, (m, u) => (u === url ? '' : m));
+    // links inside the text keep their words
+    html = html.replace(/<a\b[^>]*?href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (m, u, text) => (u === url ? text : m));
+  }
+  return html
+    .replace(/\s*<!-- st-related -->(?:(?!<!-- \/st-related -->)[\s\S])*<ul class="st-related-list">\s*<\/ul>\s*<\/section>\s*<!-- \/st-related -->/g, '')
+    .replace(/<h3>Read more on SQL Tips<\/h3><ul class="sl-read">\s*<\/ul>/g, '');
+}
+
+async function updateSidebars(io, latest, skip, gone = []) {
+  const paths = (await io.listHtml()).filter(p => p !== skip && !p.startsWith('/admin/'));
+  // on the live site every read is a download, so take them a group at a time
+  for (let i = 0; i < paths.length; i += 16) {
+    await Promise.all(paths.slice(i, i + 16).map(async path => {
+      const html = await io.read(path);
+      if (!html) return;
+      let updated = html.includes('id="right-sidebar"') ? sidebarLatest(html, latest) : html;
+      if (gone.length) updated = dropLinks(updated, gone);
+      if (updated !== html) await io.write(path, updated);
+    }));
   }
 }
 
@@ -188,11 +227,12 @@ async function updateNeighbours(io, { prev, next }, index) {
   }
 }
 
-// Everything that depends on the whole set of posts, in one pass
-export async function refreshShared(io) {
+// Everything that depends on the whole set of posts, in one pass.
+// gone: addresses just taken down, so links to them are dropped too.
+export async function refreshShared(io, { gone = [] } = {}) {
   const index = parseJson(await io.read('/search-index.json'), []).sort(byNewest);
   const lists = await writeLists(io, index);
-  await updateSidebars(io, index.slice(0, 5), null);
+  await updateSidebars(io, index.slice(0, 5), null, gone);
   for (const e of index) {
     const path = `${e.url}index.html`;
     const html = await io.read(path);
