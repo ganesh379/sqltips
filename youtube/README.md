@@ -168,3 +168,13 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   apt.postgresql.org.sh): on 2026-12-26 it had 16.16, 14.25, 18.7 and 19.0, so "PostgreSQL 19 is at release candidate stage" was
   dropped, and the local test server already runs 16.16 (the English said 16.15, one minor behind).
 - `studio_te.sh` rewrites src/studio-te/current.tsx: commit it, or `git pull --rebase` refuses. Do not pull while a render runs.
+- Ep 13: 2,161 characters (2,215 respelled) at `TTS_PACE=1.08` gave 166.5 s, 168.7 s video: right at the limit, so stay near 2,150
+  respelled with many spelled names (P-G-D-G, P-G L-S clusters). The plain clone with `--depth 1` and a 400 s timeout worked.
+  Ep013.tsx has an install map (`Source` x 2: Ubuntu archive and PGDG, `AptBar`: the command of the moment, `Server`: cluster,
+  port, version chips and a status lamp: not installed, installed, down, online, accepting, refused) and `C3` (three chips that
+  fill the lower zone). `kit.tsx` now has the icons `pkg`, `cloud`, `term`, `power`, `wrench`. Real output: youtube/ep013/terminal.txt
+  (the test container has cluster 16/main down at start; `sudo service postgresql start`; postgres run as root prints
+  `"root" execution of the PostgreSQL server is not permitted.`; `apt-cache policy postgresql` showed 16+257build1.1 before PGDG).
+- Running apt.postgresql.org.sh (for the offline manual) changes which `postgresql` package apt offers: capture Ubuntu-archive
+  output before it.
+- Server chips in a 1000 px wide box: mono values of 5 or more characters need 44 px and a chip of 150 px or more.
