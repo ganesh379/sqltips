@@ -236,7 +236,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
 
 ## Vacuum & Maintenance
 
-- [ ] Ep 055 | 2026-12-28 | Why VACUUM Exists
+- [x] Ep 055 | 2026-12-28 | Why VACUUM Exists (posted 2026-12-28 13:00, Buffer 6b30a4b93b7750b7ea51093f)
   - Objective: Explain dead tuples from MVCC, cleanup and space reuse versus returning disk space to OS.
   - Format: Tuple lifecycle animation · Level: Intermediate
   - Hook: DELETE does not immediately remove a row from disk.

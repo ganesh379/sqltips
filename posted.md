@@ -88,3 +88,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-25 | 13:00 | Instagram | Series Ep 052 | Free Space Map and Visibility Map | reels/2026-12-25-1300 | 6b2cb0f9fbf01ead73f1b65f
 - 2026-12-26 | 13:00 | Instagram | Series Ep 053 | Relation Files, Forks and Segment Files | reels/2026-12-26-1300 | 6b2e071d2b0a871074b1c9d1
 - 2026-12-27 | 13:00 | Instagram | Series Ep 054 | Data Checksums and Page Verification | reels/2026-12-27-1300 | 6b2f53ed6a8dfd2bf714c206
+- 2026-12-28 | 13:00 | Instagram | Series Ep 055 | Why VACUUM Exists | reels/2026-12-28-1300 | 6b30a4b93b7750b7ea51093f
