@@ -101,3 +101,4 @@
 - 2026-12-24 [PostgreSQL] postgresql reindex concurrently -> _drafts/2026-12-24-postgresql-postgresql-dba-part-46-routine-maintenance.json
 - 2026-12-25 [PostgreSQL] postgresql disk full -> _drafts/2026-12-25-postgresql-postgresql-dba-part-47-disk-full-emergencies.json
 - 2026-12-26 [PostgreSQL] postgresql string_agg -> _drafts/2026-12-26-postgresql-postgresql-string-agg.json
+- 2026-12-27 [PostgreSQL] postgresql serial vs identity -> _drafts/2026-12-27-postgresql-postgresql-serial-vs-identity.json

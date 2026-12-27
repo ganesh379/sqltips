@@ -1,0 +1,1000 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL serial vs identity: Which to Use and Why",
+ "slug": "postgresql-serial-vs-identity",
+ "category": "postgresql",
+ "description": "PostgreSQL serial vs identity columns compared on PostgreSQL 18: explicit inserts, privileges, bigint changes, and how to convert serial to identity.",
+ "focusKeyword": "postgresql serial vs identity",
+ "tags": [
+  "postgresql",
+  "identity-column",
+  "serial",
+  "sequences",
+  "ddl"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-upsert-on-conflict/",
+  "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/",
+  "/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: 5.3 Identity Columns",
+   "url": "https://www.postgresql.org/docs/18/ddl-identity-columns.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 8.1 Numeric Types (8.1.4 Serial Types)",
+   "url": "https://www.postgresql.org/docs/18/datatype-numeric.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE TABLE (GENERATED AS IDENTITY, LIKE INCLUDING IDENTITY)",
+   "url": "https://www.postgresql.org/docs/18/sql-createtable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER TABLE (ADD/SET GENERATED, RESTART, DROP IDENTITY)",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: INSERT (OVERRIDING SYSTEM VALUE / USER VALUE)",
+   "url": "https://www.postgresql.org/docs/18/sql-insert.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: 9.17 Sequence Manipulation Functions",
+   "url": "https://www.postgresql.org/docs/18/functions-sequence.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER SEQUENCE (AS data_type)",
+   "url": "https://www.postgresql.org/docs/18/sql-altersequence.html"
+  },
+  {
+   "title": "PostgreSQL 17 release notes (identity columns on partitioned tables)",
+   "url": "https://www.postgresql.org/docs/release/17.0/"
+  },
+  {
+   "title": "PostgreSQL 10 release notes (identity columns added)",
+   "url": "https://www.postgresql.org/docs/release/10.0/"
+  }
+ ],
+ "reviewNotes": "Regular Sunday article (not a series part). Tested on real PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS. Documentation followed: PostgreSQL 18 docs at /docs/18/ (earlier runs found /docs/current/ now serves a newer major version). Every statement was run in the order shown in a fresh database and all outputs are real (trailing spaces in psql headers trimmed; 'psql:file:line:' prefixes removed from error lines). The filenode 16604 is from the test run; readers will see a different number. The BY DEFAULT callout (explicit payment_id 500, next generated value 1) was also run for real on a payments table but is summarised in prose rather than shown as code. 'Identity is slower than serial' FAQ answer is reasoning (both use nextval on a sequence), not a benchmark. Sandbox note: the Ubuntu archive is blocked, so postgresql-18's liburing2 dependency was met by building liburing 2.5 from source with a placeholder package; this does not affect any SQL shown. Topic overlap: the unpublished draft 'duplicate key value violates unique constraint' covers resetting sequences in depth; this article only touches that briefly. Editor check: the Oracle 12c mention for identity syntax is from general knowledge, not Oracle docs.",
+ "generatedAt": "2026-12-27T13:30:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both <code class=\"inline-code\">serial</code> and identity columns give you an auto-incrementing ID in PostgreSQL, and both use a sequence behind the scenes. The difference is in the guard rails. An identity column (<code class=\"inline-code\">GENERATED ALWAYS AS IDENTITY</code>) is the SQL-standard way, it is tied tightly to its column, and in its ALWAYS form it refuses hand-typed IDs that would push the sequence out of step with the data. <code class=\"inline-code\">serial</code> is an older PostgreSQL shortcut that creates a loose sequence plus a column default."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For new tables on PostgreSQL 10 and later, use an identity column, usually with bigint. This article shows exactly why, with every difference tested on PostgreSQL 18: explicit inserts, updates, privileges, copying tables, changing the column type, and how to convert an existing serial column to identity without rewriting the table."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What serial and identity columns are",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A <b>sequence</b> is a small database object that hands out increasing numbers. Each call to <code class=\"inline-code\">nextval()</code> returns the next number. Both features in this article are built on a sequence. What differs is how the sequence is connected to the column."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "serial is a shortcut, not a real type",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The PostgreSQL documentation describes <code class=\"inline-code\">smallserial</code>, <code class=\"inline-code\">serial</code> and <code class=\"inline-code\">bigserial</code> as \"not true types, but merely a notational convenience\". When you write <code class=\"inline-code\">order_id serial</code>, PostgreSQL runs roughly these three steps for you:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE SEQUENCE orders_order_id_seq AS integer;\nCREATE TABLE orders (\n    order_id integer NOT NULL DEFAULT nextval('orders_order_id_seq')\n);\nALTER SEQUENCE orders_order_id_seq OWNED BY orders.order_id;",
+    "caption": "What serial expands to"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "So a serial column is just an integer column with a default value. The default calls <code class=\"inline-code\">nextval()</code> on a normal sequence, and <code class=\"inline-code\">OWNED BY</code> makes sure the sequence is dropped when the column is dropped. Anything that ignores the default, such as an insert with an explicit ID, simply bypasses the sequence."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Identity is a column property",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An identity column is created with <code class=\"inline-code\">GENERATED ALWAYS AS IDENTITY</code> or <code class=\"inline-code\">GENERATED BY DEFAULT AS IDENTITY</code>. It also has an implicit sequence, but the column itself knows that it is an identity column, and PostgreSQL enforces rules around it. Identity columns were added in PostgreSQL 10 and follow the SQL standard, so the same syntax works in Oracle (12c and later), Db2 and other databases."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Feature",
+      "serial / bigserial",
+      "GENERATED ALWAYS AS IDENTITY"
+     ],
+     [
+      "SQL standard",
+      "No, PostgreSQL only",
+      "Yes"
+     ],
+     [
+      "Explicit ID in INSERT",
+      "Accepted silently",
+      "Rejected unless OVERRIDING SYSTEM VALUE"
+     ],
+     [
+      "UPDATE of the ID",
+      "Allowed",
+      "Only to DEFAULT"
+     ],
+     [
+      "Sequence privilege for app users",
+      "Needs separate USAGE grant",
+      "Not needed"
+     ],
+     [
+      "CREATE TABLE ... LIKE",
+      "Copy shares the same sequence",
+      "INCLUDING IDENTITY makes a new sequence"
+     ],
+     [
+      "Change column to bigint",
+      "Sequence stays integer",
+      "Sequence becomes bigint too"
+     ],
+     [
+      "Reset the counter",
+      "setval() on the sequence name",
+      "ALTER TABLE ... RESTART"
+     ],
+     [
+      "Gaps in numbers",
+      "Yes",
+      "Yes"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each row of this table is demonstrated below with real output."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Create a scratch database and two tables that are identical except for how the ID is generated. Run this as any user that can create tables."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders_serial (\n    order_id    serial PRIMARY KEY,\n    customer    text NOT NULL,\n    amount      numeric(10,2) NOT NULL\n);\n\nCREATE TABLE orders_identity (\n    order_id    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer    text NOT NULL,\n    amount      numeric(10,2) NOT NULL\n);\n\nINSERT INTO orders_serial (customer, amount)\nVALUES ('Asha', 1200.00), ('Ravi', 850.50);\n\nINSERT INTO orders_identity (customer, amount)\nVALUES ('Asha', 1200.00), ('Ravi', 850.50);\n\nSELECT * FROM orders_identity;",
+    "caption": "Two tables, two ways to generate IDs"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | customer | amount\n----------+----------+---------\n        1 | Asha     | 1200.00\n        2 | Ravi     |  850.50\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The serial table returns the same rows. For normal inserts that leave the ID out, the two are identical. Both columns are integer here so the comparison is fair; the best practices section explains why new tables should use <code class=\"inline-code\">bigint</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How the two look in psql",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">\\d</code> meta-command in psql shows the difference straight away."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\d orders_serial\n\\d orders_identity",
+    "caption": "Describe both tables"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                                   Table \"public.orders_serial\"\n  Column  |     Type      | Collation | Nullable |                     Default\n----------+---------------+-----------+----------+-------------------------------------------------\n order_id | integer       |           | not null | nextval('orders_serial_order_id_seq'::regclass)\n customer | text          |           | not null |\n amount   | numeric(10,2) |           | not null |\nIndexes:\n    \"orders_serial_pkey\" PRIMARY KEY, btree (order_id)\n\n                         Table \"public.orders_identity\"\n  Column  |     Type      | Collation | Nullable |           Default\n----------+---------------+-----------+----------+------------------------------\n order_id | integer       |           | not null | generated always as identity\n customer | text          |           | not null |\n amount   | numeric(10,2) |           | not null |\nIndexes:\n    \"orders_identity_pkey\" PRIMARY KEY, btree (order_id)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The serial column is an ordinary default that calls <code class=\"inline-code\">nextval()</code>. The identity column shows <code class=\"inline-code\">generated always as identity</code>. Both still have a sequence, and <code class=\"inline-code\">pg_get_serial_sequence()</code> finds it for either kind, so you never have to guess the name:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_get_serial_sequence('orders_serial', 'order_id')   AS serial_seq,\n       pg_get_serial_sequence('orders_identity', 'order_id') AS identity_seq;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "            serial_seq             |            identity_seq\n-----------------------------------+-------------------------------------\n public.orders_serial_order_id_seq | public.orders_identity_order_id_seq\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Difference 1: explicit IDs in INSERT",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the difference that matters most in real systems. Someone loads data by hand, a script copies rows from another environment, or an ORM sends an ID. Watch what each table does."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "serial accepts the value and breaks later",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders_serial (order_id, customer, amount)\nVALUES (3, 'Meena', 400.00);\n\nINSERT INTO orders_serial (customer, amount)\nVALUES ('Kiran', 99.00);",
+    "caption": "Insert ID 3 by hand, then a normal insert"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 1\nERROR:  duplicate key value violates unique constraint \"orders_serial_pkey\"\nDETAIL:  Key (order_id)=(3) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The manual insert worked, but the sequence never saw it. Its last value was still 2, so the next normal insert asked for 3 and hit the primary key. The error appears later, in a different session, for a user who did nothing wrong."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "GENERATED ALWAYS stops it at the source",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders_identity (order_id, customer, amount)\nVALUES (3, 'Meena', 400.00);",
+    "caption": "Same manual insert on the identity table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot insert a non-DEFAULT value into column \"order_id\"\nDETAIL:  Column \"order_id\" is an identity column defined as GENERATED ALWAYS.\nHINT:  Use OVERRIDING SYSTEM VALUE to override.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The mistake is caught immediately, by the person making it. When you really do need a specific ID, for example when migrating old data, you must say so with <code class=\"inline-code\">OVERRIDING SYSTEM VALUE</code>:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders_identity (order_id, customer, amount)\nOVERRIDING SYSTEM VALUE\nVALUES (3, 'Meena', 400.00);\n\nINSERT INTO orders_identity (customer, amount)\nVALUES ('Kiran', 99.00);",
+    "caption": "Deliberate override, then a normal insert"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 1\nERROR:  duplicate key value violates unique constraint \"orders_identity_pkey\"\nDETAIL:  Key (order_id)=(3) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is an important detail: the override does not move the sequence either. GENERATED ALWAYS protects you from accidental IDs, but once you override on purpose, keeping the sequence in step is your job."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Fixing the sequence after manual IDs",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For serial, set the sequence to the highest ID with <code class=\"inline-code\">setval()</code>. For identity, use <code class=\"inline-code\">ALTER TABLE ... RESTART</code>. (<code class=\"inline-code\">setval()</code> also works on an identity sequence.)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT setval(pg_get_serial_sequence('orders_serial', 'order_id'),\n              (SELECT max(order_id) FROM orders_serial));\n\nINSERT INTO orders_serial (customer, amount)\nVALUES ('Kiran', 99.00)\nRETURNING order_id;\n\nALTER TABLE orders_identity ALTER COLUMN order_id RESTART WITH 4;\n\nINSERT INTO orders_identity (customer, amount)\nVALUES ('Kiran', 99.00)\nRETURNING order_id;",
+    "caption": "Move both sequences past the highest ID"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " setval\n--------\n      3\n(1 row)\n\n order_id\n----------\n        4\n(1 row)\n\nALTER TABLE\n order_id\n----------\n        4\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The two-argument <code class=\"inline-code\">setval(seq, 3)</code> marks 3 as used, so the next value is 4. <code class=\"inline-code\">RESTART WITH 4</code> means the next value handed out is exactly 4. If the table is empty, <code class=\"inline-code\">max()</code> returns NULL and <code class=\"inline-code\">setval()</code> does nothing, so check the table first."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "GENERATED BY DEFAULT behaves like serial",
+    "text": "With <code class=\"inline-code\">GENERATED BY DEFAULT AS IDENTITY</code> an explicit value is accepted, just like serial, and the sequence is not moved. In a test, inserting <code class=\"inline-code\">payment_id</code> 500 into a BY DEFAULT table and then inserting normally returned 1, so a collision is waiting at 500. Use BY DEFAULT only when you regularly need to supply IDs, such as tables filled by replication or bulk loads."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Difference 2: updating the ID",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Primary keys should not change, and GENERATED ALWAYS enforces that."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "UPDATE orders_identity SET order_id = 50 WHERE order_id = 4;\nUPDATE orders_serial   SET order_id = 50 WHERE order_id = 4;",
+    "caption": "Try to change an ID"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  column \"order_id\" can only be updated to DEFAULT\nDETAIL:  Column \"order_id\" is an identity column defined as GENERATED ALWAYS.\nUPDATE 1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The identity table refuses; the serial table quietly changes the key. The CREATE TABLE documentation states that there is no OVERRIDING clause for UPDATE, so with GENERATED ALWAYS the only allowed value is <code class=\"inline-code\">DEFAULT</code>. With BY DEFAULT the column can be updated normally."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Difference 3: privileges for application users",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Most applications connect as a role that has only the privileges it needs (see <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">PostgreSQL DBA Part 7: Roles, Users and Privileges</a>). With serial, that role needs a grant on the sequence as well as the table, and it is easy to forget."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE app_user LOGIN;\nGRANT SELECT, INSERT ON orders_serial, orders_identity TO app_user;\n\nSET ROLE app_user;\n\nINSERT INTO orders_serial (customer, amount) VALUES ('Divya', 300.00);\n\nINSERT INTO orders_identity (customer, amount) VALUES ('Divya', 300.00)\nRETURNING order_id;\n\nRESET ROLE;",
+    "caption": "Same grants on both tables"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  permission denied for sequence orders_serial_order_id_seq\n order_id\n----------\n        5\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The serial insert fails because the default expression calls <code class=\"inline-code\">nextval()</code> on a separate object the role cannot use. The identity insert works with only the table privilege. To fix the serial table you need one more grant:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "GRANT USAGE ON SEQUENCE orders_serial_order_id_seq TO app_user;",
+    "caption": "The extra grant serial needs"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If you grant table privileges through <code class=\"inline-code\">ALTER DEFAULT PRIVILEGES</code>, remember that sequences need their own <code class=\"inline-code\">ON SEQUENCES</code> entry when you use serial."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Difference 4: copying a table with LIKE",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Developers often create an archive or staging table with <code class=\"inline-code\">CREATE TABLE ... (LIKE ...)</code>. Here serial has a trap."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE orders_serial_copy (LIKE orders_serial INCLUDING DEFAULTS);\nCREATE TABLE orders_identity_copy (LIKE orders_identity INCLUDING IDENTITY);\n\nSELECT table_name, column_default, is_identity\n  FROM information_schema.columns\n WHERE column_name = 'order_id'\n   AND table_name LIKE '%copy'\n ORDER BY table_name;",
+    "caption": "Copy both tables"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      table_name      |                 column_default                  | is_identity\n----------------------+-------------------------------------------------+-------------\n orders_identity_copy |                                                 | YES\n orders_serial_copy   | nextval('orders_serial_order_id_seq'::regclass) | NO\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The serial copy points at the <b>original</b> table's sequence, so both tables now draw numbers from one counter. The identity copy gets its own new sequence; the documentation for <code class=\"inline-code\">INCLUDING IDENTITY</code> says a new sequence is created for each identity column, separate from the old table's. The shared sequence also creates a dependency you notice later:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP TABLE orders_serial;",
+    "caption": "Try to drop the original table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot drop table orders_serial because other objects depend on it\nDETAIL:  default value for column order_id of table orders_serial_copy depends on sequence orders_serial_order_id_seq\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Here we drop the copy instead with <code class=\"inline-code\">DROP TABLE orders_serial_copy;</code> and keep the original for the next test."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Difference 5: running out of integer IDs",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A <code class=\"inline-code\">serial</code> or integer column stops at 2,147,483,647. When a busy table gets close, the usual fix is to change the column to bigint. Both tables accept the change, but the sequences behave differently."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE orders_serial   ALTER COLUMN order_id TYPE bigint;\nALTER TABLE orders_identity ALTER COLUMN order_id TYPE bigint;\n\nSELECT sequencename, data_type, max_value\n  FROM pg_sequences\n WHERE sequencename IN ('orders_serial_order_id_seq',\n                        'orders_identity_order_id_seq')\n ORDER BY sequencename;",
+    "caption": "Widen both columns to bigint"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         sequencename         | data_type |      max_value\n------------------------------+-----------+---------------------\n orders_identity_order_id_seq | bigint    | 9223372036854775807\n orders_serial_order_id_seq   | integer   |          2147483647\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The identity sequence was widened with its column. The serial sequence is a separate object, so it is still an integer sequence. To see what that means, push it to its limit:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT setval('orders_serial_order_id_seq', 2147483647);\n\nINSERT INTO orders_serial (customer, amount) VALUES ('Sunil', 75.00);",
+    "caption": "Simulate a sequence at its maximum"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   setval\n------------\n 2147483647\n(1 row)\n\nERROR:  nextval: reached maximum value of sequence \"orders_serial_order_id_seq\" (2147483647)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The column could hold far bigger numbers, but inserts still fail. The fix is to widen the sequence too:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER SEQUENCE orders_serial_order_id_seq AS bigint;\n\nINSERT INTO orders_serial (customer, amount) VALUES ('Sunil', 75.00)\nRETURNING order_id;",
+    "caption": "Change the sequence type as well"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ALTER SEQUENCE\n  order_id\n------------\n 2147483648\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The ALTER SEQUENCE documentation explains that changing the type also raises the maximum value only when the old maximum was the default for the old type, which is the case for a sequence created by serial. A quick check afterwards in <code class=\"inline-code\">pg_sequences</code> showed <code class=\"inline-code\">max_value</code> 9223372036854775807."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "Changing a column type with <code class=\"inline-code\">ALTER TABLE ... TYPE bigint</code> rewrites the whole table and its indexes while holding an ACCESS EXCLUSIVE lock, which blocks reads and writes. On a large table plan a maintenance window, or start new tables with bigint so you never need it. Lock behaviour is covered in <a href=\"/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/\">PostgreSQL DBA Part 29: Locks, Blocking and Deadlocks</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Difference 6: the sequence is protected",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With serial you can detach or drop the sequence, which removes the column default. An identity sequence cannot be removed on its own."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "ALTER TABLE orders_identity ALTER COLUMN order_id DROP DEFAULT;\nDROP SEQUENCE orders_identity_order_id_seq;",
+    "caption": "Try to remove identity the wrong way"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  column \"order_id\" of relation \"orders_identity\" is an identity column\nHINT:  Use ALTER TABLE ... ALTER COLUMN ... DROP IDENTITY instead.\nERROR:  cannot drop sequence orders_identity_order_id_seq because column order_id of table orders_identity requires it\nHINT:  You can drop column order_id of table orders_identity instead.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To change an identity column you use ALTER TABLE forms: <code class=\"inline-code\">SET GENERATED { ALWAYS | BY DEFAULT }</code>, <code class=\"inline-code\">RESTART</code>, <code class=\"inline-code\">SET INCREMENT BY ...</code> and <code class=\"inline-code\">DROP IDENTITY [ IF EXISTS ]</code>. The documentation notes that these only affect later INSERT and UPDATE commands; existing rows are not changed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How to convert a serial column to identity",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You can switch an existing serial column to identity in one short transaction. The idea: remove the old default and sequence, add identity to the same column, then move the new sequence past the highest existing ID. Here is a small legacy table to practise on:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE customers (\n    customer_id serial PRIMARY KEY,\n    full_name   text NOT NULL\n);\n\nINSERT INTO customers (full_name)\nVALUES ('Asha Rao'), ('Ravi Kumar'), ('Meena Iyer');\n\nSELECT pg_relation_filenode('customers') AS filenode_before;",
+    "caption": "A legacy serial table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " filenode_before\n-----------------\n           16604\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The filenode is the number of the file that stores the table on disk. Comparing it before and after tells us whether PostgreSQL rewrote the table. Your number will be different."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\n\nALTER TABLE customers ALTER COLUMN customer_id DROP DEFAULT;\n\nDROP SEQUENCE customers_customer_id_seq;\n\nALTER TABLE customers\n  ALTER COLUMN customer_id ADD GENERATED ALWAYS AS IDENTITY;\n\nSELECT setval(pg_get_serial_sequence('customers', 'customer_id'),\n              (SELECT max(customer_id) FROM customers));\n\nCOMMIT;\n\nSELECT pg_relation_filenode('customers') AS filenode_after;",
+    "caption": "Convert serial to identity in one transaction"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nALTER TABLE\nDROP SEQUENCE\nALTER TABLE\n setval\n--------\n      3\n(1 row)\n\nCOMMIT\n filenode_after\n----------------\n          16604\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The filenode did not change, so the table was not rewritten; only the catalog changed. The ALTER TABLE statements still take an ACCESS EXCLUSIVE lock, but only for the moment the transaction runs. Check the result:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\d customers\n\nINSERT INTO customers (full_name) VALUES ('Kiran Shah')\nRETURNING customer_id;",
+    "caption": "Verify the conversion"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                          Table \"public.customers\"\n   Column    |  Type   | Collation | Nullable |           Default\n-------------+---------+-----------+----------+------------------------------\n customer_id | integer |           | not null | generated always as identity\n full_name   | text    |           | not null |\nIndexes:\n    \"customers_pkey\" PRIMARY KEY, btree (customer_id)\n\n customer_id\n-------------\n           4\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "New rows continue from 4. If other tables use the old sequence in their defaults (for example a copy made with LIKE), <code class=\"inline-code\">DROP SEQUENCE</code> fails with a \"depends on it\" error and the transaction rolls back, which is a safe outcome. If your application inserts explicit IDs on this table, use <code class=\"inline-code\">GENERATED BY DEFAULT</code> in the conversion instead of ALWAYS."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Thinking identity guarantees unique values.</b> The documentation is explicit: an identity column is NOT NULL but does not guarantee uniqueness, because the sequence can be reset or values inserted manually. Always add <code class=\"inline-code\">PRIMARY KEY</code> or <code class=\"inline-code\">UNIQUE</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>Expecting gapless numbers.</b> Both serial and identity leave gaps. A value taken by <code class=\"inline-code\">nextval()</code> is not given back if the transaction rolls back, and <code class=\"inline-code\">INSERT ... ON CONFLICT</code> uses a value even when the row is not inserted. Never use these IDs for invoice numbers that must have no holes. See <a href=\"/posts/postgresql/postgresql-upsert-on-conflict/\">PostgreSQL Upsert with ON CONFLICT</a> for why upserts burn sequence values.",
+      "items": []
+     },
+     {
+      "content": "<b>Overriding IDs and forgetting the sequence.</b> <code class=\"inline-code\">OVERRIDING SYSTEM VALUE</code> and BY DEFAULT inserts do not move the sequence. After loading data with explicit IDs, run <code class=\"inline-code\">setval()</code> or <code class=\"inline-code\">ALTER TABLE ... RESTART</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>Widening only the column.</b> For serial, <code class=\"inline-code\">ALTER TABLE ... TYPE bigint</code> leaves the sequence at integer. Also run <code class=\"inline-code\">ALTER SEQUENCE ... AS bigint</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>Mixing up the two OVERRIDING clauses.</b> <code class=\"inline-code\">OVERRIDING USER VALUE</code> does the opposite: it ignores the supplied IDs and generates new ones. It is useful for <code class=\"inline-code\">INSERT INTO new_tbl OVERRIDING USER VALUE SELECT * FROM old_tbl</code> when you want fresh IDs.",
+      "items": []
+     },
+     {
+      "content": "<b>Using COPY to bypass ALWAYS.</b> The CREATE TABLE documentation notes that COPY always uses the values you supply, whatever the ALWAYS or BY DEFAULT setting. Reset the sequence after a COPY that includes IDs.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Best practices",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "Use <code class=\"inline-code\">bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY</code> for new tables. bigint is 8 bytes instead of 4 per value and removes the 2.1 billion ceiling.",
+      "items": []
+     },
+     {
+      "content": "Choose BY DEFAULT only when something outside the database routinely supplies IDs.",
+      "items": []
+     },
+     {
+      "content": "Always find sequence names with <code class=\"inline-code\">pg_get_serial_sequence()</code> rather than guessing them.",
+      "items": []
+     },
+     {
+      "content": "Keep serial in old tables if it works, but convert during planned maintenance when you touch the table anyway; the conversion above does not rewrite the table.",
+      "items": []
+     },
+     {
+      "content": "On PostgreSQL 17 and later, partitioned tables can have identity columns, and the partitions share the parent's identity. Before 17 that was not allowed, so older partitioning designs often used a shared sequence default instead.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Should I use serial or identity in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use identity for new tables. It is the SQL standard, it stops accidental explicit IDs (with ALWAYS), it needs no separate sequence grants, and its sequence follows the column on type changes and table copies. serial still works and is not deprecated, but it offers nothing identity does not."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between GENERATED ALWAYS and GENERATED BY DEFAULT?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "With ALWAYS, an INSERT with an explicit ID is rejected unless it says <code class=\"inline-code\">OVERRIDING SYSTEM VALUE</code>, and UPDATE can only set the column to DEFAULT. With BY DEFAULT, a supplied value simply wins, like a normal default, and the column can be updated."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between serial and bigserial?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">serial</code> (also called <code class=\"inline-code\">serial4</code>) creates an integer column with values up to 2,147,483,647. <code class=\"inline-code\">bigserial</code> (<code class=\"inline-code\">serial8</code>) creates a bigint column with values up to 9,223,372,036,854,775,807. The identity equivalents are <code class=\"inline-code\">integer GENERATED ... AS IDENTITY</code> and <code class=\"inline-code\">bigint GENERATED ... AS IDENTITY</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I reset an identity column in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Use <code class=\"inline-code\">ALTER TABLE orders ALTER COLUMN order_id RESTART WITH 1000;</code> to set the next value. <code class=\"inline-code\">TRUNCATE orders RESTART IDENTITY;</code> empties the table and resets its sequences. You can also call <code class=\"inline-code\">setval()</code> on the name returned by <code class=\"inline-code\">pg_get_serial_sequence()</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Is identity slower than serial?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No meaningful difference is expected: both get their numbers from a sequence in the same way. The choice is about correctness and maintenance, not speed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "serial is a shortcut for an integer column with a nextval() default and an owned sequence.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Identity columns are SQL standard and enforced by PostgreSQL; ALWAYS rejects explicit IDs and ID updates.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "serial needs USAGE on the sequence for application roles; identity does not.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "LIKE ... INCLUDING DEFAULTS makes a serial copy share the old sequence; INCLUDING IDENTITY creates a new one.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Widening a serial column to bigint leaves the sequence at integer; identity sequences follow the column.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Convert serial to identity with DROP DEFAULT, DROP SEQUENCE, ADD GENERATED and setval() in one transaction, without a table rewrite.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Neither gives gapless numbers or uniqueness on its own: add a primary key, and use bigint for new tables.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your table's ID column is bigint, yet inserts still fail at 2147483647. Here is why.\n\nIf the column was created as serial, its sequence is a separate object. Changing the column to bigint does not change the sequence, which stays integer and stops at 2,147,483,647.\n\nThat is one of several reasons to prefer identity columns over serial in PostgreSQL:\n\n→ GENERATED ALWAYS AS IDENTITY rejects hand-typed IDs, so the sequence cannot silently fall behind your data and cause \"duplicate key\" errors later.\n→ App roles need no extra GRANT USAGE ON SEQUENCE, unlike serial.\n→ CREATE TABLE ... LIKE with INCLUDING IDENTITY gives the copy its own sequence. A serial copy shares the original's counter.\n→ Identity sequences follow the column when you widen it to bigint.\n→ You can convert serial to identity in one short transaction (DROP DEFAULT, DROP SEQUENCE, ADD GENERATED, setval) without rewriting the table.\n\nNeither gives gapless numbers, and neither enforces uniqueness alone, so keep the primary key.\n\nDo your production tables still use serial, or have you moved to identity?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #DBA",
+  "slides": [
+   {
+    "title": "PostgreSQL serial vs identity",
+    "body": "Why new tables should use GENERATED ALWAYS AS IDENTITY"
+   },
+   {
+    "title": "serial is only a shortcut",
+    "points": [
+     "An integer column with a nextval() default",
+     "Plus a separate sequence owned by the column",
+     "Anything that skips the default skips the sequence"
+    ]
+   },
+   {
+    "title": "Identity rejects manual IDs",
+    "code": "INSERT INTO orders_identity\n  (order_id, customer, amount)\nVALUES (3, 'Meena', 400.00);\n-- ERROR: cannot insert a non-DEFAULT\n-- value into column \"order_id\"",
+    "lang": "postgresql"
+   },
+   {
+    "title": "No extra grants for app users",
+    "points": [
+     "serial: app role also needs USAGE on the sequence",
+     "Without it: permission denied for sequence",
+     "Identity: table INSERT privilege is enough"
+    ]
+   },
+   {
+    "title": "The bigint trap with serial",
+    "code": "ALTER TABLE orders_serial\n  ALTER COLUMN order_id TYPE bigint;\n-- sequence is still integer!\nALTER SEQUENCE orders_serial_order_id_seq\n  AS bigint;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Convert serial to identity",
+    "code": "BEGIN;\nALTER TABLE customers\n  ALTER customer_id DROP DEFAULT;\nDROP SEQUENCE customers_customer_id_seq;\nALTER TABLE customers ALTER customer_id\n  ADD GENERATED ALWAYS AS IDENTITY;\n-- then setval() to max(customer_id)\nCOMMIT;",
+    "lang": "postgresql"
+   }
+  ]
+ }
+}
