@@ -178,3 +178,14 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Running apt.postgresql.org.sh (for the offline manual) changes which `postgresql` package apt offers: capture Ubuntu-archive
   output before it.
 - Server chips in a 1000 px wide box: mono values of 5 or more characters need 44 px and a chip of 150 px or more.
+- Ep 14: 2,162 characters (2,210 respelled) at `TTS_PACE=1.08` gave 166.3 s, 168.4 s video. The plain clone in the prompt timed out
+  again, and `--depth 1 --filter=blob:limit=5m` hung on "fetching older history"; `git clone --filter=blob:none --single-branch
+  --branch instagram-media` (no depth) took under 2 minutes (5.9 GB checkout). Ep014.tsx has a cluster map (`CmdBar`: command of the
+  moment; `Cluster`: data directory and shared catalog tiles, three database tiles, four choice chips locale / encoding / checksums /
+  WAL segment, auth pill trust then scram-sha-256) and `Tile`, `Two` (two-line tile text). Real output: youtube/ep014/terminal.txt
+  (demo cluster: `initdb -D /var/lib/postgresql/demo -E UTF8 --locale=C.UTF-8 -k` as postgres, started with
+  `pg_ctl -D demo -o '-p 5444 -k /tmp' start`; `pg_checksums --enable` on it prints `pg_checksums: error: cluster must be shut down`;
+  Ubuntu 16/main has `Data page checksum version: 0`). For "since PostgreSQL N" claims compare `app-*.html` in postgresql-doc-(N-1)
+  and -N (apt-get download works for older majors too).
+- In `Rows`/`Row`, wrap mixed mono and text in one `<span>`, or the flex gap puts a space before a colon ("template0 : never").
+- A command bar with a `postgres=#` prompt and a 32-character query needs 31 px; the font size now counts the prompt too.
