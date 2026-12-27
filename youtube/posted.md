@@ -15,3 +15,4 @@
 | 2026-12-26 | 19:00 | 11 | PostgreSQL Configuration Files | 6b2d8c3d855b5306310ec346 |
 | 2026-12-27 | 19:00 | 12 | PostgreSQL Versions and Release Types | 6b2edc649150bd720a675807 |
 | 2026-12-28 | 19:00 | 13 | Install PostgreSQL on Linux: Packages and Service | 6b302e1a3b7750b7ea2a3f35 |
+| 2026-12-29 | 19:00 | 14 | Initialize a PostgreSQL Cluster | 6b317f484276e63d63b4da01 |
