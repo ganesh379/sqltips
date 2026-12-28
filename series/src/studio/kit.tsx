@@ -133,6 +133,7 @@ const PATHS: Record<string, string> = {
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   folder: "M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z",
   file: "M6 3h8l5 5v13H6zM14 3v5h5",
+  lock: "M6 11h12v10H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11M12 15v2",
   broom: "M20 3l-7.5 7.5M10.5 9.5l4 4M10.5 9.5L4 15l-1 6 6-1 5.5-6.5M6 17l-1.5 2.5M8.5 18L7 20.5",
 };
 export const Icon: React.FC<{ n: string; size?: number; color?: string; sw?: number; style?: React.CSSProperties }> = ({ n, size = 34, color = K.ink, sw = 1.8, style }) => (
