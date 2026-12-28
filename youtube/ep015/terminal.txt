@@ -1,0 +1,72 @@
+# Real output, local Ubuntu 24.04 test container, PostgreSQL 16.16, 2026-12-29 (youtube/ep015)
+# demo cluster: as postgres, initdb -D demo -E UTF8 --locale=C.UTF-8 -k; port = 5444 and
+# unix_socket_directories = '/tmp' added to demo/postgresql.conf; /usr/lib/postgresql/16/bin on PATH
+
+$ pg_ctl -D demo -l demo.log start
+waiting for server to start.... done
+server started
+$ pg_ctl -D demo reload
+server signaled
+$ pg_ctl -D demo -l demo.log restart
+waiting for server to shut down.... done
+server stopped
+waiting for server to start.... done
+server started
+$ pg_ctl -D demo stop -m immediate
+waiting for server to shut down.... done
+server stopped
+$ pg_ctl -D demo -l demo.log start
+waiting for server to start.... done
+server started
+-- demo.log after the immediate stop (timestamps and pids trimmed):
+LOG:  received immediate shutdown request
+LOG:  database system is shut down
+LOG:  database system was interrupted; last known up at 2026-12-29 02:23:54 IST
+LOG:  database system was not properly shut down; automatic recovery in progress
+LOG:  redo is not required
+LOG:  database system is ready to accept connections
+
+postgres=# SELECT name, context FROM pg_settings WHERE name IN ('listen_addresses','max_connections','shared_buffers','work_mem','log_min_duration_statement') ORDER BY name;
+            name            |  context
+----------------------------+------------
+ listen_addresses           | postmaster
+ log_min_duration_statement | superuser
+ max_connections            | postmaster
+ shared_buffers             | postmaster
+ work_mem                   | user
+(5 rows)
+
+postgres=# ALTER SYSTEM SET log_min_duration_statement = '500ms';
+ALTER SYSTEM
+postgres=# SELECT pg_reload_conf();
+ t
+postgres=# SHOW log_min_duration_statement;
+ 500ms
+postgres=# ALTER SYSTEM SET shared_buffers = '256MB';
+ALTER SYSTEM
+postgres=# SELECT pg_reload_conf();
+ t
+postgres=# SHOW shared_buffers;
+ 128MB
+postgres=# SELECT name FROM pg_settings WHERE pending_restart;
+ shared_buffers
+$ pg_ctl -D demo -l demo.log restart   (stop + start as above)
+postgres=# SHOW shared_buffers;
+ 256MB
+
+-- appended "work_mem = 64XB" to demo/postgresql.conf
+postgres=# SELECT pg_reload_conf();
+ t
+postgres=# SELECT name, error FROM pg_file_settings WHERE error IS NOT NULL;
+   name   |            error
+----------+------------------------------
+ work_mem | setting could not be applied
+postgres=# SHOW work_mem;
+ 4MB
+-- demo.log:
+LOG:  received SIGHUP, reloading configuration files
+LOG:  invalid value for parameter "work_mem": "64XB"
+HINT:  Valid units for this parameter are "B", "kB", "MB", "GB", and "TB".
+LOG:  configuration file "/var/lib/postgresql/demo/postgresql.conf" contains errors; unaffected changes were applied
+
+-- a session stays connected across pg_ctl reload: pg_backend_pid() 21132 before and after.
