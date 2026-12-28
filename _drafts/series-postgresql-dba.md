@@ -46,3 +46,4 @@
 - Part 45 | postgresql-dba-part-45-managing-extensions | 2026-12-23
 - Part 46 | postgresql-dba-part-46-routine-maintenance | 2026-12-24
 - Part 47 | postgresql-dba-part-47-disk-full-emergencies | 2026-12-25
+- Part 48 | postgresql-dba-part-48-troubleshooting-common-errors | 2026-12-28

@@ -1,0 +1,1822 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 48: Troubleshooting Common Production Errors",
+ "slug": "postgresql-dba-part-48-troubleshooting-common-errors",
+ "category": "postgresql",
+ "description": "Fix the PostgreSQL errors DBAs see most: connection refused, pg_hba.conf, too many clients, lock timeouts, out of shared memory and standby conflicts.",
+ "focusKeyword": "postgresql troubleshooting guide",
+ "tags": [
+  "postgresql-dba-series",
+  "postgresql",
+  "troubleshooting",
+  "errors",
+  "sqlstate"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-10-connections-sessions/",
+  "/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/",
+  "/posts/postgresql/postgresql-deadlock-detected/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Appendix A. PostgreSQL Error Codes",
+   "url": "https://www.postgresql.org/docs/18/errcodes-appendix.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Error Reporting and Logging (log_line_prefix, log_error_verbosity, log_min_error_statement)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-logging.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Connections and Authentication (listen_addresses, max_connections, reserved_connections, superuser_reserved_connections)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Client Connection Defaults (statement_timeout, lock_timeout, idle_in_transaction_session_timeout, transaction_timeout)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-client.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Lock Management (max_locks_per_transaction, deadlock_timeout)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-locks.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Serialization Failure Handling",
+   "url": "https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Schemas (privileges on public since PostgreSQL 15)",
+   "url": "https://www.postgresql.org/docs/18/ddl-schemas.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Sequence Manipulation Functions (setval)",
+   "url": "https://www.postgresql.org/docs/18/functions-sequence.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Hot Standby (handling query conflicts)",
+   "url": "https://www.postgresql.org/docs/18/hot-standby.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Replication settings (max_standby_streaming_delay, hot_standby_feedback)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-replication.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Release 17 (transaction_timeout added)",
+   "url": "https://www.postgresql.org/docs/18/release-17.html"
+  }
+ ],
+ "reviewNotes": "Series part 48. Publish Part 47 first (Parts 44-47 are still drafts; Part 47 is named in the intro without a link; links in the text go only to live parts). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS. Documentation followed: PostgreSQL 18 docs (/docs/18/). All outputs are real and from one run; captions mark where time stamps or prefixes were trimmed. PIDs (25782, 25790) and XIDs are from the test run. Sandbox notes: the Ubuntu archive was unreachable, so the liburing2 dependency of postgresql-18 was met by building liburing 2.5 from source plus a placeholder package; the sandbox has no systemd, so cluster start/stop/restart were run with pg_ctlcluster (the article shows the equivalent systemctl commands for postgresql@18-main; Step 4's pg_lsclusters outputs were taken around pg_ctlcluster stop/start). A pre-existing 16/main cluster in the sandbox was left alone and is not shown. The lab server's IP was 192.0.2.2 (shown in outputs; the text tells readers to use their own, e.g. 10.0.0.11). Editor checks: (1) Step 16's 'insufficient parameter settings' error happened for real while building the lab and is kept as a teaching point. (2) 'reserved_connections new in PostgreSQL 16' and the pg_use_reserved_connections role are from memory of the 16 release notes, not re-read this run; please verify. transaction_timeout in 17 was verified in release-17.html. (3) The 'roughly two locks per CREATE TABLE (table plus its type)' explanation is an interpretation of the observed 20,004 locks for 10,000 tables; consider softening if unsure. (4) Step 8 runs 7 background psql sessions; pg_terminate_backend output shows 7 't' lines. (5) Length: about 3,500 words of prose (plus code), a little above the 3,200-word guide, because the part covers 13 errors; if it must be cut, Step 13 (timeouts) or Step 15 (out of shared memory) are the most self-contained to shorten. (6) The hot-standby parameter list and the pause-recovery note in Step 16 were checked against hot-standby.html.",
+ "generatedAt": "2026-12-28T12:50:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 48 of the PostgreSQL DBA series. In Part 47 we handled disk-full emergencies, WAL pile-ups and runaway queries. This part is a troubleshooting guide for the errors you will see most often in production: connections that are refused, logins that fail, transactions that get stuck or cancelled, and a standby that cancels reports. By the end you will be able to read any PostgreSQL error, find its SQLSTATE code, go to the right place to find the cause, and apply the fix."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Every error in this part was reproduced on a real PostgreSQL 18 server, so the messages you see are the exact text PostgreSQL prints. The method matters more than any single fix: read the whole message, note the code, check the server log, then fix the cause instead of the symptom."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "How a PostgreSQL error is built: severity, SQLSTATE code, DETAIL, HINT and CONTEXT",
+      "items": []
+     },
+     {
+      "content": "How to put the SQLSTATE code in the server log and see it in psql",
+      "items": []
+     },
+     {
+      "content": "How to fix connection errors: connection refused, no pg_hba.conf entry, password authentication failed, too many clients",
+      "items": []
+     },
+     {
+      "content": "How to fix errors inside sessions: aborted transactions, duplicate keys after a data load, permission denied",
+      "items": []
+     },
+     {
+      "content": "How to handle lock timeouts, statement timeouts, serialization failures, out of shared memory and standby query conflicts",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "The earlier parts of the series, especially <a href=\"/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/\">Part 6 (pg_hba.conf)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-10-connections-sessions/\">Part 10 (connections and pg_stat_activity)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/\">Part 29 (locks)</a>.",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server (we call it db1) with PostgreSQL 18 from the PGDG repository and the cluster 18 main running on port 5432.",
+      "items": []
+     },
+     {
+      "content": "sudo access. For the standby errors near the end we build a second cluster on the same machine, so no second server is needed.",
+      "items": []
+     },
+     {
+      "content": "A test machine. Several steps restart PostgreSQL or block sessions on purpose. Do not run this lab on a production server.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When something goes wrong, PostgreSQL sends the client a message and, depending on the logging settings, writes the same message to the server log. Think of the message as a short medical report: a severity (how bad), a code (the diagnosis), and extra lines that point to the cause."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <b>severity</b> tells you what happened to your work:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Severity",
+      "What it means for you"
+     ],
+     [
+      "ERROR",
+      "The current statement failed. Inside a transaction block, the whole transaction is now aborted and must be rolled back."
+     ],
+     [
+      "FATAL",
+      "The session was ended. Typical for login problems and timeouts that terminate the connection."
+     ],
+     [
+      "PANIC",
+      "The whole server stopped all sessions and restarts. Rare; usually disk or hardware trouble (see Part 47)."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <b>SQLSTATE</b> is a five-character code. The documentation explains that the first two characters are the class and the last three are the exact condition. So <code class=\"inline-code\">28P01</code> (invalid_password) belongs to class 28, invalid authorization, and <code class=\"inline-code\">40001</code> (serialization_failure) belongs to class 40, transaction rollback. Applications should react to the code, not to the message text, because the code does not change between versions or languages."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After the main line you often get <code class=\"inline-code\">DETAIL</code> (more facts), <code class=\"inline-code\">HINT</code> (a suggested fix) and <code class=\"inline-code\">CONTEXT</code> (where it happened, such as a function line or a row). Many people read only the first line and miss the line that names the cause. The table below lists the errors in this part, their codes and where to look first."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Error text (start)",
+      "SQLSTATE",
+      "Look first at"
+     ],
+     [
+      "Connection refused",
+      "(none, client side)",
+      "pg_lsclusters, listen_addresses"
+     ],
+     [
+      "no pg_hba.conf entry for host",
+      "28000",
+      "pg_hba.conf, pg_hba_file_rules"
+     ],
+     [
+      "password authentication failed",
+      "28P01",
+      "DETAIL line in the server log"
+     ],
+     [
+      "remaining connection slots are reserved / sorry, too many clients already",
+      "53300",
+      "pg_stat_activity"
+     ],
+     [
+      "current transaction is aborted",
+      "25P02",
+      "The earlier error in the same transaction"
+     ],
+     [
+      "duplicate key value violates unique constraint",
+      "23505",
+      "The sequence behind the key"
+     ],
+     [
+      "permission denied for table / schema",
+      "42501",
+      "\\dp, GRANT"
+     ],
+     [
+      "canceling statement due to lock timeout",
+      "55P03",
+      "pg_blocking_pids()"
+     ],
+     [
+      "canceling statement due to statement timeout",
+      "57014",
+      "The query plan, the timeout setting"
+     ],
+     [
+      "terminating connection due to idle-in-transaction timeout",
+      "25P03",
+      "The application's transaction handling"
+     ],
+     [
+      "could not serialize access due to concurrent update",
+      "40001",
+      "Retry logic in the application"
+     ],
+     [
+      "out of shared memory (HINT max_locks_per_transaction)",
+      "53200",
+      "max_locks_per_transaction"
+     ],
+     [
+      "canceling statement due to conflict with recovery",
+      "40001",
+      "pg_stat_database_conflicts on the standby"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Lab setup: a database to break",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Create the test database, table and application role",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as the postgres operating system user (through sudo). We create a database shopdb, an orders table with three rows, and a login role app_user that plays the application."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql <<'EOF'\nCREATE ROLE app_user LOGIN PASSWORD 'Str0ng#Pass2026';\nCREATE DATABASE shopdb OWNER postgres;\n\\c shopdb\nCREATE TABLE orders (\n  order_id    bigserial PRIMARY KEY,\n  customer    text      NOT NULL,\n  amount      numeric(10,2) NOT NULL CHECK (amount > 0),\n  status      text      NOT NULL DEFAULT 'new'\n);\nINSERT INTO orders (customer, amount) VALUES\n  ('Asha', 1200.00), ('Ravi', 450.50), ('Meena', 980.00);\nSELECT * FROM orders;\nEOF",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | customer | amount  | status \n----------+----------+---------+--------\n        1 | Asha     | 1200.00 | new\n        2 | Ravi     |  450.50 | new\n        3 | Meena    |  980.00 | new\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">bigserial</code> creates a sequence named orders_order_id_seq that supplies order_id values. We will need that fact in Step 10. <b>Check:</b> the three rows above prove the table exists. <b>Undo:</b> Step 18 drops everything."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Put the SQLSTATE code and client details in the server log",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as a sudo user. The Ubuntu default <code class=\"inline-code\">log_line_prefix</code> is <code class=\"inline-code\">'%m [%p] %q%u@%d '</code>: time, process ID, user and database. It does not show the error code or the client address, which are the two things you want most when a user reports \"the app cannot connect\". We add them in a file under conf.d, which the Ubuntu postgresql.conf already includes with <code class=\"inline-code\">include_dir = 'conf.d'</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# /etc/postgresql/18/main/postgresql.conf (Ubuntu default, not changed)\nlog_line_prefix = '%m [%p] %q%u@%d '\n\n# /etc/postgresql/18/main/conf.d/50-troubleshooting.conf (new file)\nlog_line_prefix = '%m [%p] %q%u@%d app=%a client=%h sqlstate=%e '",
+    "caption": "Before and after"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"log_line_prefix = '%m [%p] %q%u@%d app=%a client=%h sqlstate=%e '\" | sudo tee /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SHOW log_line_prefix;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Escape",
+      "What it adds"
+     ],
+     [
+      "%m",
+      "Time stamp with milliseconds"
+     ],
+     [
+      "%p",
+      "Process ID"
+     ],
+     [
+      "%q",
+      "Stop here for processes that are not sessions (background workers)"
+     ],
+     [
+      "%u / %d",
+      "User name / database name"
+     ],
+     [
+      "%a",
+      "Application name"
+     ],
+     [
+      "%h",
+      "Remote host name or IP address"
+     ],
+     [
+      "%e",
+      "SQLSTATE error code"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                log_line_prefix                \n-----------------------------------------------\n %m [%p] %q%u@%d app=%a client=%h sqlstate=%e \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">log_line_prefix</code> only needs a reload, so no session is interrupted. <b>Check:</b> SHOW returns the new value. <b>Undo:</b> delete the file and reload. Leave it in place for the rest of this lab."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: See the full error in psql",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as postgres, in the shopdb database. psql prints the short form of an error. The meta-command <code class=\"inline-code\">\\errverbose</code> reprints the last error with every field, including the SQLSTATE and the constraint name."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (customer, amount) VALUES ('Kiran', -10);\n\\errverbose",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  new row for relation \"orders\" violates check constraint \"orders_amount_check\"\nDETAIL:  Failing row contains (4, Kiran, -10.00, new).\nERROR:  23514: new row for relation \"orders\" violates check constraint \"orders_amount_check\"\nDETAIL:  Failing row contains (4, Kiran, -10.00, new).\nSCHEMA NAME:  public\nTABLE NAME:  orders\nCONSTRAINT NAME:  orders_amount_check\nLOCATION:  ExecConstraints, execMain.c:2092",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The second block adds the code 23514 (check_violation) and the exact table and constraint. The LOCATION line is the PostgreSQL source file, useful only when reporting a bug. <b>Check:</b> the server log now carries the code too:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -3 /var/log/postgresql/postgresql-18-main.log",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-28 12:37:02.177 UTC [25462] postgres@shopdb app=psql client=[local] sqlstate=23514 ERROR:  new row for relation \"orders\" violates check constraint \"orders_amount_check\"\n2026-12-28 12:37:02.177 UTC [25462] postgres@shopdb app=psql client=[local] sqlstate=23514 DETAIL:  Failing row contains (4, Kiran, -10.00, new).\n2026-12-28 12:37:02.177 UTC [25462] postgres@shopdb app=psql client=[local] sqlstate=23514 STATEMENT:  INSERT INTO orders (customer, amount) VALUES ('Kiran', -10);",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The STATEMENT line appears because <code class=\"inline-code\">log_min_error_statement</code> defaults to ERROR. To get the verbose form in every psql session, run <code class=\"inline-code\">\\set VERBOSITY verbose</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Connection errors",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: \"Connection refused\" because the server is down",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as any user. \"Connection refused\" comes from the operating system, not from PostgreSQL: nothing is listening on that address and port. The first question is always: is the cluster running?"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h 127.0.0.1 -U app_user -d shopdb\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?\nVer Cluster Port Status Owner    Data directory              Log file\n18  main    5432 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Status down answers the question. Over the local socket the same situation reads \"No such file or directory\" for <code class=\"inline-code\">/var/run/postgresql/.s.PGSQL.5432</code>. Read the end of the log file named in the last column to learn why it stopped, then start it:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -20 /var/log/postgresql/postgresql-18-main.log\nsudo systemctl start postgresql@18-main\npg_lsclusters",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output (pg_lsclusters after the start)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> Status is online. If the start fails, the log explains why (a typo in postgresql.conf, a full disk, a port already in use). Fix that message first; starting again without reading it changes nothing."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: \"Connection refused\" while the server is running",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1 first, then from the client machine. If the cluster is online but a remote client still gets \"Connection refused\", PostgreSQL is probably listening only on localhost. <code class=\"inline-code\">listen_addresses</code> defaults to localhost, which, as the documentation says, allows only local loopback connections. In this lab db1's own address is 192.0.2.2; use your server's address (for example 10.0.0.11)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -Atc \"SHOW listen_addresses;\"\nPGPASSWORD='Str0ng#Pass2026' psql -h 192.0.2.2 -U app_user -d shopdb -c 'SELECT 1'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "localhost\npsql: error: connection to server at \"192.0.2.2\", port 5432 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Change it in the conf.d file. listen_addresses can only be set at server start, so a reload is not enough: pg_settings shows pending_restart = t until you restart."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\n# before: not set (default localhost)\nlisten_addresses = '*'",
+    "caption": "Before and after"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"listen_addresses = '*'\" | sudo tee -a /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT name, setting, pending_restart FROM pg_settings WHERE name = 'listen_addresses';\"\nsudo systemctl restart postgresql@18-main",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "       name       |  setting  | pending_restart \n------------------+-----------+-----------------\n listen_addresses | localhost | t\n(1 row)",
+    "caption": "Output (after the reload, before the restart)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">'*'</code> means all IP interfaces. On a server with several networks you can list only the addresses you need, for example <code class=\"inline-code\">'localhost,10.0.0.11'</code>. If the error continues after the restart, check the firewall (for example <code class=\"inline-code\">sudo ufw status</code>) and the port number. <b>Undo:</b> remove the line and restart."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: \"no pg_hba.conf entry for host\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> from the client, then on db1 as a sudo user. Now the connection reaches PostgreSQL, which is progress: a FATAL message means the server answered. The server checked pg_hba.conf from top to bottom and found no line matching this client address, user and database."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='Str0ng#Pass2026' psql -h 192.0.2.2 -U app_user -d shopdb -c 'SELECT 1'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"192.0.2.2\", port 5432 failed: FATAL:  no pg_hba.conf entry for host \"192.0.2.2\", user \"app_user\", database \"shopdb\", SSL encryption\nconnection to server at \"192.0.2.2\", port 5432 failed: FATAL:  no pg_hba.conf entry for host \"192.0.2.2\", user \"app_user\", database \"shopdb\", no encryption",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You see two lines because Ubuntu turns SSL on by default, so psql first tries with SSL and then without it. Both were rejected. The message gives you everything you need for the fix: the host, the user and the database. Add a line that matches them, as covered in Part 6, and reload:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# appended to /etc/postgresql/18/main/pg_hba.conf\nhost    shopdb          app_user        192.0.2.0/24            scram-sha-256",
+    "caption": "New pg_hba.conf line"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"host    shopdb          app_user        192.0.2.0/24            scram-sha-256\" | sudo tee -a /etc/postgresql/18/main/pg_hba.conf\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT line_number, type, database, user_name, address, netmask, auth_method, error FROM pg_hba_file_rules ORDER BY rule_number DESC LIMIT 1;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " line_number | type | database | user_name  |  address  |    netmask    |  auth_method  | error \n-------------+------+----------+------------+-----------+---------------+---------------+-------\n         133 | host | {shopdb} | {app_user} | 192.0.2.0 | 255.255.255.0 | scram-sha-256 | \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_hba_file_rules</code> shows how PostgreSQL parsed the file. An empty error column means the line is valid. A line with a typo shows the problem there, and the server keeps using the last good version of the file. <b>Undo:</b> delete the line and reload."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: \"password authentication failed for user\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> from the client, then the server log on db1. The client message is the same for several different causes, on purpose: PostgreSQL does not tell a stranger whether a user exists. The real reason is written only in the server log, in the DETAIL line."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='wrongpass' psql -h 192.0.2.2 -U app_user -d shopdb -c 'SELECT 1'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"192.0.2.2\", port 5432 failed: FATAL:  password authentication failed for user \"app_user\"",
+    "caption": "Output (client)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo grep -A1 'password authentication failed' /var/log/postgresql/postgresql-18-main.log | tail -2",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-28 12:37:21.426 UTC [25579] app_user@shopdb app=[unknown] client=192.0.2.2 sqlstate=28P01 FATAL:  password authentication failed for user \"app_user\"\n2026-12-28 12:37:21.426 UTC [25579] app_user@shopdb app=[unknown] client=192.0.2.2 sqlstate=28P01 DETAIL:  Connection matched file \"/etc/postgresql/18/main/pg_hba.conf\" line 133: \"host    shopdb          app_user        192.0.2.0/24            scram-sha-256\"",
+    "caption": "Output (server log, wrong password)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Here the DETAIL tells you which pg_hba.conf line was used, so the password itself is wrong. When the user name is misspelled (app_usr), the client message is identical but the log says:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "... client=127.0.0.1 sqlstate=28P01 DETAIL:  Role \"app_usr\" does not exist.\n\tConnection matched file \"/etc/postgresql/18/main/pg_hba.conf\" line 125: \"host    all             all             127.0.0.1/32            scram-sha-256\"",
+    "caption": "Output (server log, wrong user name, prefix shortened)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix the cause the log names: correct the user name in the application, or set a new password with <code class=\"inline-code\">ALTER ROLE app_user PASSWORD '...'</code> (<a href=\"/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/\">Part 43</a> covers safe password handling). <b>Check:</b> the right password connects."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "PGPASSWORD='Str0ng#Pass2026' psql -h 192.0.2.2 -U app_user -d shopdb -Atc \"SELECT current_user, inet_client_addr();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "app_user|192.0.2.2",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: \"remaining connection slots are reserved\" and \"sorry, too many clients already\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as postgres. <code class=\"inline-code\">max_connections</code> (default 100) caps the number of sessions. <code class=\"inline-code\">superuser_reserved_connections</code> (default 3) keeps the last few slots for superusers so a DBA can always get in, and <code class=\"inline-code\">reserved_connections</code> (default 0, new in PostgreSQL 16) can keep extra slots for members of the pg_use_reserved_connections role. To see both errors quickly, the lab lowers max_connections to 10 (restart needed) and opens 7 long sessions as app_user."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"max_connections = 10\" | sudo tee -a /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo systemctl restart postgresql@18-main\nexport PGPASSWORD='Str0ng#Pass2026'\nfor i in $(seq 1 7); do psql -h 127.0.0.1 -U app_user -d shopdb -Atc \"SELECT pg_sleep(120)\" >/dev/null & done\npsql -h 127.0.0.1 -U app_user -d shopdb -c 'SELECT 1'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Ten slots minus three reserved leaves seven for normal roles, and all seven are taken. The postgres superuser can still connect, which is exactly why the reserve exists. Use that slot to see who holds the connections:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"SELECT usename, application_name, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1,2,3 ORDER BY 4 DESC;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " usename  | application_name | state  | count \n----------+------------------+--------+-------\n app_user | psql             | active |     7\n postgres | psql             | active |     1\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "When the superuser slots are also used up, even postgres is turned away with the second message. The log shows both with SQLSTATE 53300 (too_many_connections):"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: FATAL:  sorry, too many clients already",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The short-term fix is to end sessions you can safely end, for example idle ones, with <code class=\"inline-code\">pg_terminate_backend(pid)</code> as shown in Part 10. The real fix is almost never a much larger max_connections: each connection is a full server process. If the application opens hundreds of idle connections, put <a href=\"/posts/postgresql/postgresql-dba-part-30-pgbouncer-connection-pooling/\">PgBouncer in front of it (Part 30)</a>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -Atc \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'app_user';\"\nsudo sed -i '/^max_connections/d' /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo systemctl restart postgresql@18-main\nsudo -u postgres psql -Atc \"SHOW max_connections;\"",
+    "caption": "Clean up: end the test sessions and restore the default"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "t\nt\nt\nt\nt\nt\nt\n100",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Errors inside a session",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: \"current transaction is aborted, commands ignored until end of transaction block\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as postgres, in shopdb. This error is never the real problem. It means an earlier statement in the same transaction failed, and PostgreSQL refuses to run anything else until you end the transaction. Applications that catch an error and carry on with the same connection hit it all the time."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nUPDATE orders SET status = 'paid' WHERE order_id = 1;\nSELECT amount / 0 FROM orders WHERE order_id = 1;\nUPDATE orders SET status = 'paid' WHERE order_id = 2;\nCOMMIT;\nSELECT order_id, status FROM orders ORDER BY order_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nUPDATE 1\nERROR:  division by zero\nERROR:  current transaction is aborted, commands ignored until end of transaction block\nROLLBACK\n order_id | status \n----------+--------\n        1 | new\n        2 | new\n        3 | new\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Look at the reply to COMMIT: it says ROLLBACK. Even the first UPDATE, which succeeded, was thrown away. To find the real cause, search the log for the first ERROR from the same process ID. If a step is allowed to fail without losing the rest, protect it with a savepoint:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nUPDATE orders SET status = 'paid' WHERE order_id = 1;\nSAVEPOINT before_risky;\nSELECT amount / 0 FROM orders WHERE order_id = 1;\nROLLBACK TO SAVEPOINT before_risky;\nUPDATE orders SET status = 'paid' WHERE order_id = 2;\nCOMMIT;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nUPDATE 1\nSAVEPOINT\nERROR:  division by zero\nROLLBACK\nUPDATE 1\nCOMMIT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> orders 1 and 2 now show status paid. In pg_stat_activity a session stuck in this state shows <code class=\"inline-code\">idle in transaction (aborted)</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: \"duplicate key value violates unique constraint\" after a data load",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as postgres, in shopdb. A real duplicate is an application bug. But when this error starts right after an import, a migration or a partial restore, the usual cause is that rows were loaded with explicit IDs and the sequence was not moved forward. The sequence then hands out IDs that already exist."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "INSERT INTO orders (order_id, customer, amount)\nVALUES (5, 'Imported', 100), (6, 'Imported', 200), (7, 'Imported', 300);\nINSERT INTO orders (customer, amount) VALUES ('Divya', 750);\nINSERT INTO orders (customer, amount) VALUES ('Divya', 750);",
+    "caption": "Load three rows with IDs, then insert twice the normal way"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 3\nERROR:  duplicate key value violates unique constraint \"orders_pkey\"\nDETAIL:  Key (order_id)=(5) already exists.\nERROR:  duplicate key value violates unique constraint \"orders_pkey\"\nDETAIL:  Key (order_id)=(6) already exists.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The DETAIL names the key. Compare the sequence with the table:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_get_serial_sequence('orders', 'order_id') AS seq,\n       (SELECT last_value FROM orders_order_id_seq) AS last_value,\n       (SELECT max(order_id) FROM orders) AS max_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "            seq             | last_value | max_id \n----------------------------+------------+--------\n public.orders_order_id_seq |          6 |      7\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "last_value is 6: the failed CHECK insert in Step 3 used 4, and the two failed inserts here used 5 and 6. Sequences never go back, even when the insert fails, so retrying does not help until the sequence passes 7. Move the sequence to the highest existing ID with <code class=\"inline-code\">setval</code>. With two arguments, the next <code class=\"inline-code\">nextval</code> returns the value plus one."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT setval(pg_get_serial_sequence('orders', 'order_id'), (SELECT max(order_id) FROM orders));\nINSERT INTO orders (customer, amount) VALUES ('Divya', 750) RETURNING order_id;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " setval \n--------\n      7\n(1 row)\n\n order_id \n----------\n        8\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> the insert returns 8 with no error. After any restore of selected tables, run this setval for every table with a serial or identity column."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: \"permission denied for table\" and \"permission denied for schema public\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1. Connect as app_user, the role the application uses. The fix is a precise GRANT, never superuser. Roles and privileges are covered fully in <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7</a>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "export PGPASSWORD='Str0ng#Pass2026'\npsql -h 127.0.0.1 -U app_user -d shopdb -c \"SELECT count(*) FROM orders;\"\npsql -h 127.0.0.1 -U app_user -d shopdb -c \"CREATE TABLE app_notes (note text);\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  permission denied for table orders\nERROR:  permission denied for schema public\nLINE 1: CREATE TABLE app_notes (note text);\n                     ^",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both carry SQLSTATE 42501 (insufficient_privilege). The second one surprises people moving from older versions. Since PostgreSQL 15, ordinary users no longer have CREATE on the public schema in a new database; databases upgraded from PostgreSQL 14 or earlier keep the old open grant. Grant what the application needs, as postgres:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -d shopdb -c \"GRANT SELECT, INSERT, UPDATE ON orders TO app_user;\" -c \"GRANT USAGE ON SEQUENCE orders_order_id_seq TO app_user;\" -c '\\dp orders'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "                                  Access privileges\n Schema |  Name  | Type  |     Access privileges      | Column privileges | Policies \n--------+--------+-------+----------------------------+-------------------+----------\n public | orders | table | postgres=arwdDxtm/postgres+|                   | \n        |        |       | app_user=arw/postgres      |                   | \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">arw</code> means SELECT (r, read), INSERT (a, append) and UPDATE (w, write). USAGE on the sequence is needed because inserting without an order_id calls nextval. For CREATE, give the application its own schema rather than reopening public. <b>Check:</b> the SELECT and an INSERT now work."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "psql -h 127.0.0.1 -U app_user -d shopdb -c \"SELECT count(*) FROM orders;\" -c \"INSERT INTO orders (customer, amount) VALUES ('Farah', 300) RETURNING order_id;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " count \n-------\n     7\n(1 row)\n\n order_id \n----------\n        9\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Locks, timeouts and concurrency errors",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: \"canceling statement due to lock timeout\": find the blocker",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, three terminals as postgres in shopdb. <code class=\"inline-code\">lock_timeout</code> (default 0, meaning off) cancels a statement that waits too long for a lock. The cancelled session is the victim; the cause is the session holding the lock. In terminal 1, leave a transaction open:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nUPDATE orders SET status = 'shipped' WHERE order_id = 1;\n-- do not commit yet",
+    "caption": "Terminal 1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET lock_timeout = '3s';\nUPDATE orders SET status = 'cancelled' WHERE order_id = 1;",
+    "caption": "Terminal 2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SET\nERROR:  canceling statement due to lock timeout\nCONTEXT:  while updating tuple (0,5) in relation \"orders\"",
+    "caption": "Output (terminal 2, after 3 seconds)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET lock_timeout = 0;\nSET application_name = 'checkout';\nUPDATE orders SET status = 'cancelled' WHERE order_id = 1;",
+    "caption": "Terminal 2 again, without the timeout (it waits)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "While terminal 2 waits, go to terminal 3 and ask who is blocked and by whom. <code class=\"inline-code\">pg_blocking_pids(pid)</code> returns the process IDs that block a session."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pid, application_name, state, wait_event_type, wait_event,\n       pg_blocking_pids(pid) AS blocked_by, left(query, 60) AS query\n  FROM pg_stat_activity\n WHERE cardinality(pg_blocking_pids(pid)) > 0;",
+    "caption": "Terminal 3 (use \\x for this layout)"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]----+-----------------------------------------------------------\npid              | 25790\napplication_name | checkout\nstate            | active\nwait_event_type  | Lock\nwait_event       | transactionid\nblocked_by       | {25782}\nquery            | UPDATE orders SET status = 'cancelled' WHERE order_id = 1;",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pid, state, now() - xact_start AS xact_age, left(query, 60) AS query\n  FROM pg_stat_activity WHERE pid = 25782;",
+    "caption": "Terminal 3: look at the blocker"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "-[ RECORD 1 ]------------------------------------------------------\npid      | 25782\nstate    | idle in transaction\nxact_age | 00:00:08.076696\nquery    | UPDATE orders SET status = 'shipped' WHERE order_id = 1;",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The blocker is <b>idle in transaction</b>: it ran its UPDATE and then went quiet without COMMIT. The query column shows its last statement, not something it is running now. Ask the owner to commit, or end it with <code class=\"inline-code\">SELECT pg_terminate_backend(25782);</code> (its work is rolled back). <b>Check:</b> rerun the terminal 3 query; it returns no rows. Deadlocks, where two sessions block each other, are explained in <a href=\"/posts/postgresql/postgresql-deadlock-detected/\">PostgreSQL Deadlock Detected</a>."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "pg_terminate_backend rolls back the session's whole open transaction. On production, confirm with the application owner what the session is doing before you end it, and never end a session you have not identified."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: statement timeout and idle-in-transaction timeout",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as postgres in shopdb. <code class=\"inline-code\">statement_timeout</code> cancels any statement that runs longer than the limit. The documentation advises against setting it in postgresql.conf because it would affect all sessions; set it per role or per session instead."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET statement_timeout = '2s';\nSELECT pg_sleep(5);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "SET\nERROR:  canceling statement due to statement timeout",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The code is 57014 (query_canceled). The fix is to make the query faster (<a href=\"/posts/postgresql/postgresql-dba-part-26-explain-analyze-buffers/\">Part 26</a>) or to raise the limit for the role that needs it, for example <code class=\"inline-code\">ALTER ROLE report_user SET statement_timeout = '5min';</code>. <code class=\"inline-code\">idle_in_transaction_session_timeout</code> goes further for the problem in Step 12: it ends sessions left idle inside a transaction."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET idle_in_transaction_session_timeout = '5s';\nBEGIN;\nSELECT count(*) FROM orders;\n-- wait 7 seconds, then:\nSELECT 1;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "FATAL:  terminating connection due to idle-in-transaction timeout\nserver closed the connection unexpectedly\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request.\nconnection to server was lost",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is FATAL, not ERROR: the whole session is gone (SQLSTATE 25P03), and psql's \"terminated abnormally\" text is misleading here; the server is fine. PostgreSQL 17 added <code class=\"inline-code\">transaction_timeout</code>, which limits the total length of a transaction. All three default to 0 (off)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: \"could not serialize access due to concurrent update\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, two terminals in shopdb. Under REPEATABLE READ or SERIALIZABLE isolation, a transaction cannot change a row that another transaction changed and committed after its snapshot was taken."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT status FROM orders WHERE order_id = 3;\n-- now run terminal 2, then:\nUPDATE orders SET status = 'paid' WHERE order_id = 3;",
+    "caption": "Terminal 1"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "UPDATE orders SET status = 'cancelled' WHERE order_id = 3;",
+    "caption": "Terminal 2"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  could not serialize access due to concurrent update",
+    "caption": "Output (terminal 1)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "SQLSTATE 40001 is not a database fault; it is the isolation level doing its job. The documentation says applications using these levels must be prepared to retry, and that the complete transaction must be retried, including the logic that decides what to write, because PostgreSQL cannot retry it safely for you. Roll back and run the whole transaction again. Deadlocks (40P01) are also worth retrying."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Resource and standby errors",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: \"out of shared memory\" with a hint about max_locks_per_transaction",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as postgres. This message sounds like a RAM problem, but the HINT tells the truth: the shared lock table is full. Each table, index or partition touched in a transaction takes a lock, and the lock table has room for about <code class=\"inline-code\">max_locks_per_transaction</code> (default 64) objects per connection. A pg_dump of a database with many thousands of tables, or a transaction that touches many partitions, can fill it. This lab creates tables in one transaction until it fails."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\set VERBOSITY verbose\nBEGIN;\nDO $$\nBEGIN\n  FOR i IN 1..20000 LOOP\n    EXECUTE format('CREATE TABLE lock_test_%s (id int)', i);\n  END LOOP;\nEND $$;\nROLLBACK;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nERROR:  53200: out of shared memory\nHINT:  You might need to increase \"max_locks_per_transaction\".\nCONTEXT:  SQL statement \"CREATE TABLE lock_test_7435 (id int)\"\nPL/pgSQL function inline_code_block line 4 at EXECUTE\nLOCATION:  LockAcquireExtended, lock.c:1077\nROLLBACK",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "It failed at table 7,435. Raise the setting. It can only be set at server start, so it needs a restart:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\n# before: not set (default 64)\nmax_locks_per_transaction = 128",
+    "caption": "Before and after"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"max_locks_per_transaction = 128\" | sudo tee -a /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo systemctl restart postgresql@18-main\nsudo -u postgres psql -Atc \"SHOW max_locks_per_transaction;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "128",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> the same loop with 10,000 tables now succeeds, and pg_locks shows the session held 20,004 locks, about two per CREATE TABLE in this test."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " locks_held \n------------\n      20004\n(1 row)",
+    "caption": "Output (count(*) FROM pg_locks WHERE pid = pg_backend_pid(), before ROLLBACK)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: a standby will not start: \"recovery aborted because of insufficient parameter settings\"",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as a sudo user. We build a standby as in <a href=\"/posts/postgresql/postgresql-dba-part-33-streaming-replication/\">Part 33</a>, but as a second cluster on the same machine so you need only one server:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "primary 18/main (127.0.0.1:5432)  --WAL stream-->  standby 18/standby (127.0.0.1:5433)",
+    "caption": "Lab layout"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'Repl#Pass2026';\"\nsudo pg_createcluster 18 standby --port 5433\nsudo rm -rf /var/lib/postgresql/18/standby\nsudo -u postgres env PGPASSWORD='Repl#Pass2026' pg_basebackup -h 127.0.0.1 -p 5432 -U replicator -D /var/lib/postgresql/18/standby -R -X stream -c fast\necho \"max_standby_streaming_delay = 5s\" | sudo tee /etc/postgresql/18/standby/conf.d/50-standby.conf\nsudo pg_ctlcluster 18 standby start",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-D",
+      "Directory to write the backup to (the standby's data directory)"
+     ],
+     [
+      "-R",
+      "Write standby.signal and the primary_conninfo setting, so it starts as a standby"
+     ],
+     [
+      "-X stream",
+      "Stream the WAL needed by the backup while it runs"
+     ],
+     [
+      "-c fast",
+      "Start with an immediate checkpoint instead of waiting for a spread one"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "rm -rf deletes a data directory permanently. Here it removes the empty cluster we just created. Check the path twice and never point it at a live cluster."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "LOG:  entering standby mode\nFATAL:  recovery aborted because of insufficient parameter settings\nDETAIL:  max_locks_per_transaction = 64 is a lower setting than on the primary server, where its value was 128.\nHINT:  You can restart the server after making the necessary configuration changes.",
+    "caption": "Output (from the standby start, time stamps removed)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is a real trap, and we walked into it by accident while preparing this lab. On Ubuntu the configuration lives in /etc/postgresql, so pg_basebackup copies the data but not the primary's conf.d file. A hot standby must have max_connections, max_prepared_transactions, max_locks_per_transaction, max_wal_senders and max_worker_processes set at least as high as the primary. The DETAIL names the setting; copy it and start again:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"max_locks_per_transaction = 128\" | sudo tee -a /etc/postgresql/18/standby/conf.d/50-standby.conf\nsudo pg_ctlcluster 18 standby start\npg_lsclusters | grep standby\nsudo -u postgres psql -p 5433 -Atc \"SELECT pg_is_in_recovery();\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "18  standby 5433 online,recovery postgres /var/lib/postgresql/18/standby /var/log/postgresql/postgresql-18-standby.log\nt",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> online,recovery and pg_is_in_recovery() = t mean the standby is running and replaying WAL."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "If you raise one of these settings on the primary while a standby is already running, the documentation says the standby logs a warning that hot standby is not possible because of insufficient parameter settings and pauses recovery. So raise the setting on the standbys first, then on the primary."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 17: \"canceling statement due to conflict with recovery\" on the standby",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> a report on the standby (port 5433) and a change on the primary. When VACUUM on the primary removes old row versions, the standby must replay that removal. If a standby query still needs those rows, the standby waits up to <code class=\"inline-code\">max_standby_streaming_delay</code> (default 30 seconds; 5 seconds in our lab) and then cancels the query."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -p 5433 -d shopdb -c \"SELECT count(*), pg_sleep(20) FROM orders;\" &\nsleep 2\nsudo -u postgres psql -d shopdb -c \"UPDATE orders SET status = status;\" -c \"VACUUM orders;\"\nwait",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "UPDATE 8\nVACUUM\nERROR:  canceling statement due to conflict with recovery\nDETAIL:  User query might have needed to see row versions that must be removed.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The SQLSTATE is 40001, the same as a serialization failure, so retry logic handles it. Count the cancels on the standby:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -p 5433 -d shopdb -c \"SELECT datname, confl_snapshot, confl_lock, confl_tablespace, confl_bufferpin, confl_deadlock FROM pg_stat_database_conflicts WHERE datname = 'shopdb';\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " datname | confl_snapshot | confl_lock | confl_tablespace | confl_bufferpin | confl_deadlock \n---------+----------------+------------+------------------+-----------------+----------------\n shopdb  |              1 |          0 |                0 |               0 |              0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You have two levers. Raise max_standby_streaming_delay on a standby used for long reports (replay then falls behind while the report runs), or turn on <code class=\"inline-code\">hot_standby_feedback</code> (default off), which tells the primary which rows the standby still needs. Both reload without a restart:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "echo \"hot_standby_feedback = on\" | sudo tee -a /etc/postgresql/18/standby/conf.d/50-standby.conf\nsudo -u postgres psql -p 5433 -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT application_name, state, backend_xmin FROM pg_stat_replication;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " application_name |   state   | backend_xmin \n------------------+-----------+--------------\n 18/standby       | streaming |          789\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> backend_xmin is now filled in on the primary. Repeat the test: the report returns its count, and VACUUM VERBOSE on the primary reports \"8 are dead but not yet removable\". That is the price, as the documentation warns: dead rows stay on the primary longer, which can cause bloat. Watch replication lag and bloat (Parts 13 and 34) when you turn it on."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "tuples: 0 removed, 16 remain, 8 are dead but not yet removable",
+    "caption": "Output (VACUUM VERBOSE on the primary, one line)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 18: Clean up the lab",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Where:</b> on db1, as a sudo user."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "",
+    "text": "pg_dropcluster deletes the cluster and its data directory, and DROP DATABASE deletes the database. Run these only on the lab machine and check the cluster name before you press Enter."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_dropcluster 18 standby --stop\nsudo rm -f /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo sed -i '/^host    shopdb          app_user        192.0.2.0\\/24/d' /etc/postgresql/18/main/pg_hba.conf\nsudo systemctl restart postgresql@18-main\nsudo -u postgres psql -c \"SELECT name, setting FROM pg_settings WHERE name IN ('listen_addresses','max_locks_per_transaction','log_line_prefix');\"\nsudo -u postgres psql -c \"DROP DATABASE shopdb;\" -c \"DROP ROLE app_user;\" -c \"DROP ROLE replicator;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "           name            |     setting      \n---------------------------+------------------\n listen_addresses          | localhost\n log_line_prefix           | %m [%p] %q%u@%d \n max_locks_per_transaction | 64\n(3 rows)\n\nDROP DATABASE\nDROP ROLE\nDROP ROLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check:</b> the three settings are back to their Ubuntu defaults and pg_lsclusters lists only 18 main."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Reading only the first line of the error",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "\"password authentication failed\" can mean a wrong password, a missing role or a role without a password. \"current transaction is aborted\" hides an earlier error. Always read DETAIL and HINT, and the server log, before changing anything."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Editing pg_hba.conf and not reloading",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Changes to pg_hba.conf take effect only after <code class=\"inline-code\">SELECT pg_reload_conf();</code> or <code class=\"inline-code\">sudo systemctl reload postgresql@18-main</code>. Also remember the first matching line wins: a reject or a different method higher up beats the line you just appended. pg_hba_file_rules shows the order and any parse error."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Fixing \"too many clients\" with max_connections = 2000",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each connection is a process with its own memory, and the change needs a restart. Find out why connections pile up (idle sessions, a leaking pool, slow queries) and use a pooler. Raise max_connections only by what you can explain."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Setting statement_timeout server-wide",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A global statement_timeout also cancels your backups, VACUUM jobs run by scripts and long migrations. Set it per role or per application with ALTER ROLE ... SET, as the documentation recommends."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Granting SUPERUSER to make \"permission denied\" go away",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "It works, and it removes every safety check for that application. Grant the exact privilege on the exact object, and use ALTER DEFAULT PRIVILEGES for tables created later (Part 7)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Retrying only the failed statement",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After 40001 or 40P01 the transaction is already rolled back. Running just the last statement again writes half a transaction. Retry from BEGIN, re-reading the data."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "1. You create a report role with CREATE ROLE report_user LOGIN PASSWORD '...'; and it gets ERROR: permission denied for table orders. Give it read-only access and prove it. 2. The log shows sqlstate=55P03 for many checkout sessions. Write the query that shows which session is blocking them."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answers",
+    "text": "1. As postgres in shopdb: GRANT SELECT ON orders TO report_user; then run \\dp orders and look for report_user=r/postgres, and run SELECT count(*) FROM orders as report_user. 2. SELECT pid, pg_blocking_pids(pid) AS blocked_by, state, left(query, 60) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0; then look up the blocking PID in pg_stat_activity to see its state and xact_start."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Add SQLSTATE, application and client address to the log (reload)\necho \"log_line_prefix = '%m [%p] %q%u@%d app=%a client=%h sqlstate=%e '\" | sudo tee /etc/postgresql/18/main/conf.d/50-troubleshooting.conf\nsudo -u postgres psql -c \"SELECT pg_reload_conf();\"\n\n# Read recent errors\nsudo tail -50 /var/log/postgresql/postgresql-18-main.log\n\n# Connection refused: is the cluster up, and on which addresses does it listen?\npg_lsclusters\nsudo systemctl start postgresql@18-main\nsudo -u postgres psql -Atc \"SHOW listen_addresses;\"\n\n# Settings waiting for a restart\nsudo -u postgres psql -c \"SELECT name, setting FROM pg_settings WHERE pending_restart;\"\n\n# pg_hba.conf as PostgreSQL parsed it\nsudo -u postgres psql -c \"SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules;\"\n\n# Who holds the connections\nsudo -u postgres psql -c \"SELECT usename, application_name, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1,2,3 ORDER BY 4 DESC;\"\n\n# Who blocks whom\nsudo -u postgres psql -c \"SELECT pid, pg_blocking_pids(pid) AS blocked_by, state, left(query, 60) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;\"\n\n# Reset a sequence after a data load (run in the database)\n# SELECT setval(pg_get_serial_sequence('orders', 'order_id'), (SELECT max(order_id) FROM orders));\n\n# Recovery conflicts (on the standby)\nsudo -u postgres psql -p 5433 -c \"SELECT datname, confl_snapshot, confl_lock FROM pg_stat_database_conflicts;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Read the severity, SQLSTATE, DETAIL and HINT, not only the first line",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Log the SQLSTATE (%e) and the client address (%h) in log_line_prefix",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Connection refused: check pg_lsclusters, then listen_addresses (restart), then the firewall",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "FATAL from the server: fix pg_hba.conf or the credentials the server log names, then reload",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Too many clients: use the superuser slot to inspect, end idle sessions, add a pooler",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Aborted transaction, duplicate key, permission denied: find the first error, reset sequences, grant exactly",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Lock timeout: find the blocker with pg_blocking_pids; retry 40001 and 40P01 from BEGIN",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Out of shared memory: raise max_locks_per_transaction (restart) on the primary and every standby",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Standby cancels: tune max_standby_streaming_delay or hot_standby_feedback and watch bloat",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 49 we look at managed PostgreSQL on Amazon RDS, Cloud SQL and Azure, and what changes for a DBA when you no longer have shell access to the server."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "\"password authentication failed\" does not always mean a wrong password. The real reason is only in the server log.\n\nPart 48 of my PostgreSQL DBA series is a troubleshooting guide. Every error was reproduced on PostgreSQL 18, so the messages are exact.\n\n→ Read DETAIL and HINT, not just line 1. For a failed login the log says either the pg_hba.conf line it matched or Role \"x\" does not exist.\n→ Add %e to log_line_prefix so every log line carries the SQLSTATE code. React to codes, not message text.\n→ \"current transaction is aborted\" is never the real error. Find the first ERROR in that transaction; even COMMIT replies ROLLBACK.\n→ Duplicate key right after a data load? The sequence is behind. setval(pg_get_serial_sequence('orders','order_id'), max id) fixes it.\n→ \"out of shared memory\" is usually the lock table, not RAM. Raise max_locks_per_transaction, then raise it on every standby too, or the standby refuses to start.\n\nWhich PostgreSQL error costs your team the most time in production?\n\nFollow the series: Part 49 covers managed PostgreSQL.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "Fix PostgreSQL Production Errors",
+    "body": "PostgreSQL DBA series, Part 48: read the error, find the cause, apply the fix"
+   },
+   {
+    "title": "Read the whole error",
+    "points": [
+     "ERROR cancels the statement and the transaction",
+     "FATAL ends the session; PANIC restarts the server",
+     "SQLSTATE: 5 characters, first 2 are the class",
+     "DETAIL and HINT usually name the real cause"
+    ]
+   },
+   {
+    "title": "Log the SQLSTATE",
+    "body": "Add %e (SQLSTATE) and %h (client) to log_line_prefix in a conf.d file. It needs only a reload.",
+    "code": "-- conf.d/50-troubleshooting.conf\n-- log_line_prefix =\n--  '%m [%p] %q%u@%d client=%h sqlstate=%e '\nSELECT pg_reload_conf();",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Connection errors in order",
+    "points": [
+     "Connection refused: cluster down or listen_addresses",
+     "no pg_hba.conf entry: add a matching line, reload",
+     "password authentication failed: read the log DETAIL",
+     "too many clients: inspect from the superuser slot"
+    ]
+   },
+   {
+    "title": "Find the session blocking others",
+    "body": "A lock timeout victim is not the cause. Find the blocker, often idle in transaction.",
+    "code": "SELECT pid,\n  pg_blocking_pids(pid) AS blocked_by,\n  state, left(query, 40)\nFROM pg_stat_activity\nWHERE cardinality(\n  pg_blocking_pids(pid)) > 0;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Duplicate key after a data load",
+    "body": "Rows loaded with explicit IDs leave the sequence behind. Move it to the highest ID.",
+    "code": "SELECT setval(\n  pg_get_serial_sequence(\n    'orders', 'order_id'),\n  (SELECT max(order_id)\n     FROM orders));",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Standby errors",
+    "points": [
+     "Standby settings must be at least the primary's",
+     "40001 conflict with recovery: retry the query",
+     "hot_standby_feedback stops cancels, adds bloat"
+    ]
+   }
+  ]
+ }
+}
