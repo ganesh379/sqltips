@@ -240,7 +240,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain dead tuples from MVCC, cleanup and space reuse versus returning disk space to OS.
   - Format: Tuple lifecycle animation · Level: Intermediate
   - Hook: DELETE does not immediately remove a row from disk.
-- [ ] Ep 056 | 2026-12-29 | VACUUM vs VACUUM FULL
+- [x] Ep 056 | 2026-12-29 | VACUUM vs VACUUM FULL (posted 2026-12-29 13:00, Buffer 6b31f78c31208f43e1dddc26)
   - Objective: Compare ordinary vacuum with rewrite/exclusive lock and disk-space behavior of VACUUM FULL.
   - Format: Side-by-side animation · Level: Intermediate
   - Hook: VACUUM FULL is not just a stronger VACUUM.
