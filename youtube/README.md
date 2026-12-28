@@ -189,3 +189,14 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
   and -N (apt-get download works for older majors too).
 - In `Rows`/`Row`, wrap mixed mono and text in one `<span>`, or the flex gap puts a space before a colon ("template0 : never").
 - A command bar with a `postgres=#` prompt and a 32-character query needs 31 px; the font size now counts the prompt too.
+- Ep 15: 2,183 characters (2,206 respelled) at `TTS_PACE=1.08` gave 159.1 s, 161.3 s video. The plain clone in the prompt timed out at
+  2 minutes, then worked with a 10-minute timeout. align_te.py wrote no words.json inside `studio_te.sh voice` (stderr is hidden
+  there); running `python3 studio/align_te.py ../youtube/epNNN` by itself worked: check that words.json exists after voicing.
+  Ep015.tsx has a server map (`CmdBar`; `Server`: status pill that follows the story (stopped, running, restarting, waiting,
+  shutting down, aborted, recovering), four action tiles start / stop / restart / reload, a sessions tile with 3 client dots
+  (on, rolled back, gone), a config-files tile (reread, typo), chips stop mode / shared_buffers / pending_restart) and `ModesS`
+  (three stop-mode rows). Real output: youtube/ep015/terminal.txt (demo cluster with port 5444 and socket /tmp in its
+  postgresql.conf, so `pg_ctl -D demo -l demo.log start` runs exactly as shown).
+- Ep 15 could not be scheduled on 2026-12-29: create_post for 2026-12-30 19:00 IST was refused twice with "Limit reached: You have
+  already scheduled the maximum number of posts YouTube allows in a day (0)", although that day had no post. At that time Ep 8
+  (6b2996dabbee64b4564c0763) was re-queued for 2026-12-29 06:21 IST, the same day as Ep 14 at 19:00.
