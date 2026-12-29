@@ -244,7 +244,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Compare ordinary vacuum with rewrite/exclusive lock and disk-space behavior of VACUUM FULL.
   - Format: Side-by-side animation · Level: Intermediate
   - Hook: VACUUM FULL is not just a stronger VACUUM.
-- [ ] Ep 057 | 2026-12-30 | Autovacuum: How It Decides to Run
+- [x] Ep 057 | 2026-12-30 | Autovacuum: How It Decides to Run (posted 2026-12-30 13:00, Buffer 6b334bcc28d8733306e84ddd)
   - Objective: Explain thresholds, scale factors, worker limits and table-level overrides; parameters vary by version.
   - Format: Threshold animation · Level: Intermediate
   - Hook: Who cleans your database when the DBA is asleep?
