@@ -103,3 +103,4 @@
 - 2026-12-26 [PostgreSQL] postgresql string_agg -> _drafts/2026-12-26-postgresql-postgresql-string-agg.json
 - 2026-12-27 [PostgreSQL] postgresql serial vs identity -> _drafts/2026-12-27-postgresql-postgresql-serial-vs-identity.json
 - 2026-12-28 [PostgreSQL] postgresql troubleshooting guide -> _drafts/2026-12-28-postgresql-postgresql-dba-part-48-troubleshooting-common-errors.json
+- 2026-12-29 [PostgreSQL] rds postgresql superuser -> _drafts/2026-12-29-postgresql-postgresql-dba-part-49-managed-postgresql-rds-cloud-sql-azure.json

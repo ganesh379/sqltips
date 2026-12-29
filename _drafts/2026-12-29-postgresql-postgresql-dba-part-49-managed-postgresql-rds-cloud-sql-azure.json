@@ -1,0 +1,1445 @@
+{
+  "schemaVersion": 1,
+  "title": "PostgreSQL DBA Part 49: Managed PostgreSQL (RDS, Cloud SQL, Azure)",
+  "slug": "postgresql-dba-part-49-managed-postgresql-rds-cloud-sql-azure",
+  "category": "postgresql",
+  "description": "No real superuser on RDS, Cloud SQL or Azure. Learn what a managed PostgreSQL admin role can do, how settings change, and how to migrate in.",
+  "focusKeyword": "rds postgresql superuser",
+  "tags": [
+    "postgresql-dba-series",
+    "managed-postgresql",
+    "aws-rds",
+    "cloud",
+    "roles"
+  ],
+  "related": [
+    "/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/",
+    "/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/",
+    "/posts/postgresql/postgresql-dba-part-45-managing-extensions/"
+  ],
+  "sources": [
+    {
+      "title": "PostgreSQL 18 docs: Predefined Roles",
+      "url": "https://www.postgresql.org/docs/18/predefined-roles.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: Role Attributes (CREATEROLE)",
+      "url": "https://www.postgresql.org/docs/18/role-attributes.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: pg_settings",
+      "url": "https://www.postgresql.org/docs/18/view-pg-settings.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: GRANT (ON PARAMETER)",
+      "url": "https://www.postgresql.org/docs/18/sql-grant.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: CREATE EXTENSION (trusted extensions)",
+      "url": "https://www.postgresql.org/docs/18/sql-createextension.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: pg_restore",
+      "url": "https://www.postgresql.org/docs/18/app-pgrestore.html"
+    },
+    {
+      "title": "PostgreSQL 18 docs: pg_dumpall",
+      "url": "https://www.postgresql.org/docs/18/app-pg-dumpall.html"
+    },
+    {
+      "title": "PostgreSQL release notes 16 (CREATEROLE changes)",
+      "url": "https://www.postgresql.org/docs/18/release-16.html"
+    },
+    {
+      "title": "PostgreSQL release notes 15 (GRANT ON PARAMETER)",
+      "url": "https://www.postgresql.org/docs/18/release-15.html"
+    },
+    {
+      "title": "AWS: Understanding the rds_superuser role (via search results; site unreachable)",
+      "url": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Appendix.PostgreSQL.CommonDBATasks.Roles.rds_superuser.html"
+    },
+    {
+      "title": "AWS: Backup retention period (via search results)",
+      "url": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithAutomatedBackups.BackupRetention.html"
+    },
+    {
+      "title": "Google Cloud SQL: About PostgreSQL users and roles (via search results)",
+      "url": "https://cloud.google.com/sql/docs/postgres/users"
+    },
+    {
+      "title": "Google Cloud SQL: Configure database flags (via search results)",
+      "url": "https://cloud.google.com/sql/docs/postgres/flags"
+    },
+    {
+      "title": "Azure: Extensions in flexible server (via search results)",
+      "url": "https://learn.microsoft.com/azure/postgresql/flexible-server/concepts-extensions"
+    },
+    {
+      "title": "Azure: az postgres flexible-server parameter (via search results)",
+      "url": "https://learn.microsoft.com/cli/azure/postgres/flexible-server/parameter"
+    },
+    {
+      "title": "Azure: Backup and restore in flexible server (via search results)",
+      "url": "https://learn.microsoft.com/en-us/azure/postgresql/backup-restore/concepts-backup-restore"
+    }
+  ],
+  "reviewNotes": "Series part 49. Publish Part 48 first (Parts 46-48 are still drafts; Part 48 is named in the intro without a link). TESTED ON REAL PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS; documentation followed: PostgreSQL 18 (/docs/18/; note /docs/current/ now serves the PostgreSQL 19 docs, so /docs/18/ URLs were used). Every PostgreSQL output (Steps 1-8, 10-15) is real and from this run. Sandbox notes: the Ubuntu archive was unreachable, so the liburing2 dependency of postgresql-18 was met by building liburing 2.5 from source plus a placeholder package; no systemd in the sandbox; a pre-existing, stopped 16/main cluster is left out of the pg_lsclusters outputs (captions say so). PIDs and the dump file date are from the test run. Order of the run: app_user was first created by postgres (which produced the Step 4 'Only roles with the CREATEROLE attribute and the ADMIN option' error) and the Step 5 terminate test ran against that role; app_user was then dropped and recreated by cloudadmin with the Step 4 statements. Outputs are identical either way. Step 14: the pg_dumpall file also contained \\restrict/\\unrestrict lines (new in recent minor releases) which are not shown. CLOUD FACTS NOT TESTED AND VENDOR DOCS UNREACHABLE: docs.aws.amazon.com, cloud.google.com and learn.microsoft.com could not be reached from the sandbox (DNS blocked), so cloud facts come from web-search summaries of those official pages and must be checked: (1) rds_superuser membership of the master user and 'not a true superuser'; (2) RDS default parameter groups cannot be edited; static vs dynamic and ApplyMethod immediate/pending-reboot; (3) the parameter group family name 'postgres18' (confirm RDS offers it); (4) RDS backup retention 0-35 days, 0 disables, PITR creates a new instance; (5) Cloud SQL: built-in users get cloudsqlsuperuser, no superuser attribute, --database-flags overwrites all flags and flag changes can restart; (6) Azure: azure_pg_admin, azure.extensions allowlist and the exact error text, backup retention 7 (default) to 35 days, 'parameter set' without --value resets to default; (7) the claim that managed admin roles can install some untrusted extensions from the provider's list. The Step 9 cloud commands were not run (no cloud account); only the SHOW output is captioned '(expected output)'. pg_maintain is noted as new in PostgreSQL 17 from memory (release-16 does not mention it); please verify in release-17.html.",
+  "generatedAt": "2026-12-29T13:30:00Z",
+  "blocks": [
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This is Part 49 of the PostgreSQL DBA series. In Part 48 we worked through the errors you meet most often in production. This part is about managed PostgreSQL: Amazon RDS for PostgreSQL, Google Cloud SQL for PostgreSQL and Azure Database for PostgreSQL flexible server. The short answer to the question most people search for is that <b>on RDS you never get a real superuser</b>. The admin account you receive is a member of <code class=\"inline-code\">rds_superuser</code>, a role with a limited set of extra powers, and the same is true of <code class=\"inline-code\">cloudsqlsuperuser</code> on Cloud SQL and <code class=\"inline-code\">azure_pg_admin</code> on Azure."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "By the end of this part you will know which of your DBA jobs the cloud provider takes over, which stay with you, and how your daily commands change when you have no shell, no <code class=\"inline-code\">postgresql.conf</code> and no superuser. You will also build a small lab on your own Ubuntu server that behaves like a managed admin account, so you can see the real errors before you meet them in the cloud, and you will move a database into a managed-style target with <code class=\"inline-code\">pg_dump</code> and <code class=\"inline-code\">pg_restore</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "What you will learn",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "Which DBA tasks a managed service does for you, and which you still own",
+            "items": []
+          },
+          {
+            "content": "Why the managed admin account is not a superuser, and what it can and cannot do",
+            "items": []
+          },
+          {
+            "content": "How to change server settings without postgresql.conf: parameter groups, database flags and server parameters",
+            "items": []
+          },
+          {
+            "content": "How to tell from pg_settings whether a change needs a restart",
+            "items": []
+          },
+          {
+            "content": "How to move a database into a managed service with pg_dump, pg_restore and pg_dumpall, and avoid the ownership and role errors",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Prerequisites",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "The earlier parts of the series, especially <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7 (roles and privileges)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-5-postgresql-conf-basics/\">Part 5 (postgresql.conf and pg_settings)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/\">Part 17 (pg_dump and pg_restore)</a>.",
+            "items": []
+          },
+          {
+            "content": "One Ubuntu server (db1) with PostgreSQL 18 from the PGDG repository and the cluster 18 main on port 5432. In the migration section we create a second cluster, 18 cloud on port 5434, on the same machine. It plays the part of the managed instance.",
+            "items": []
+          },
+          {
+            "content": "sudo access on db1. A cloud account is not needed for the lab. The cloud CLI commands are shown for reference, so you can run them later on a test instance.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "How it works",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A <b>managed PostgreSQL service</b> is PostgreSQL that a cloud provider installs and runs for you. You get a host name, a port and an admin login. You do not get the server itself: no SSH, no Ubuntu user called postgres, no access to the data directory. The provider runs the operating system, the PostgreSQL binaries and the storage underneath."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Think of it like renting a furnished flat instead of owning a house. You still decide what goes on in every room (tables, indexes, roles, queries), but you cannot knock down walls or rewire the building (the operating system, the data files, the configuration files). For the big jobs you call the landlord, and here the landlord is the provider's console or command line tool."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This split is usually called the <b>shared responsibility model</b>. The table maps the work from Parts 1 to 48 to who does it on a managed service."
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "DBA task",
+            "Self-managed (this series)",
+            "Managed service"
+          ],
+          [
+            "Install, OS patching, minor upgrades",
+            "You (Part 2, Part 44)",
+            "Provider, in a maintenance window you choose"
+          ],
+          [
+            "postgresql.conf, pg_hba.conf",
+            "You edit the files (Parts 5 and 6)",
+            "Provider console or CLI; pg_hba.conf is replaced by network rules"
+          ],
+          [
+            "Physical backups, WAL archiving, PITR",
+            "You (Parts 18 to 22)",
+            "Provider: automated backups and restore to a point in time"
+          ],
+          [
+            "Standby servers and failover",
+            "You (Parts 33 to 38)",
+            "Provider: high-availability option and read replicas"
+          ],
+          [
+            "Server log files",
+            "You read /var/log/postgresql",
+            "Provider console or log service"
+          ],
+          [
+            "Schema design, indexes, query tuning",
+            "You",
+            "You"
+          ],
+          [
+            "Roles, privileges, row-level security",
+            "You",
+            "You, without a superuser"
+          ],
+          [
+            "VACUUM health, bloat, statistics",
+            "You",
+            "You (autovacuum still runs, and you still tune it)"
+          ],
+          [
+            "Logical dumps and restore drills",
+            "You",
+            "You: provider backups do not replace your own tested dumps"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Your application connects the same way as before. Only the host name changes, and almost every provider expects TLS (Part 40):"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "app server (10.0.0.21)  --TLS, port 5432-->  managed endpoint (shop-db.<provider-host-name>)\n                                                  |\n                                     provider-run primary + standby + backups\n                                     (no SSH, no PGDATA, no superuser for you)",
+        "caption": "How an application reaches a managed instance"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Each provider uses its own names for the same ideas. These are the names you will meet in their consoles and documentation:"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Idea",
+            "Amazon RDS for PostgreSQL",
+            "Google Cloud SQL",
+            "Azure flexible server"
+          ],
+          [
+            "Your admin role",
+            "rds_superuser (the master user is a member)",
+            "cloudsqlsuperuser",
+            "azure_pg_admin"
+          ],
+          [
+            "Where settings live",
+            "DB parameter group",
+            "Database flags",
+            "Server parameters"
+          ],
+          [
+            "Who may connect",
+            "Security groups (network firewall)",
+            "Authorized networks, private IP",
+            "Firewall rules, private access"
+          ],
+          [
+            "Extensions you may install",
+            "The provider's supported list",
+            "The provider's supported list",
+            "Only those allow-listed in azure.extensions"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The rest of this part teaches the one difference that changes most of your commands: you are never a superuser. We build that situation on db1 so that every output below is real."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Lab: build a managed-style admin role",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A managed admin role is an ordinary PostgreSQL role with a few extra attributes and memberships of <b>predefined roles</b>. Predefined roles are built-in roles such as <code class=\"inline-code\">pg_monitor</code> that carry one specific power each, so a provider can hand out exactly the powers it wants. We create a role called cloudadmin with the same kind of setup."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 1: Create a test database, a table and the admin role",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On db1, as the postgres OS user, open psql (<code class=\"inline-code\">sudo -u postgres psql</code>) and run:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE DATABASE shop;\n\\c shop\nCREATE TABLE orders (\n    order_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n    customer   text NOT NULL,\n    amount     numeric(10,2) NOT NULL,\n    created_at timestamptz NOT NULL DEFAULT now()\n);\nINSERT INTO orders (customer, amount)\nVALUES ('Asha', 1200.00), ('Ravi', 450.50), ('Meena', 3299.99);\n\nCREATE ROLE cloudadmin LOGIN PASSWORD 'Lab-Only-Pass-1' CREATEDB CREATEROLE;\nGRANT pg_monitor, pg_signal_backend, pg_maintain TO cloudadmin WITH ADMIN OPTION;\nALTER DATABASE shop OWNER TO cloudadmin;\nALTER TABLE orders OWNER TO cloudadmin;",
+        "caption": "On db1, as postgres: lab database and a managed-style admin role"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Option",
+            "What it does"
+          ],
+          [
+            "LOGIN PASSWORD",
+            "The role can log in, with a password (scram-sha-256 hash, Part 6)"
+          ],
+          [
+            "CREATEDB",
+            "The role can create databases"
+          ],
+          [
+            "CREATEROLE",
+            "The role can create roles, and alter or drop the roles it has ADMIN option on"
+          ],
+          [
+            "pg_monitor",
+            "Read all monitoring views and settings (it contains pg_read_all_settings, pg_read_all_stats and pg_stat_scan_tables)"
+          ],
+          [
+            "pg_signal_backend",
+            "Cancel queries and terminate sessions of other roles, but not of superusers"
+          ],
+          [
+            "pg_maintain",
+            "Run VACUUM, ANALYZE, CLUSTER, REFRESH MATERIALIZED VIEW, REINDEX and LOCK TABLE on all tables (new in PostgreSQL 17)"
+          ],
+          [
+            "WITH ADMIN OPTION",
+            "cloudadmin may grant these roles on to other roles"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE DATABASE\nYou are now connected to database \"shop\" as user \"postgres\".\nCREATE TABLE\nINSERT 0 3\nCREATE ROLE\nGRANT ROLE\nALTER DATABASE\nALTER TABLE",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Every statement succeeded. The password is a lab value; never put a real password in a script."
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "note",
+        "title": "This is a model, not a copy",
+        "text": "Each provider decides the exact attributes and memberships of its admin role, and they change between versions. Our cloudadmin shows the idea, not any provider's exact list. On a real instance, run the checks in Step 2 to see what your admin role actually has."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 2: Check what the role really is",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On db1, as postgres, in the shop database. Run the same two queries on any managed instance to see what your own admin login can do:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls\n  FROM pg_roles\n WHERE rolname = 'cloudadmin';\n\nSELECT r.rolname AS member_of\n  FROM pg_auth_members m\n  JOIN pg_roles r ON r.oid = m.roleid\n  JOIN pg_roles u ON u.oid = m.member\n WHERE u.rolname = 'cloudadmin'\n ORDER BY 1;",
+        "caption": "Attributes and role memberships of the admin role"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "  rolname   | rolsuper | rolcreaterole | rolcreatedb | rolreplication | rolbypassrls\n------------+----------+---------------+-------------+----------------+--------------\n cloudadmin | f        | t             | t           | f              | f\n(1 row)\n\n     member_of\n-------------------\n pg_maintain\n pg_monitor\n pg_signal_backend\n(3 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "rolsuper is f (false). That single column explains most of what follows. On a managed instance the second query also lists the provider's own role, for example rds_superuser on RDS."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "What the admin role cannot do",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 3: Try the superuser-only jobs",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On db1, connect over TCP as cloudadmin, the way you would connect to a cloud endpoint: <code class=\"inline-code\">psql -h 127.0.0.1 -U cloudadmin -d shop</code>. Then run these one at a time:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT current_user, current_setting('is_superuser') AS is_superuser;\nALTER SYSTEM SET work_mem = '64MB';\nSELECT pg_read_file('postgresql.auto.conf');\nCOPY orders FROM '/etc/passwd';\nCOPY orders TO PROGRAM 'cat > /tmp/orders.txt';\nCREATE EXTENSION file_fdw;",
+        "caption": "On db1, as cloudadmin: commands a self-managed DBA uses every day"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " current_user | is_superuser\n--------------+--------------\n cloudadmin   | off\n(1 row)\n\nERROR:  permission denied to set parameter \"work_mem\"\nERROR:  permission denied for function pg_read_file\nERROR:  permission denied to COPY from a file\nDETAIL:  Only roles with privileges of the \"pg_read_server_files\" role may COPY from a file.\nHINT:  Anyone can COPY to stdout or from stdin. psql's \\copy command also works for anyone.\nERROR:  permission denied to COPY to or from an external program\nDETAIL:  Only roles with privileges of the \"pg_execute_server_program\" role may COPY to or from an external program.\nHINT:  Anyone can COPY to stdout or from stdin. psql's \\copy command also works for anyone.\nERROR:  permission denied to create extension \"file_fdw\"\nHINT:  Must be superuser to create this extension.",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Each error closes a door to the server machine. <code class=\"inline-code\">ALTER SYSTEM</code> writes to a file in the data directory, <code class=\"inline-code\">pg_read_file</code> and <code class=\"inline-code\">COPY ... FROM 'file'</code> read server files, and <code class=\"inline-code\">COPY ... PROGRAM</code> runs a shell command as the postgres OS user. The documentation warns that the roles behind these powers (pg_read_server_files, pg_write_server_files, pg_execute_server_program) could be used to gain superuser-level access, which is exactly why a provider keeps them for itself."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The HINT gives the replacement you will use on every managed service: psql's <code class=\"inline-code\">\\copy</code>. It reads or writes the file on <i>your</i> machine and sends the rows over the connection, so no server file access is needed."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "What the admin role can still do",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 4: Manage application roles the managed way",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On db1, as cloudadmin, in shop:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE ROLE app_user LOGIN PASSWORD 'Lab-Only-Pass-2';\nGRANT SELECT ON orders TO app_user;\nALTER ROLE app_user SET statement_timeout = '30s';",
+        "caption": "Create an application role as the non-superuser admin"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE ROLE\nGRANT\nALTER ROLE",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "This works because cloudadmin created app_user. Since PostgreSQL 16, a CREATEROLE user can alter and drop only the roles it has ADMIN option on, and it gets that option automatically on roles it creates. If app_user had been created by postgres instead, the same ALTER ROLE fails:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  permission denied to alter role\nDETAIL:  Only roles with the CREATEROLE attribute and the ADMIN option on role \"app_user\" may alter this role.",
+        "caption": "Output when app_user was created by another role"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On a managed instance this is common after a migration. If a role was created by a provider tool or by a different admin login, connect as the role that created it, or ask that role to grant you ADMIN option on it."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 5: See and stop other sessions",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Most daily DBA work does not need a superuser. In a second terminal on db1, start a long query as app_user: <code class=\"inline-code\">psql -h 127.0.0.1 -U app_user -d shop -c \"SELECT pg_sleep(60), count(*) FROM orders;\"</code>. Then, in your cloudadmin session:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT pid, usename, state, left(query, 40) AS query\n  FROM pg_stat_activity\n WHERE usename = 'app_user';\n\nSELECT pg_terminate_backend(pid)\n  FROM pg_stat_activity\n WHERE usename = 'app_user';",
+        "caption": "On db1, as cloudadmin: find and terminate a session (Part 10)"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "  pid  | usename  | state  |                  query\n-------+----------+--------+------------------------------------------\n 30287 | app_user | active | SELECT pg_sleep(60), count(*) FROM order\n(1 row)\n\n pg_terminate_backend\n----------------------\n t\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Without pg_read_all_stats (part of pg_monitor), the query column of other users' sessions would be hidden. Without pg_signal_backend, the terminate call would fail. The session in the second terminal printed:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "FATAL:  terminating connection due to administrator command\nSSL connection has been closed unexpectedly\nconnection to server was lost",
+        "caption": "Output in the second terminal"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "pg_signal_backend cannot signal sessions owned by a superuser. On a managed service the provider's own internal sessions are protected the same way, so you can stop application sessions but not the provider's."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 6: Install a trusted extension",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "CREATE EXTENSION pgcrypto;\nSELECT extname, extversion FROM pg_extension ORDER BY 1;",
+        "caption": "On db1, as cloudadmin, in shop"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE EXTENSION\n extname  | extversion\n----------+------------\n pgcrypto | 1.4\n plpgsql  | 1.0\n(2 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "file_fdw failed in Step 3 but pgcrypto works. The difference is that pgcrypto is marked <b>trusted</b> in its control file, and the documentation says a trusted extension can be installed by any user who has CREATE privilege on the current database. Managed services go one step further: they ship a fixed list of supported extensions, and their admin role can install some untrusted ones from that list too. You cannot add your own extension files, because you cannot copy files to the server. Check the provider's list before you plan a migration that depends on an extension (Part 45 covers extensions in general)."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Changing server settings without postgresql.conf",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On a managed service you cannot edit <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code> or run ALTER SYSTEM. Settings are split into two groups: those you set yourself with SQL, and those you change through the provider."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 7: Set what you can with SQL",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Settings whose context is user can be set per database or per role, and that works on every managed service. On db1, as cloudadmin, in shop:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "ALTER DATABASE shop SET work_mem = '32MB';\n\nSELECT coalesce(r.rolname, '(all roles)') AS role, d.datname, s.setconfig\n  FROM pg_db_role_setting s\n  LEFT JOIN pg_roles r ON r.oid = s.setrole\n  LEFT JOIN pg_database d ON d.oid = s.setdatabase\n ORDER BY 1;",
+        "caption": "Per-database and per-role settings"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ALTER DATABASE\n    role     | datname |        setconfig\n-------------+---------+-------------------------\n (all roles) | shop    | {work_mem=32MB}\n app_user    |         | {statement_timeout=30s}\n(2 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "New sessions pick these up. To verify, connect as app_user (<code class=\"inline-code\">psql -h 127.0.0.1 -U app_user -d shop</code>) and run <code class=\"inline-code\">SHOW work_mem;</code> and <code class=\"inline-code\">SHOW statement_timeout;</code>:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " work_mem\n----------\n 32MB\n(1 row)\n\n statement_timeout\n-------------------\n 30s\n(1 row)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "To undo: <code class=\"inline-code\">ALTER DATABASE shop RESET work_mem;</code> and <code class=\"inline-code\">ALTER ROLE app_user RESET statement_timeout;</code>."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 8: Find out which settings need the provider, and which need a restart",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The context column of pg_settings tells you who can change a setting and when it takes effect. Read it before you open the provider console:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SELECT name, setting, unit, context, source\n  FROM pg_settings\n WHERE name IN ('shared_buffers', 'max_connections', 'work_mem',\n                'log_min_duration_statement', 'shared_preload_libraries')\n ORDER BY context, name;",
+        "caption": "On db1, as cloudadmin"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "            name            | setting | unit |  context   |       source\n----------------------------+---------+------+------------+--------------------\n max_connections            | 100     |      | postmaster | configuration file\n shared_buffers             | 16384   | 8kB  | postmaster | configuration file\n shared_preload_libraries   |         |      | postmaster | default\n log_min_duration_statement | -1      | ms   | superuser  | default\n work_mem                   | 32768   | kB   | user       | database\n(5 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "context",
+            "Meaning (from the pg_settings documentation)",
+            "On a managed service"
+          ],
+          [
+            "postmaster",
+            "Applied only at server start, so any change requires a restart",
+            "Change through the provider; the instance must reboot"
+          ],
+          [
+            "sighup",
+            "Changed in postgresql.conf and applied on reload, no restart",
+            "Change through the provider; applied without a reboot"
+          ],
+          [
+            "superuser",
+            "Can be SET in a session only by superusers and roles with the SET privilege on it",
+            "Change through the provider (Step 9)"
+          ],
+          [
+            "user",
+            "Any user can SET it for their session",
+            "ALTER DATABASE / ALTER ROLE ... SET, as in Step 7"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "source = database shows that work_mem came from our ALTER DATABASE. log_min_duration_statement (the slow-query log from Part 23) has context superuser, so cloudadmin cannot set it:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "postgresql",
+        "code": "SET log_min_duration_statement = 500;",
+        "caption": "On db1, as cloudadmin"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "ERROR:  permission denied to set parameter \"log_min_duration_statement\"",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On a self-managed server a superuser could allow this with <code class=\"inline-code\">GRANT SET ON PARAMETER log_min_duration_statement TO cloudadmin;</code> (parameter privileges are new since PostgreSQL 15). On a managed service you set it for the whole instance through the provider instead."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 9: Change an instance setting through the provider",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On your workstation, with the provider's command line tool installed and logged in. Each provider keeps settings in its own object. The commands below set the slow-query threshold to 500 ms; the names shop-pg18, shop-db and shop-rg are examples."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "# Amazon RDS: settings live in a DB parameter group.\n# The default group cannot be edited, so create a custom one and attach it to the instance.\naws rds create-db-parameter-group \\\n    --db-parameter-group-name shop-pg18 \\\n    --db-parameter-group-family postgres18 \\\n    --description \"shop settings\"\naws rds modify-db-parameter-group \\\n    --db-parameter-group-name shop-pg18 \\\n    --parameters \"ParameterName=log_min_duration_statement,ParameterValue=500,ApplyMethod=immediate\"\n\n# Google Cloud SQL: settings are database flags.\ngcloud sql instances patch shop-db --database-flags=log_min_duration_statement=500\n\n# Azure flexible server: settings are server parameters.\naz postgres flexible-server parameter set \\\n    --resource-group shop-rg --server-name shop-db \\\n    --name log_min_duration_statement --value 500",
+        "caption": "On your workstation: one setting, three providers"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Option",
+            "What it does"
+          ],
+          [
+            "--db-parameter-group-family",
+            "RDS: the engine major version the group is for; it must match the instance"
+          ],
+          [
+            "ApplyMethod=immediate",
+            "RDS: apply a dynamic parameter now. Static parameters need ApplyMethod=pending-reboot and take effect after the next reboot"
+          ],
+          [
+            "--database-flags",
+            "Cloud SQL: the full list of flags for the instance. Flags you leave out are removed"
+          ],
+          [
+            "--name / --value",
+            "Azure: the parameter and its new value; leaving out --value resets it to the default"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "To verify, connect to the instance with psql and run <code class=\"inline-code\">SHOW log_min_duration_statement;</code>. On any PostgreSQL server where the value is 500 it prints:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": " log_min_duration_statement \n----------------------------\n 500ms\n(1 row)",
+        "caption": "Output (expected output)"
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "warning",
+        "title": "Settings can restart your database",
+        "text": "A postmaster-context setting such as shared_buffers, max_connections or shared_preload_libraries needs a restart on a managed service too, and the provider may restart the instance as soon as you save the change. Cloud SQL notes that changing a flag can restart the instance, and that --database-flags replaces every flag set before. Make these changes in a maintenance window, and on a test instance first."
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "To undo, set the old value again, or reset the parameter to its default in the console (on Azure, run the same command without --value)."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Moving a database into a managed service",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "You cannot copy a data directory or attach a physical standby to a managed instance, because you have no access to its files. The usual ways in are a logical dump (Part 17), which we test here, or logical replication (Part 37) when the downtime must be short. On db1 we create a second cluster, 18 cloud, with an admin login that is not a superuser, exactly like a fresh cloud instance."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "source: db1, cluster 18 main (5432)  --pg_dump file-->  target: cluster 18 cloud (5434), admin dbadmin (no superuser)",
+        "caption": "Lab migration"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 10: Create the target cluster and its admin login",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On db1, as a user with sudo:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo pg_createcluster 18 cloud --port 5434\nsudo pg_ctlcluster 18 cloud start\npg_lsclusters\nsudo -u postgres psql -X -p 5434 -c \"CREATE ROLE dbadmin LOGIN PASSWORD 'Lab-Only-Pass-3' CREATEDB CREATEROLE;\" -c \"GRANT pg_monitor, pg_signal_backend TO dbadmin;\"\nPGPASSWORD='Lab-Only-Pass-3' psql -X -h 127.0.0.1 -p 5434 -U dbadmin -d postgres -c \"CREATE DATABASE shop;\"",
+        "caption": "On db1: a managed-style target"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "Ver Cluster Port Status Owner    Data directory               Log file\n18  cloud   5434 online postgres /var/lib/postgresql/18/cloud /var/log/postgresql/postgresql-18-cloud.log\n18  main    5432 online postgres /var/lib/postgresql/18/main  /var/log/postgresql/postgresql-18-main.log\nCREATE ROLE\nGRANT ROLE\nCREATE DATABASE",
+        "caption": "Output (pg_lsclusters rows for 18 only)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The target database is owned by dbadmin, just as a database you create on RDS is owned by your master user. PGPASSWORD is used here only to keep the lab short; for real work use a ~/.pgpass file (Part 43)."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 11: Dump the source database",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On db1. The first command creates a lab folder that both the postgres OS user and your own user can write to; pg_dump runs as postgres, and -Fc writes the custom format that pg_restore reads:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo install -d -m 1777 /tmp/lab\nsudo -u postgres pg_dump -Fc -d shop -f /tmp/lab/shop.dump\nls -l /tmp/lab/shop.dump",
+        "caption": "Custom-format dump of shop"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "-rw-rw-r-- 1 postgres postgres 3217 Dec 29 12:37 /tmp/lab/shop.dump",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 12: Restore as a non-superuser, the wrong way",
+        "level": 3
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "pg_restore -h 127.0.0.1 -p 5434 -U dbadmin -d shop /tmp/lab/shop.dump",
+        "caption": "On db1: plain restore into the managed-style target"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "pg_restore: error: could not execute query: ERROR:  role \"cloudadmin\" does not exist\nCommand was: ALTER TABLE public.orders OWNER TO cloudadmin;\n\npg_restore: error: could not execute query: ERROR:  role \"app_user\" does not exist\nCommand was: GRANT SELECT ON TABLE public.orders TO app_user;\n\npg_restore: warning: errors ignored on restore: 2",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The data was loaded, but pg_restore tried to give the table its old owner and grants, and those roles do not exist on the target. The documentation explains why: the ownership statements fail unless you connect as a superuser or as the same user that owns all the objects. On a managed service you can never be that superuser, so you either create matching roles first or tell pg_restore to skip ownership."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 13: Restore with --no-owner and --no-privileges",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Start again with an empty database, then restore. On db1:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "export PGPASSWORD='Lab-Only-Pass-3'\npsql -X -h 127.0.0.1 -p 5434 -U dbadmin -d postgres -c \"DROP DATABASE shop;\" -c \"CREATE DATABASE shop;\"\npg_restore -h 127.0.0.1 -p 5434 -U dbadmin -d shop \\\n    --no-owner --no-privileges --exit-on-error /tmp/lab/shop.dump\necho \"exit $?\"",
+        "caption": "On db1: clean restore as a non-superuser"
+      }
+    },
+    {
+      "type": "table",
+      "data": {
+        "withHeadings": true,
+        "content": [
+          [
+            "Option",
+            "What it does"
+          ],
+          [
+            "-h, -p, -U, -d",
+            "Host, port, user to connect as, and the database to restore into"
+          ],
+          [
+            "--no-owner (-O)",
+            "Do not output commands to set ownership of objects; the connecting user will own all the created objects"
+          ],
+          [
+            "--no-privileges (-x)",
+            "Prevent restoration of access privileges (GRANT and REVOKE commands)"
+          ],
+          [
+            "--exit-on-error (-e)",
+            "Exit on the first SQL error instead of continuing and counting errors at the end"
+          ]
+        ]
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "DROP DATABASE\nCREATE DATABASE\nexit 0",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Exit code 0 means no errors. Verify with psql on the target:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "psql -X -h 127.0.0.1 -p 5434 -U dbadmin -d shop -c \"\\dt orders\" -c \"SELECT count(*) AS orders, sum(amount) AS total FROM orders;\" -c \"\\dx\"",
+        "caption": "On db1: check the restored database"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "          List of tables\n Schema |  Name  | Type  |  Owner\n--------+--------+-------+---------\n public | orders | table | dbadmin\n(1 row)\n\n orders |  total\n--------+---------\n      3 | 4950.49\n(1 row)\n\n                           List of installed extensions\n   Name   | Version | Default version |   Schema   |         Description\n----------+---------+-----------------+------------+------------------------------\n pgcrypto | 1.4     | 1.4             | public     | cryptographic functions\n plpgsql  | 1.0     | 1.0             | pg_catalog | PL/pgSQL procedural language\n(2 rows)",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "The row count and total match the source, the table now belongs to dbadmin, and pgcrypto came across because it is trusted. Now create the application roles on the target and run your GRANT script again, because --no-privileges skipped them."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 14: Copy the roles",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Roles live outside any database, so pg_dump does not include them; pg_dumpall does (Part 17). It reads password hashes from the pg_authid catalog, which only a superuser can read. Managed services do not allow that, so running pg_dumpall against a managed instance (here, against db1 as cloudadmin) fails:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "pg_dumpall -h 127.0.0.1 -U cloudadmin --roles-only -f /tmp/lab/roles.sql",
+        "caption": "On db1: dump roles as a non-superuser"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "pg_dumpall: error: query failed: ERROR:  permission denied for table pg_authid\npg_dumpall: detail: Query was: SELECT oid, rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolconnlimit, rolpassword, rolvaliduntil, rolreplication, rolbypassrls, pg_catalog.shobj_description(oid, 'pg_authid') as rolcomment, rolname = current_user AS is_current_user FROM pg_authid WHERE rolname !~ '^pg_' ORDER BY 2",
+        "caption": "Output"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Add <code class=\"inline-code\">--no-role-passwords</code>. The documentation says that with this option the role information is read from pg_roles instead of pg_authid, and restored roles get a null password, so password logins fail until you set one:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "pg_dumpall -h 127.0.0.1 -U cloudadmin --roles-only --no-role-passwords -f /tmp/lab/roles.sql\ngrep '^CREATE ROLE\\|^ALTER ROLE' /tmp/lab/roles.sql",
+        "caption": "On db1: roles without passwords"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "CREATE ROLE app_user;\nALTER ROLE app_user WITH NOSUPERUSER INHERIT NOCREATEROLE NOCREATEDB LOGIN NOREPLICATION NOBYPASSRLS;\nCREATE ROLE cloudadmin;\nALTER ROLE cloudadmin WITH NOSUPERUSER INHERIT CREATEROLE CREATEDB LOGIN NOREPLICATION NOBYPASSRLS;\nCREATE ROLE postgres;\nALTER ROLE postgres WITH SUPERUSER INHERIT CREATEROLE CREATEDB LOGIN REPLICATION BYPASSRLS;\nALTER ROLE app_user SET statement_timeout TO '30s';",
+        "caption": "Output (the CREATE ROLE and ALTER ROLE lines)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Do not feed this file straight into the target. Run there as dbadmin, the CREATE ROLE lines worked but every ALTER ROLE ... WITH line failed, even the ones that say NOSUPERUSER, along with the GRANT lines:"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "psql:/tmp/lab/roles.sql:17: ERROR:  permission denied to alter role\nDETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.\npsql:/tmp/lab/roles.sql:20: ERROR:  role \"postgres\" already exists\npsql:/tmp/lab/roles.sql:38: ERROR:  permission denied to grant privileges as role \"postgres\"\nDETAIL:  Only roles with privileges of role \"postgres\" may grant privileges as this role.\npsql:/tmp/lab/roles.sql:39: ERROR:  permission denied to grant role \"pg_maintain\"\nDETAIL:  Only roles with the ADMIN option on role \"pg_maintain\" may grant this role.",
+        "caption": "Output (selected lines)"
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Use the file as a checklist instead. Write a short script that creates only your application roles with plain <code class=\"inline-code\">CREATE ROLE app_user LOGIN;</code>, sets their per-role settings, and then sets each password with psql's <code class=\"inline-code\">\\password app_user</code> so the password never appears in a file. Skip the superuser and the admin roles, which the provider already created."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Step 15: Clean up the lab",
+        "level": 3
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "warning",
+        "title": "Lab only",
+        "text": "These commands delete the 18 cloud cluster with all its data, and the shop database on 18 main. Check the cluster name twice. Never run pg_dropcluster on a production server."
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "sudo pg_dropcluster 18 cloud --stop\nsudo -u postgres psql -X -c \"DROP DATABASE shop;\" -c \"DROP ROLE app_user;\" -c \"DROP ROLE cloudadmin;\"\npg_lsclusters",
+        "caption": "On db1: remove the lab"
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "text",
+        "code": "DROP DATABASE\nDROP ROLE\nDROP ROLE\nVer Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+        "caption": "Output (pg_lsclusters rows for 18 only)"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Backups, high availability and upgrades on a managed service",
+        "level": 2
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "These are the jobs the provider takes over, and they are where the series' earlier parts change the most."
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "unordered",
+        "items": [
+          {
+            "content": "<b>Backups and PITR.</b> The provider takes automated backups and keeps the WAL, so you can restore to a point in time inside a retention window you choose. On RDS the backup retention period can be 0 to 35 days, and 0 turns automated backups off. On Azure flexible server it is 7 days by default and up to 35. A point-in-time restore on RDS creates a <i>new</i> instance and leaves the original running; plan for a new host name, then switch the application over.",
+            "items": []
+          },
+          {
+            "content": "<b>Your own dumps still matter.</b> Provider backups live in the same cloud account as the database. Keep a regular pg_dump to storage you control, and run the restore drill from Part 22 against it.",
+            "items": []
+          },
+          {
+            "content": "<b>High availability.</b> You switch on a standby in another zone with one setting; the provider runs the failover. You no longer run pg_promote or Patroni, but you must still make the application reconnect after a failover (Part 39).",
+            "items": []
+          },
+          {
+            "content": "<b>Upgrades.</b> Minor versions are applied in a maintenance window. Major upgrades are started from the console and usually run pg_upgrade for you (Part 44), with downtime. Test on a restored copy first, and check that every extension you use is supported in the new major version.",
+            "items": []
+          },
+          {
+            "content": "<b>Logs and monitoring.</b> You read the server log in the provider's console or log service, not in /var/log/postgresql. Everything SQL-based from Parts 24 to 29 (pg_stat_activity, pg_stat_statements, pg_locks) works the same. pg_stat_statements must be in shared_preload_libraries, which you set through the provider like any postmaster setting.",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "What stays the same",
+        "text": "SQL, PL/pgSQL, MVCC, VACUUM, indexes, EXPLAIN, locks and replication slots behave exactly as in the earlier parts. A managed service changes how you reach the server, not how PostgreSQL works inside it."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Common mistakes and how to fix them",
+        "level": 2
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Expecting a real superuser",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Scripts that run ALTER SYSTEM, COPY FROM a server file or CREATE EXTENSION for an unlisted extension fail with errors like <code class=\"inline-code\">permission denied to set parameter \"work_mem\"</code> or <code class=\"inline-code\">Must be superuser to create this extension</code>. Fix: replace ALTER SYSTEM with the provider's setting tool (Step 9) or ALTER DATABASE / ALTER ROLE ... SET (Step 7), replace server-side COPY with psql's \\copy, and pick extensions from the provider's supported list."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Restoring without --no-owner",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "A restore ends with <code class=\"inline-code\">ERROR:  role \"...\" does not exist</code> and <code class=\"inline-code\">errors ignored on restore</code>. Fix: create the roles first, or restore with --no-owner --no-privileges and grant again afterwards (Step 13)."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Running pg_dumpall against a managed instance",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "<code class=\"inline-code\">ERROR:  permission denied for table pg_authid</code>. Fix: add --no-role-passwords, then set passwords again on the target with \\password."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Installing an extension that is not allowed",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "On Azure, CREATE EXTENSION for an extension not listed in the azure.extensions server parameter fails with an error of the form <code class=\"inline-code\">extension \"...\" is not allow-listed for \"azure_pg_admin\" users</code>. Fix: add the extension to azure.extensions, and if it needs a library, to shared_preload_libraries too, which needs a restart. Run <code class=\"inline-code\">SHOW azure.extensions;</code> to see the current list."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Changing a startup setting during business hours",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Saving shared_buffers, max_connections or shared_preload_libraries can reboot the instance, and every connection drops. Fix: check context in pg_settings first (Step 8). If it says postmaster, schedule the change in a maintenance window."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Wiping Cloud SQL flags by accident",
+        "level": 3
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "Running <code class=\"inline-code\">gcloud sql instances patch --database-flags</code> with only the new flag removes all the flags set before. Fix: read the current flags with <code class=\"inline-code\">gcloud sql instances describe</code> and pass the complete list every time."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Practice exercise",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "ordered",
+        "items": [
+          {
+            "content": "On db1, create a role called opsadmin with CREATEROLE and membership of pg_monitor only. As opsadmin, create a role report_user and set its work_mem to 16MB. Then try to terminate a session of report_user. What happens, and which predefined role fixes it?",
+            "items": []
+          },
+          {
+            "content": "Dump shop with pg_dump -Fc and restore it into a new database shop2 as opsadmin (give opsadmin CREATEDB first). Which pg_restore options do you need for an error-free restore?",
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "callout",
+      "data": {
+        "type": "tip",
+        "title": "Answers",
+        "text": "1. Creating report_user and running ALTER ROLE report_user SET work_mem = '16MB' work, because opsadmin created the role and so has ADMIN option on it. pg_terminate_backend fails with ERROR: permission denied to terminate process, and the DETAIL says only roles with privileges of the role being terminated or of pg_signal_backend may do it. pg_monitor lets you see sessions but not signal them, and the automatic ADMIN option grant does not give opsadmin the privileges of report_user; a superuser must run GRANT pg_signal_backend TO opsadmin. 2. pg_restore -h 127.0.0.1 -U opsadmin -d shop2 --no-owner --no-privileges --exit-on-error shop.dump. --no-owner makes opsadmin the owner of every object, and --no-privileges skips the GRANTs to roles that may not exist."
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Quick reference",
+        "level": 2
+      }
+    },
+    {
+      "type": "sqlcode",
+      "data": {
+        "language": "bash",
+        "code": "# What is my admin role? (run on any managed instance)\npsql -h <endpoint> -U <admin> -d postgres -c \"SELECT rolname, rolsuper, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = current_user;\"\n\n# Which settings need the provider, and which need a restart?\npsql -h <endpoint> -U <admin> -d shop -c \"SELECT name, setting, context, source FROM pg_settings WHERE name IN ('shared_buffers','work_mem','log_min_duration_statement');\"\n\n# Settings you can set yourself\npsql -h <endpoint> -U <admin> -d shop -c \"ALTER DATABASE shop SET work_mem = '32MB';\"\npsql -h <endpoint> -U <admin> -d shop -c \"ALTER ROLE app_user SET statement_timeout = '30s';\"\n\n# Instance settings through the provider\naws rds modify-db-parameter-group --db-parameter-group-name shop-pg18 --parameters \"ParameterName=log_min_duration_statement,ParameterValue=500,ApplyMethod=immediate\"\ngcloud sql instances patch shop-db --database-flags=log_min_duration_statement=500\naz postgres flexible-server parameter set --resource-group shop-rg --server-name shop-db --name log_min_duration_statement --value 500\n\n# Migrate a database in as a non-superuser\nsudo install -d -m 1777 /tmp/lab\nsudo -u postgres pg_dump -Fc -d shop -f /tmp/lab/shop.dump\npg_restore -h <endpoint> -U <admin> -d shop --no-owner --no-privileges --exit-on-error /tmp/lab/shop.dump\n\n# Roles without access to pg_authid\npg_dumpall -h <endpoint> -U <admin> --roles-only --no-role-passwords -f roles.sql\n\n# Lab cleanup (db1 only)\nsudo pg_dropcluster 18 cloud --stop",
+        "caption": "Commands from this part"
+      }
+    },
+    {
+      "type": "header",
+      "data": {
+        "text": "Summary and what's next",
+        "level": 2
+      }
+    },
+    {
+      "type": "list",
+      "data": {
+        "style": "checklist",
+        "items": [
+          {
+            "content": "A managed service runs the OS, binaries, backups, failover and minor upgrades; you still own schema, roles, queries, VACUUM health and your own tested dumps",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "The admin login (rds_superuser, cloudsqlsuperuser, azure_pg_admin) is not a superuser: check rolsuper and its memberships on day one",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Replace ALTER SYSTEM with the provider's settings tool, and use ALTER DATABASE / ALTER ROLE ... SET for user-context settings",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Read context in pg_settings before a change: postmaster means a reboot",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Use \\copy instead of server-side COPY, and only extensions the provider supports",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          },
+          {
+            "content": "Migrate with pg_restore --no-owner --no-privileges, and copy roles with pg_dumpall --no-role-passwords as a checklist",
+            "meta": {
+              "checked": true
+            },
+            "items": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "paragraph",
+      "data": {
+        "text": "In Part 50 we put the whole series together with capacity planning and the DBA daily, weekly and monthly checklist."
+      }
+    }
+  ],
+  "linkedin": {
+    "post": "On Amazon RDS you never get a real PostgreSQL superuser, and half of a self-managed DBA's scripts stop working.\n\nPart 49 of my PostgreSQL DBA series covers managed PostgreSQL (RDS, Cloud SQL, Azure). I rebuilt a managed-style admin role on PostgreSQL 18 to capture the real errors:\n\n→ The admin login is a member of rds_superuser, cloudsqlsuperuser or azure_pg_admin. rolsuper is still false.\n→ ALTER SYSTEM fails with: permission denied to set parameter. Use parameter groups, database flags or server parameters, or ALTER DATABASE ... SET for user-level settings.\n→ Check context in pg_settings first. postmaster means the instance reboots.\n→ COPY FROM a server file is blocked. psql's \\copy works for anyone.\n→ Migrating in? pg_restore --no-owner --no-privileges, and pg_dumpall --no-role-passwords, because pg_authid is off limits.\n\nWhat was the first thing that broke when your team moved PostgreSQL to the cloud?\n\nFollow the series: Part 50 is the DBA daily, weekly and monthly checklist.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #AWS #Database",
+    "slides": [
+      {
+        "title": "Managed PostgreSQL for DBAs",
+        "body": "Part 49: what changes on RDS, Cloud SQL and Azure"
+      },
+      {
+        "title": "The provider runs the server",
+        "points": [
+          "OS, binaries, backups, failover: the provider",
+          "Schema, roles, queries, VACUUM: still you",
+          "No SSH, no PGDATA, no postgresql.conf"
+        ]
+      },
+      {
+        "title": "You are not a superuser",
+        "points": [
+          "RDS: rds_superuser",
+          "Cloud SQL: cloudsqlsuperuser",
+          "Azure: azure_pg_admin"
+        ],
+        "code": "SELECT rolname, rolsuper\n  FROM pg_roles\n WHERE rolname = current_user;",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Settings without postgresql.conf",
+        "body": "ALTER SYSTEM is blocked. Change instance settings in the parameter group, database flags or server parameters. Set user-level ones yourself:",
+        "code": "ALTER DATABASE shop\n  SET work_mem = '32MB';\nALTER ROLE app_user\n  SET statement_timeout = '30s';",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Will it reboot?",
+        "body": "Read context first. postmaster means a restart, so plan a maintenance window.",
+        "code": "SELECT name, context\n  FROM pg_settings\n WHERE name IN ('shared_buffers',\n               'work_mem');",
+        "lang": "postgresql"
+      },
+      {
+        "title": "Migrate in as a non-superuser",
+        "points": [
+          "pg_restore --no-owner --no-privileges",
+          "pg_dumpall --roles-only --no-role-passwords",
+          "Use \\copy, not COPY FROM a server file",
+          "Keep your own tested pg_dump backups"
+        ]
+      }
+    ]
+  }
+}
