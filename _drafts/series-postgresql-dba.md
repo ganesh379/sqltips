@@ -48,3 +48,4 @@
 - Part 47 | postgresql-dba-part-47-disk-full-emergencies | 2026-12-25
 - Part 48 | postgresql-dba-part-48-troubleshooting-common-errors | 2026-12-28
 - Part 49 | postgresql-dba-part-49-managed-postgresql-rds-cloud-sql-azure | 2026-12-29
+- Part 50 | postgresql-dba-part-50-capacity-planning-dba-checklist | 2026-12-30

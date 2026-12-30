@@ -1,0 +1,1583 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 50: Capacity Planning and DBA Checklists",
+ "slug": "postgresql-dba-part-50-capacity-planning-dba-checklist",
+ "category": "postgresql",
+ "description": "A PostgreSQL DBA daily, weekly and monthly checklist, plus a capacity plan that records growth and tells you how many days until the disk is full.",
+ "focusKeyword": "postgresql dba daily checklist",
+ "tags": [
+  "postgresql-dba-series",
+  "capacity-planning",
+  "monitoring",
+  "maintenance",
+  "checklist"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-24-statistics-views/",
+  "/posts/postgresql/postgresql-dba-part-22-testing-backups-restore-drills/",
+  "/posts/postgresql/postgresql-dba-part-10-connections-sessions/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Monitoring Disk Usage",
+   "url": "https://www.postgresql.org/docs/18/diskusage.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Routine Database Maintenance Tasks",
+   "url": "https://www.postgresql.org/docs/18/maintenance.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Routine Vacuuming (wraparound monitoring)",
+   "url": "https://www.postgresql.org/docs/18/routine-vacuuming.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Log File Maintenance",
+   "url": "https://www.postgresql.org/docs/18/logfile-maintenance.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: System Administration Functions (size, WAL functions)",
+   "url": "https://www.postgresql.org/docs/18/functions-admin.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: The Cumulative Statistics System",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Connections and Authentication settings",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_stat_statements",
+   "url": "https://www.postgresql.org/docs/18/pgstatstatements.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_amcheck",
+   "url": "https://www.postgresql.org/docs/18/app-pgamcheck.html"
+  }
+ ],
+ "reviewNotes": "Series part 50. Publish Part 49 first (Parts 46-49 are still drafts; Part 49 is named in the intro without a link). TESTED ON PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS; documentation followed: PostgreSQL 18 (/docs/18/ URLs, since /docs/current/ now serves a newer major version). All PostgreSQL and shell outputs are real and from this run. Sandbox notes: (1) the Ubuntu archive was unreachable, so the liburing2 dependency of postgresql-18 was met by building liburing 2.5 from source plus a placeholder package, and the 18 main cluster was created with pg_createcluster 18 main --port 5432; (2) a pre-existing, stopped 16/main cluster is not shown (pg_lsclusters 18 main is used, which filters it); (3) no systemd and no cron in the sandbox: the /etc/cron.d file was written and its exact commands were run by hand as postgres, but cron itself never executed them, and 'journalctl -u cron' was not tested; (4) the df Size column is larger than Used+Avail because of the sandbox disk, which the article mentions. Lab staging: the three daily snapshots were taken minutes apart with -v snap_date=2026-12-28/29 to simulate days (the article says so); the idle-in-transaction and blocked sessions and the failed app_user logins were created on purpose; the two 'terminating connection due to administrator command' lines come from my own lab setup. PIDs, timestamps and timings are from the test run. pg_amcheck --all --install-missing installed amcheck in postgres, template1, dba and shop (checked). The num_done=1 in pg_stat_checkpointer after a restart is as observed. Please verify from memory-based claims: reserved_connections new in PostgreSQL 16; pg_stat_checkpointer new in 17 (counters formerly in pg_stat_bgwriter as checkpoints_timed/checkpoints_req); libpq retrying without SSL after an auth failure (two FATAL lines observed, consistent with sslmode=prefer); index scans on a standby counted only on that standby. Practice answers were run and work. Length: about 3,500 words of prose (plus code and outputs), a little above the 3,200 target, because this part covers capacity planning and all three checklists; trim the weekly or monthly sections if needed.",
+ "generatedAt": "2026-12-30T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 50 of the PostgreSQL DBA series. In Part 49 we looked at managed PostgreSQL on Amazon RDS, Cloud SQL and Azure. This part answers two questions every working DBA faces: <b>what should I check every day, week and month</b>, and <b>when will this server run out of room</b>. A good PostgreSQL DBA daily checklist is short: is the cluster up, is there disk space, is anything stuck or blocked, are backups and WAL archiving working, and did anything serious appear in the log."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "By the end of this part you will have a small capacity-planning setup that records database size and WAL volume once a day, a query that tells you how many days are left before the data disk fills, a daily health-check script you can run from cron, and a weekly and monthly checklist built from the views and tools covered in earlier parts. Everything here was run on one Ubuntu server with PostgreSQL 18, and every output is real."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "What capacity planning means for a PostgreSQL server, and which resources run out first",
+      "items": []
+     },
+     {
+      "content": "How to measure database, table and index sizes with the built-in size functions",
+      "items": []
+     },
+     {
+      "content": "How to record daily size and WAL snapshots and turn them into a growth rate and a \"days until full\" number",
+      "items": []
+     },
+     {
+      "content": "How to build and schedule a daily health-check script, and how to read its output",
+      "items": []
+     },
+     {
+      "content": "What to check every week (wraparound, dead rows, unused indexes, top queries) and every month (corruption checks, settings, security, minor releases)",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "The earlier parts of the series. This part pulls many of them together, especially <a href=\"/posts/postgresql/postgresql-dba-part-10-connections-sessions/\">Part 10 (connections and sessions)</a>, <a href=\"/posts/postgresql/postgresql-dba-part-24-statistics-views/\">Part 24 (statistics views)</a> and <a href=\"/posts/postgresql/postgresql-dba-part-22-testing-backups-restore-drills/\">Part 22 (restore drills)</a>.",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server (db1) with PostgreSQL 18 from the PGDG repository and the cluster 18 main on port 5432.",
+      "items": []
+     },
+     {
+      "content": "sudo access, and the cron service, which Ubuntu Server installs by default.",
+      "items": []
+     },
+     {
+      "content": "A sample database to watch. We use <code class=\"inline-code\">shop</code> with one <code class=\"inline-code\">orders</code> table, created in Step 1.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Capacity planning means answering one question before it becomes an emergency: <b>how long can this server keep up with the work it is given?</b> You cannot answer it from a single measurement. A 60 GB database on a 100 GB disk is fine if it grows 10 MB a day, and a disaster if it grows 2 GB a day. What you need is a history: the same numbers, measured the same way, at the same time every day."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Think of it like the fuel gauge in a car. One look tells you how full the tank is. Only by watching it over a few days do you learn how fast you burn fuel, and so when you must stop at the next station. Your daily snapshot is that look at the gauge, and the growth query is the arithmetic."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For a PostgreSQL server, the resources that run out most often are these:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Resource",
+      "What fills it",
+      "How you measure it"
+     ],
+     [
+      "Data disk",
+      "Tables, indexes, TOAST data, bloat",
+      "<code class=\"inline-code\">pg_database_size()</code> and <code class=\"inline-code\">df</code>"
+     ],
+     [
+      "WAL space",
+      "Write activity, failed archiving, unused replication slots",
+      "<code class=\"inline-code\">pg_current_wal_lsn()</code>, <code class=\"inline-code\">pg_ls_waldir()</code>"
+     ],
+     [
+      "Connection slots",
+      "Application connection pools, leaked sessions",
+      "<code class=\"inline-code\">pg_stat_activity</code> against <code class=\"inline-code\">max_connections</code>"
+     ],
+     [
+      "Transaction IDs",
+      "Every writing transaction",
+      "<code class=\"inline-code\">age(datfrozenxid)</code> in <code class=\"inline-code\">pg_database</code>"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The official documentation calls keeping the data disk from filling up the most important disk-monitoring task for a DBA. A full data disk does not corrupt data, but it stops useful work. If the disk that holds the WAL files fills up, the server can panic and shut down. That is why disk space is the first thing on every checklist in this part."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The checklists follow a simple rhythm. <b>Daily</b> checks answer \"is the server up and safe right now?\" <b>Weekly</b> checks answer \"is it staying healthy?\" (vacuum, wraparound, slow queries). <b>Monthly</b> checks answer \"is it ready for the next few months?\" (corruption checks, growth forecast, security and version review). The documentation's chapter on routine maintenance says these tasks are required but repetitive, so they should be automated with cron, and the DBA must check that the scripts actually ran. That last part is the one people forget."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Measure where you stand today",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: Create the sample database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> This gives us a table that grows, so the forecast has something to measure. Skip it if you are running the checks against a real database."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE DATABASE shop;\n\\c shop\nCREATE TABLE orders (\n  order_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  customer_id integer NOT NULL,\n  amount      numeric(10,2) NOT NULL,\n  created_at  timestamptz NOT NULL DEFAULT now()\n);\nCREATE INDEX orders_customer_idx ON orders (customer_id);\nINSERT INTO orders (customer_id, amount, created_at)\nSELECT (random()*5000)::int,\n       round((random()*900+100)::numeric, 2),\n       now() - (g || ' minutes')::interval\n  FROM generate_series(1, 200000) g;\nANALYZE orders;",
+    "caption": "Run in sudo -u postgres psql"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE DATABASE\nYou are now connected to database \"shop\" as user \"postgres\".\nCREATE TABLE\nCREATE INDEX\nINSERT 0 200000\nANALYZE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify with <code class=\"inline-code\">SELECT count(*) FROM orders;</code> in the shop database. It should return 200000."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Size of every database",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in psql.</b> <code class=\"inline-code\">pg_database_size()</code> returns the total disk space a database uses, in bytes. <code class=\"inline-code\">pg_size_pretty()</code> turns bytes into kB, MB or GB. Note that these units are powers of 2, so 1 MB here is 1,048,576 bytes."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT datname,\n       pg_size_pretty(pg_database_size(datname)) AS size\n  FROM pg_database\n ORDER BY pg_database_size(datname) DESC;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  datname  |  size   \n-----------+---------\n shop      | 26 MB\n postgres  | 7742 kB\n template1 | 7742 kB\n template0 | 7585 kB\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The shop database uses 26 MB. Even an empty database takes about 7.5 MB, because each one has its own copy of the system catalogs."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: The biggest tables and the disk itself",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, connected to shop.</b> Database size tells you how much; this query tells you where. <code class=\"inline-code\">pg_table_size()</code> counts the table with its TOAST data, free space map and visibility map but without indexes, <code class=\"inline-code\">pg_indexes_size()</code> counts only the indexes, and <code class=\"inline-code\">pg_total_relation_size()</code> is the sum of the two."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT c.oid::regclass AS table_name,\n       pg_size_pretty(pg_table_size(c.oid))          AS table_size,\n       pg_size_pretty(pg_indexes_size(c.oid))        AS index_size,\n       pg_size_pretty(pg_total_relation_size(c.oid)) AS total_size\n  FROM pg_class c\n  JOIN pg_namespace n ON n.oid = c.relnamespace\n WHERE c.relkind IN ('r', 'm', 'p')\n   AND n.nspname NOT IN ('pg_catalog', 'information_schema')\n ORDER BY pg_total_relation_size(c.oid) DESC\n LIMIT 10;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " table_name | table_size | index_size | total_size \n------------+------------+------------+------------\n orders     | 12 MB      | 6592 kB    | 18 MB\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">relkind</code> filter keeps ordinary tables (r), materialized views (m) and partitioned tables (p). Now compare with the operating system. On db1, as any user with sudo:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "df -h /var/lib/postgresql/18/main\nsudo du -sh /var/lib/postgresql/18/main/base /var/lib/postgresql/18/main/pg_wal",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Filesystem      Size  Used Avail Use% Mounted on\n/dev/vda        252G  9.5G   60G  14% /\n43M\t/var/lib/postgresql/18/main/base\n65M\t/var/lib/postgresql/18/main/pg_wal",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two lessons here. First, the database sizes do not include <code class=\"inline-code\">pg_wal</code>, which on this small test server is bigger than all the data. Second, PostgreSQL shares the disk with everything else on the root file system, including logs. Your forecast must use free space from <code class=\"inline-code\">df</code>, not database size alone. (On this sandbox the <code class=\"inline-code\">Size</code> column is larger than Used plus Avail because of how the test machine shares its disk; on a normal server they add up, minus the space reserved for root.)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Record growth every day",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Create a dba database and two history tables",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, in psql.</b> Keep your own monitoring data in a separate small database, so it is never mixed with application data and is easy to back up or drop."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE DATABASE dba;\n\\c dba\nCREATE TABLE size_history (\n  snap_date  date   NOT NULL,\n  datname    name   NOT NULL,\n  size_bytes bigint NOT NULL,\n  PRIMARY KEY (snap_date, datname)\n);\nCREATE TABLE wal_history (\n  snap_date date   PRIMARY KEY,\n  wal_lsn   pg_lsn NOT NULL\n);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE DATABASE\nYou are now connected to database \"dba\" as user \"postgres\".\nCREATE TABLE\nCREATE TABLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">wal_history</code> stores the WAL position, a log sequence number (LSN), once a day. An LSN is a byte position in the WAL stream (Part 15), so the difference between two days is exactly how many bytes of WAL the server wrote in between. That number decides how much space your WAL archive and backups need."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify: <code class=\"inline-code\">\\dt</code> in the dba database lists <code class=\"inline-code\">size_history</code> and <code class=\"inline-code\">wal_history</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: Write the snapshot script",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as root (sudo).</b> Create a folder owned by postgres and the SQL file that takes one snapshot. The <code class=\"inline-code\">\\if :{?snap_date}</code> lines let you pass a date for testing; when you pass nothing, psql runs the shell command <code class=\"inline-code\">date +%F</code> and uses today's date. <code class=\"inline-code\">ON CONFLICT ... DO UPDATE</code> makes it safe to run twice on the same day."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres mkdir -p /var/lib/postgresql/dba\nsudo -u postgres tee /var/lib/postgresql/dba/capacity_snapshot.sql >/dev/null <<'EOF'\n-- capacity_snapshot.sql: record database sizes and the WAL position once a day\n\\if :{?snap_date}\n\\else\n  \\set snap_date `date +%F`\n\\endif\nINSERT INTO size_history (snap_date, datname, size_bytes)\nSELECT :'snap_date', datname, pg_database_size(datname)\n  FROM pg_database\n WHERE datallowconn\nON CONFLICT (snap_date, datname)\n   DO UPDATE SET size_bytes = EXCLUDED.size_bytes;\n\nINSERT INTO wal_history (snap_date, wal_lsn)\nVALUES (:'snap_date', pg_current_wal_lsn())\nON CONFLICT (snap_date)\n   DO UPDATE SET wal_lsn = EXCLUDED.wal_lsn;\nEOF",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">WHERE datallowconn</code> skips template0, which nobody can connect to and which never changes. To test the forecast without waiting three days, we take a snapshot, add orders, take another, and so on, passing a date each time. <b>Only do this in a lab.</b> On a real server let cron use the real date."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "S=/var/lib/postgresql/dba/capacity_snapshot.sql\nsudo -u postgres psql -X -d dba -v snap_date=2026-12-28 -f $S\nsudo -u postgres psql -X -q -d shop -c \"INSERT INTO orders (customer_id, amount)\n  SELECT (random()*5000)::int, round((random()*900+100)::numeric,2)\n    FROM generate_series(1,150000);\"\nsudo -u postgres psql -X -q -d dba -v snap_date=2026-12-29 -f $S\nsudo -u postgres psql -X -q -d shop -c \"INSERT INTO orders (customer_id, amount)\n  SELECT (random()*5000)::int, round((random()*900+100)::numeric,2)\n    FROM generate_series(1,250000);\"\nsudo -u postgres psql -X -d dba -f $S",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-X",
+      "Do not read ~/.psqlrc, so personal settings cannot change a script's behaviour"
+     ],
+     [
+      "-q",
+      "Quiet mode: no informational messages such as INSERT 0 4"
+     ],
+     [
+      "-d dba",
+      "The database to connect to"
+     ],
+     [
+      "-v snap_date=...",
+      "Sets the psql variable snap_date, used as :'snap_date' in the script"
+     ],
+     [
+      "-f file",
+      "Read commands from the file instead of the keyboard"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INSERT 0 4\nINSERT 0 1",
+    "caption": "Output (first and last snapshot)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each run inserts four rows (one per database that accepts connections) and one WAL row."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify: <code class=\"inline-code\">SELECT snap_date, count(*) FROM size_history GROUP BY snap_date ORDER BY 1;</code> in the dba database should show three dates with 4 rows each."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Schedule the snapshot with cron",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as root.</b> A file in <code class=\"inline-code\">/etc/cron.d</code> has an extra column for the user the job runs as. Running as postgres matters: on Ubuntu the local connections use peer authentication (Part 6), so the OS user must match the database user."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tee /etc/cron.d/postgresql-dba >/dev/null <<'EOF'\n# PostgreSQL DBA jobs for cluster 18 main\n# m  h  dom mon dow  user      command\n5    0  *   *   *    postgres  psql -X -q -d dba -f /var/lib/postgresql/dba/capacity_snapshot.sql\n0    7  *   *   *    postgres  /usr/local/bin/pg_daily_check.sh > /var/lib/postgresql/dba/daily_check.log 2>&1\nEOF\nsudo chmod 644 /etc/cron.d/postgresql-dba",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first line takes a snapshot at 00:05 every day. The second runs the daily check script (Step 10) at 07:00 and saves its output. Cron reads <code class=\"inline-code\">/etc/cron.d</code> by itself; no reload is needed. To check that the exact cron command works, run it once by hand as postgres:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres bash -c 'psql -X -q -d dba -f /var/lib/postgresql/dba/capacity_snapshot.sql; echo \"exit=$?\"'",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "exit=0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Exit code 0 means the snapshot ran. After the first night, check <code class=\"inline-code\">journalctl -u cron</code> for the job and confirm a new date in <code class=\"inline-code\">size_history</code>. To undo, delete <code class=\"inline-code\">/etc/cron.d/postgresql-dba</code> with <code class=\"inline-code\">sudo rm /etc/cron.d/postgresql-dba</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Turn the history into a forecast",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Growth per day and WAL per day",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, connected to dba.</b> The window function <code class=\"inline-code\">lag()</code> reads the previous row, so each row can show how much the database grew since the day before. <code class=\"inline-code\">pg_wal_lsn_diff()</code> returns the number of bytes between two LSNs."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT snap_date, datname,\n       pg_size_pretty(size_bytes) AS size,\n       pg_size_pretty(size_bytes - lag(size_bytes) OVER w) AS growth\n  FROM size_history\n WHERE datname = 'shop'\nWINDOW w AS (PARTITION BY datname ORDER BY snap_date)\n ORDER BY snap_date;\n\nSELECT snap_date,\n       pg_size_pretty(pg_wal_lsn_diff(wal_lsn,\n                      lag(wal_lsn) OVER (ORDER BY snap_date))) AS wal_generated\n  FROM wal_history\n ORDER BY snap_date;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " snap_date  | datname | size  | growth \n------------+---------+-------+--------\n 2026-12-28 | shop    | 26 MB | \n 2026-12-29 | shop    | 38 MB | 13 MB\n 2026-12-30 | shop    | 60 MB | 21 MB\n(3 rows)\n\n snap_date  | wal_generated \n------------+---------------\n 2026-12-28 | \n 2026-12-29 | 32 MB\n 2026-12-30 | 54 MB\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The database grew 13 MB and then 21 MB, but the server wrote 32 MB and then 54 MB of WAL. WAL volume is usually larger than data growth, because every insert, update, delete and index change is logged, plus full page images after each checkpoint. If you archive WAL (Part 19), the archive grows by the WAL number, not the data number, until old WAL is expired by your backup retention."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Days until the disk is full",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> This script averages the daily growth of the whole cluster over the history you have and divides the free disk space by it. The free space comes from <code class=\"inline-code\">df</code> on the shell side and is passed in as a psql variable, because SQL cannot see the file system."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres tee /var/lib/postgresql/dba/days_until_full.sql >/dev/null <<'EOF'\n-- days_until_full.sql: run with -v free_bytes=<free space on the data disk in bytes>\nWITH totals AS (\n  SELECT snap_date, sum(size_bytes) AS cluster_bytes\n    FROM size_history\n   GROUP BY snap_date\n), span AS (\n  SELECT min(snap_date) AS first_day, max(snap_date) AS last_day,\n         (array_agg(cluster_bytes ORDER BY snap_date))[1]      AS first_bytes,\n         (array_agg(cluster_bytes ORDER BY snap_date DESC))[1] AS last_bytes\n    FROM totals\n)\nSELECT last_day - first_day                                    AS days_measured,\n       pg_size_pretty((last_bytes - first_bytes)\n                      / NULLIF(last_day - first_day, 0))       AS avg_growth_per_day,\n       pg_size_pretty(:free_bytes::bigint)                     AS free_on_disk,\n       floor(:free_bytes::bigint / ((last_bytes - first_bytes)\n                      / NULLIF(last_day - first_day, 0)))      AS days_until_full\n  FROM span;\nEOF\nsudo -u postgres psql -X -d dba \\\n  -v free_bytes=$(df --output=avail -B1 /var/lib/postgresql/18/main | tail -1) \\\n  -f /var/lib/postgresql/dba/days_until_full.sql",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "df --output=avail",
+      "Print only the available space column"
+     ],
+     [
+      "-B1",
+      "Report sizes in 1-byte blocks, so the value is plain bytes"
+     ],
+     [
+      "tail -1",
+      "Drop the Avail header line and keep the number"
+     ],
+     [
+      "-v free_bytes=...",
+      "Pass that number into psql as the variable free_bytes"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " days_measured | avg_growth_per_day | free_on_disk | days_until_full \n---------------+--------------------+--------------+-----------------\n             2 | 17 MB              | 59 GB        |            3576\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "At 17 MB a day, 59 GB of free space lasts 3,576 days. On a real server, treat this number as a trend, not a promise. Use at least a few weeks of history, rerun it monthly, and remember that the average hides spikes such as month-end batch loads, a big index build (which needs room for a full copy of the index) or WAL piling up because archiving failed. Plan the next disk, archive or partitioning change while the answer is still in months, not days."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "If the growth is zero or negative (for example after a big DELETE and VACUUM FULL), the division uses <code class=\"inline-code\">NULLIF</code> and returns an empty value instead of an error. A negative average means the database shrank over the period; look at a longer history."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: Connection headroom",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> Disk is not the only limit. <code class=\"inline-code\">max_connections</code> (default 100, can only be set at server start) caps how many sessions can exist at once, and <code class=\"inline-code\">superuser_reserved_connections</code> (default 3) keeps the last slots for superusers. PostgreSQL 16 added <code class=\"inline-code\">reserved_connections</code> (default 0) for roles with <code class=\"inline-code\">pg_use_reserved_connections</code>. So ordinary users are refused at 97 connections with the defaults."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT count(*)                                   AS client_connections,\n       current_setting('max_connections')::int    AS max_connections,\n       current_setting('superuser_reserved_connections')::int\n                                                  AS reserved_for_superusers,\n       round(100.0 * count(*)\n             / current_setting('max_connections')::int, 1) AS pct_used\n  FROM pg_stat_activity\n WHERE backend_type = 'client backend';",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " client_connections | max_connections | reserved_for_superusers | pct_used \n--------------------+-----------------+-------------------------+----------\n                  1 |             100 |                       3 |      1.0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only our own psql session is connected. Record the busiest value you see in a week. If it keeps climbing towards the limit, the answer is usually a connection pooler (Part 30) rather than a higher <code class=\"inline-code\">max_connections</code>, because every connection uses memory and a restart is needed to change it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The daily checklist",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The daily check has one goal: catch anything that will hurt users or lose data before the day gets busy. These are the eight things it covers, in order of urgency:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Is the cluster online?",
+      "items": []
+     },
+     {
+      "content": "Is there free disk space on the data (and WAL) file system?",
+      "items": []
+     },
+     {
+      "content": "How many connections are in use?",
+      "items": []
+     },
+     {
+      "content": "Is any transaction open for a long time (running or idle in transaction)?",
+      "items": []
+     },
+     {
+      "content": "Is any session blocked by another?",
+      "items": []
+     },
+     {
+      "content": "Is WAL archiving failing?",
+      "items": []
+     },
+     {
+      "content": "Are the standbys connected and keeping up?",
+      "items": []
+     },
+     {
+      "content": "Did any FATAL or PANIC message appear in today's log?",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "You also confirm that last night's backup finished. That check depends on your backup tool, for example <code class=\"inline-code\">sudo -u postgres pgbackrest info</code> from <a href=\"/posts/postgresql/postgresql-dba-part-21-pgbackrest/\">Part 21</a>, so it is not in the script below."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Create the daily check script",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as root.</b> The script is plain bash and psql, so it runs anywhere PostgreSQL runs. <code class=\"inline-code\">-P pager=off</code> stops psql from opening a pager when the output is long, which would hang a cron job."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tee /usr/local/bin/pg_daily_check.sh >/dev/null <<'EOF'\n#!/bin/bash\n# pg_daily_check.sh: daily health check for the 18 main cluster. Run as the postgres user.\nPSQL=\"psql -X -q -P pager=off -d postgres\"\nLOG=/var/log/postgresql/postgresql-18-main.log\n\necho \"== 1. Cluster status\"\npg_lsclusters 18 main\n\necho \"== 2. Disk space for data directory\"\ndf -h /var/lib/postgresql/18/main\n\necho \"== 3. Connections\"\n$PSQL -c \"SELECT count(*) AS connections,\n                 current_setting('max_connections') AS max_connections\n            FROM pg_stat_activity\n           WHERE backend_type = 'client backend';\"\n\necho \"== 4. Sessions running or idle in transaction for more than 5 minutes\"\n$PSQL -c \"SELECT pid, usename, datname, state,\n                 now() - xact_start AS xact_age,\n                 left(query, 40) AS query\n            FROM pg_stat_activity\n           WHERE xact_start < now() - interval '5 minutes'\n           ORDER BY xact_start;\"\n\necho \"== 5. Blocked sessions\"\n$PSQL -c \"SELECT pid, pg_blocking_pids(pid) AS blocked_by,\n                 now() - query_start AS waiting, left(query, 40) AS query\n            FROM pg_stat_activity\n           WHERE cardinality(pg_blocking_pids(pid)) > 0;\"\n\necho \"== 6. WAL archiving\"\n$PSQL -c \"SELECT archived_count, failed_count,\n                 last_archived_time, last_failed_time\n            FROM pg_stat_archiver;\"\n\necho \"== 7. Replication\"\n$PSQL -c \"SELECT application_name, client_addr, state,\n                 replay_lag\n            FROM pg_stat_replication;\"\n\necho \"== 8. Errors in today's server log\"\ngrep \"^$(date +%F)\" \"$LOG\" | grep -cE \"ERROR|FATAL|PANIC\"\ngrep \"^$(date +%F)\" \"$LOG\" | grep -E \"FATAL|PANIC\" | tail -5\nEOF\nsudo chmod 755 /usr/local/bin/pg_daily_check.sh",
+    "caption": ""
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The log check works because the Ubuntu default <code class=\"inline-code\">log_line_prefix</code> is <code class=\"inline-code\">%m [%p] %q%u@%d </code>, so every line starts with a timestamp such as <code class=\"inline-code\">2026-12-30 12:39:22.557 UTC</code>. Ubuntu also rotates <code class=\"inline-code\">/var/log/postgresql/*.log</code> weekly with logrotate and keeps 10 old files (<code class=\"inline-code\">/etc/logrotate.d/postgresql-common</code>), so the current file holds up to a week of lines and the date filter is needed."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Run it and read the output",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> To make the output interesting, we left one session in <code class=\"inline-code\">idle in transaction</code> after an UPDATE of order 1, started a second session that tries to update the same row, and typed a wrong password once. Then we waited six minutes and ran the script."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/local/bin/pg_daily_check.sh",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "== 1. Cluster status\nVer Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\n== 2. Disk space for data directory\nFilesystem      Size  Used Avail Use% Mounted on\n/dev/vda        252G  9.7G   60G  14% /\n== 3. Connections\n connections | max_connections \n-------------+-----------------\n           3 | 100\n(1 row)\n\n== 4. Sessions running or idle in transaction for more than 5 minutes\n  pid  | usename  | datname |        state        |    xact_age     |                  query                   \n-------+----------+---------+---------------------+-----------------+------------------------------------------\n 19003 | postgres | shop    | idle in transaction | 00:05:36.456255 | UPDATE orders SET amount = amount WHERE \n 19007 | postgres | shop    | active              | 00:05:34.454736 | UPDATE orders SET amount = amount + 1 WH\n(2 rows)\n\n== 5. Blocked sessions\n  pid  | blocked_by |    waiting     |                  query                   \n-------+------------+----------------+------------------------------------------\n 19007 | {19003}    | 00:05:34.48161 | UPDATE orders SET amount = amount + 1 WH\n(1 row)\n\n== 6. WAL archiving\n archived_count | failed_count | last_archived_time | last_failed_time \n----------------+--------------+--------------------+------------------\n              0 |            0 |                    | \n(1 row)\n\n== 7. Replication\n application_name | client_addr | state | replay_lag \n------------------+-------------+-------+------------\n(0 rows)\n\n== 8. Errors in today's server log\n4\n2026-12-30 12:39:22.557 UTC [18972] app_user@shop FATAL:  password authentication failed for user \"app_user\"\n2026-12-30 12:39:22.562 UTC [18973] app_user@shop FATAL:  password authentication failed for user \"app_user\"\n2026-12-30 12:39:34.547 UTC [18978] postgres@shop FATAL:  terminating connection due to administrator command\n2026-12-30 12:39:34.547 UTC [18986] postgres@shop FATAL:  terminating connection due to administrator command",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "How to read it:"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Sections 1 to 3</b> are healthy: the cluster is online, the disk is 14% used and only 3 of 100 connections are in use.",
+      "items": []
+     },
+     {
+      "content": "<b>Sections 4 and 5</b> show the real problem. PID 19003 opened a transaction over five minutes ago and is now idle, still holding a row lock. PID 19007 has been waiting on it the whole time. An idle-in-transaction session also stops VACUUM from removing dead rows newer than its snapshot (Part 12).",
+      "items": []
+     },
+     {
+      "content": "<b>Section 6</b> shows zeros because archiving is not enabled on this lab server. On a server with archiving, a rising failed_count or an old last_archived_time is urgent: WAL will pile up in pg_wal until the disk fills (Part 19).",
+      "items": []
+     },
+     {
+      "content": "<b>Section 7</b> is empty because there is no standby. On a primary you expect one row per standby with state streaming and a small replay_lag (Part 34).",
+      "items": []
+     },
+     {
+      "content": "<b>Section 8</b> shows two failed logins (with Ubuntu's ssl = on default, psql tries SSL first and then retries without it, so one wrong password is logged twice) and two sessions we terminated ourselves while preparing the lab. One failed password is normal; hundreds in a day point to a broken application password or someone guessing passwords.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Fix what the check found",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> First find out who owns the idle session and ask them, or check the application. If it is clearly abandoned, end it. This rolls back its open transaction, which is the point: its UPDATE is undone and the lock is released."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "<code class=\"inline-code\">pg_terminate_backend()</code> ends the session and rolls back its transaction. In production, confirm the PID and the application first; terminating a migration or batch job halfway can mean hours of work redone."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pg_terminate_backend(19003);",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " pg_terminate_backend \n----------------------\n t\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Verify that nothing is blocked any more:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT count(*)\n  FROM pg_stat_activity\n WHERE cardinality(pg_blocking_pids(pid)) > 0;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " count \n-------\n     0\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To stop this happening again, set <code class=\"inline-code\">idle_in_transaction_session_timeout</code> for the application role, as shown in <a href=\"/posts/postgresql/postgresql-dba-part-10-connections-sessions/\">Part 10</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The weekly checklist",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Weekly checks look for slow problems: things that are fine today but will hurt in a month. Run these queries in each application database (here, shop), as the postgres user. The views were explained in <a href=\"/posts/postgresql/postgresql-dba-part-24-statistics-views/\">Part 24</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 13: Wraparound, dead rows and unused indexes",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, connected to shop.</b> The first query is the documentation's own wraparound check, compared with <code class=\"inline-code\">autovacuum_freeze_max_age</code> (default 200 million). The second shows which tables collect dead rows and when autovacuum last visited them. The third lists indexes that have never been scanned since statistics were last reset, skipping unique indexes, which enforce rules even when nobody reads them."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT datname,\n       age(datfrozenxid) AS xid_age,\n       round(100.0 * age(datfrozenxid)\n             / current_setting('autovacuum_freeze_max_age')::int, 1)\n         AS pct_of_freeze_max\n  FROM pg_database\n ORDER BY age(datfrozenxid) DESC;\n\nSELECT relname, n_live_tup, n_dead_tup,\n       last_autovacuum, last_autoanalyze\n  FROM pg_stat_user_tables\n ORDER BY n_dead_tup DESC\n LIMIT 5;\n\nSELECT s.relname AS table_name, s.indexrelname AS index_name,\n       s.idx_scan,\n       pg_size_pretty(pg_relation_size(s.indexrelid)) AS index_size\n  FROM pg_stat_user_indexes s\n  JOIN pg_index i ON i.indexrelid = s.indexrelid\n WHERE s.idx_scan = 0\n   AND NOT i.indisunique\n ORDER BY pg_relation_size(s.indexrelid) DESC;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  datname  | xid_age | pct_of_freeze_max \n-----------+---------+-------------------\n postgres  |      42 |               0.0\n shop      |      42 |               0.0\n template1 |      42 |               0.0\n template0 |      42 |               0.0\n dba       |      42 |               0.0\n(5 rows)\n\n relname | n_live_tup | n_dead_tup |        last_autovacuum        |       last_autoanalyze        \n---------+------------+------------+-------------------------------+-------------------------------\n orders  |     600000 |      59002 | 2026-12-30 12:38:39.425628+00 | 2026-12-30 12:38:39.481833+00\n(1 row)\n\n table_name |     index_name      | idx_scan | index_size \n------------+---------------------+----------+------------\n orders     | orders_customer_idx |        0 | 4992 kB\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The XID ages are tiny on a new cluster. On a busy server, a database that keeps climbing past 50% of <code class=\"inline-code\">autovacuum_freeze_max_age</code> needs attention before autovacuum is forced into an aggressive anti-wraparound vacuum (<a href=\"/posts/postgresql/postgresql-dba-part-14-transaction-id-wraparound-freezing/\">Part 14</a>). The 59,002 dead rows come from an UPDATE we ran just after the last autovacuum; autovacuum will pick them up on its next pass. If a table's dead rows stay high week after week, tune autovacuum for that table (<a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">Part 12</a>)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">orders_customer_idx</code> has never been used. That is only meaningful after statistics have collected for a full business cycle, including month-end reports. Before dropping an unused index, also check every standby, because index use on a standby is counted only on that standby."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 14: Cache, temp files, top queries and checkpoints",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user, connected to shop.</b> These counters are cumulative since the last reset, so look at how they change from one week to the next, not at the raw totals. <code class=\"inline-code\">stats_reset</code> tells you when counting started; it is empty when the counters have never been reset."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT datname,\n       round(100.0 * blks_hit / NULLIF(blks_hit + blks_read, 0), 2) AS cache_hit_pct,\n       temp_files,\n       pg_size_pretty(temp_bytes) AS temp_size,\n       deadlocks,\n       stats_reset\n  FROM pg_stat_database\n WHERE datname IS NOT NULL\n ORDER BY datname;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  datname  | cache_hit_pct | temp_files | temp_size | deadlocks | stats_reset \n-----------+---------------+------------+-----------+-----------+-------------\n dba       |         99.95 |          0 | 0 bytes   |         0 | \n postgres  |         94.32 |          0 | 0 bytes   |         0 | \n shop      |        100.00 |          3 | 8203 kB   |         0 | \n template0 |               |          0 | 0 bytes   |         0 | \n template1 |         99.36 |          0 | 0 bytes   |         0 | \n(5 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">blks_hit</code> counts only hits in PostgreSQL's own shared buffers, not the operating system cache, so a lower ratio does not always mean real disk reads. Growing temp_files means sorts and hashes spill to disk; look at <code class=\"inline-code\">work_mem</code> and the queries behind them (<a href=\"/posts/postgresql/postgresql-dba-part-28-memory-tuning/\">Part 28</a>). Any new deadlocks deserve a look at the log."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Next, the five statements that used the most total time. This needs <code class=\"inline-code\">pg_stat_statements</code> set up as in <a href=\"/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/\">Part 25</a> (<code class=\"inline-code\">shared_preload_libraries</code>, a restart, and <code class=\"inline-code\">CREATE EXTENSION</code>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT calls,\n       round(total_exec_time::numeric, 1) AS total_ms,\n       round(mean_exec_time::numeric, 2)  AS mean_ms,\n       rows,\n       left(query, 45) AS query\n  FROM pg_stat_statements\n ORDER BY total_exec_time DESC\n LIMIT 5;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " calls | total_ms | mean_ms | rows  |                     query                     \n-------+----------+---------+-------+-----------------------------------------------\n    20 |    701.7 |   35.08 |    20 | SELECT sum(amount) FROM orders WHERE created_\n     1 |    180.1 |  180.06 | 19999 | UPDATE orders SET amount = amount WHERE order\n     1 |     11.6 |   11.63 |     0 | CREATE EXTENSION pg_stat_statements\n    50 |      5.2 |    0.10 |    50 | SELECT count(*) FROM orders WHERE customer_id\n(4 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The date-range sum on <code class=\"inline-code\">created_at</code> is the top consumer: 35 ms each, because there is no index on that column and every call reads the whole table. Compare this list week by week. A new query at the top usually means a new release or a missing index."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Finally, checkpoints:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT num_timed, num_requested, num_done, stats_reset\n  FROM pg_stat_checkpointer;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " num_timed | num_requested | num_done |          stats_reset          \n-----------+---------------+----------+-------------------------------\n         1 |             1 |        1 | 2026-12-30 12:37:08.853599+00\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Over a week you want most checkpoints to be timed. If <code class=\"inline-code\">num_requested</code> grows faster than <code class=\"inline-code\">num_timed</code>, WAL is filling <code class=\"inline-code\">max_wal_size</code> before <code class=\"inline-code\">checkpoint_timeout</code> ends (<a href=\"/posts/postgresql/postgresql-dba-part-16-checkpoints-background-writer/\">Part 16</a>). The numbers here are tiny because the lab cluster is only minutes old. Before PostgreSQL 17 these counters were in <code class=\"inline-code\">pg_stat_bgwriter</code> as <code class=\"inline-code\">checkpoints_timed</code> and <code class=\"inline-code\">checkpoints_req</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Also every week: restore last night's backup somewhere and check it, exactly as in <a href=\"/posts/postgresql/postgresql-dba-part-22-testing-backups-restore-drills/\">Part 22</a>. A backup you have never restored is only a hope."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The monthly checklist",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 15: Check for corruption with pg_amcheck",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> <code class=\"inline-code\">pg_amcheck</code> runs the corruption-checking functions of the <code class=\"inline-code\">amcheck</code> extension against tables, TOAST tables, materialized views, sequences and B-tree indexes. Other relation types are skipped. On Ubuntu it is not on the PATH, so call it from <code class=\"inline-code\">/usr/lib/postgresql/18/bin/</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres /usr/lib/postgresql/18/bin/pg_amcheck --all --install-missing --progress\nsudo -u postgres /usr/lib/postgresql/18/bin/pg_amcheck -d shop --heapallindexed; echo \"exit=$?\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "--all (-a)",
+      "Check all databases, except any excluded with --exclude-database"
+     ],
+     [
+      "--install-missing",
+      "Install any missing extension the check needs (today only amcheck), into pg_catalog unless you name a schema"
+     ],
+     [
+      "--progress (-P)",
+      "Show how many relations and pages have been checked"
+     ],
+     [
+      "-d shop",
+      "Check only databases matching this pattern"
+     ],
+     [
+      "--heapallindexed",
+      "For each index checked, verify that every heap tuple is present in the index"
+     ],
+     [
+      "-j num (--jobs)",
+      "Use num parallel connections (default 1); not used here"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "   0/1087 relations (0%),     0/10635 pages (0%)\n1087/1087 relations (100%), 10635/10635 pages (100%)\nexit=0",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No corruption messages and exit code 0 means every checked relation passed. Any problem would be printed with the database, relation and block number, and the exit code would be non-zero, which is what a cron job should alert on. The default checks take only light locks. The <code class=\"inline-code\">--parent-check</code> and <code class=\"inline-code\">--rootdescend</code> options take stronger locks that block INSERT, UPDATE and DELETE, so keep them for a maintenance window. On a large database run the check on a restored copy or a standby during quiet hours, because it reads every page."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "<code class=\"inline-code\">--all</code> includes template1, so <code class=\"inline-code\">--install-missing</code> installs amcheck there too and every new database will inherit it. That is harmless, but if you prefer a clean template1, install amcheck by hand in each database you check and leave out <code class=\"inline-code\">--install-missing</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 16: Review settings, logins and versions",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> Once a month, check that the configuration is what you think it is. This query lists every setting changed in the configuration files whose value differs from the built-in default; <code class=\"inline-code\">pending_restart</code> shows changes waiting for a restart."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT name, setting, unit, boot_val\n  FROM pg_settings\n WHERE source = 'configuration file'\n   AND setting IS DISTINCT FROM boot_val\n ORDER BY name;\n\nSELECT name, setting FROM pg_settings WHERE pending_restart;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "            name            |                setting                 | unit |     boot_val      \n----------------------------+----------------------------------------+------+-------------------\n TimeZone                   | Etc/UTC                                |      | GMT\n cluster_name               | 18/main                                |      | \n default_text_search_config | pg_catalog.english                     |      | pg_catalog.simple\n external_pid_file          | /var/run/postgresql/18-main.pid        |      | \n lc_messages                | C.UTF-8                                |      | \n lc_monetary                | C.UTF-8                                |      | C\n lc_numeric                 | C.UTF-8                                |      | C\n lc_time                    | C.UTF-8                                |      | C\n log_line_prefix            | %m [%p] %q%u@%d                        |      | %m [%p] \n log_timezone               | Etc/UTC                                |      | GMT\n shared_preload_libraries   | pg_stat_statements                     |      | \n ssl                        | on                                     |      | off\n ssl_cert_file              | /etc/ssl/certs/ssl-cert-snakeoil.pem   |      | server.crt\n ssl_key_file               | /etc/ssl/private/ssl-cert-snakeoil.key |      | server.key\n(14 rows)\n\n name | setting \n------+---------\n(0 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Most rows are Ubuntu's own choices; <code class=\"inline-code\">shared_preload_libraries</code> is the change we made for pg_stat_statements. Save this output each month and compare it with last month's (<code class=\"inline-code\">diff</code> works well). An unexpected change is either an undocumented fix or a mistake. Note that <code class=\"inline-code\">ALTER SYSTEM</code> changes show as source <code class=\"inline-code\">configuration file</code> too, because they live in <code class=\"inline-code\">postgresql.auto.conf</code>."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Next, the logins and who may connect from where:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT rolname, rolsuper, rolvaliduntil\n  FROM pg_roles\n WHERE rolcanlogin\n ORDER BY rolname;",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " rolname  | rolsuper | rolvaliduntil \n----------+----------+---------------\n app_user | f        | \n postgres | t        | \n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Ask of each login role: does it still need to exist, does it need superuser, should it have an expiry date? Then read the active lines of <code class=\"inline-code\">/etc/postgresql/18/main/pg_hba.conf</code> with <code class=\"inline-code\">sudo grep -vE '^\\s*(#|$)' /etc/postgresql/18/main/pg_hba.conf</code> and confirm no rule is wider than needed (Parts 6 and 43)."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Last, check for a new minor release. Minor releases contain only bug and security fixes and are installed with a normal package upgrade and a restart (Part 44)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "apt-cache policy postgresql-18 | head -3\nsudo -u postgres psql -X -Atc \"SHOW server_version;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "postgresql-18:\n  Installed: 18.7-1.pgdg24.04+5\n  Candidate: 18.7-1.pgdg24.04+5\n18.7 (Ubuntu 18.7-1.pgdg24.04+5)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Installed and Candidate are the same, so this server is on the newest PostgreSQL 18 minor release in the PGDG repository. When they differ, read the release notes and schedule the upgrade. Close the month by rerunning the days-until-full script from Step 8 with the full month of history and writing the answer in your capacity notes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "The checklist at a glance",
+    "level": 2
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "When",
+      "Check",
+      "How"
+     ],
+     [
+      "Daily",
+      "Cluster online",
+      "pg_lsclusters"
+     ],
+     [
+      "Daily",
+      "Free disk on data and WAL",
+      "df -h"
+     ],
+     [
+      "Daily",
+      "Connections, long transactions, blocking",
+      "pg_stat_activity, pg_blocking_pids()"
+     ],
+     [
+      "Daily",
+      "WAL archiving and replication",
+      "pg_stat_archiver, pg_stat_replication"
+     ],
+     [
+      "Daily",
+      "Last night's backup finished",
+      "Your backup tool, e.g. pgbackrest info"
+     ],
+     [
+      "Daily",
+      "FATAL and PANIC in the log",
+      "grep today's date in the server log"
+     ],
+     [
+      "Weekly",
+      "Wraparound age",
+      "age(datfrozenxid)"
+     ],
+     [
+      "Weekly",
+      "Dead rows, autovacuum activity",
+      "pg_stat_user_tables"
+     ],
+     [
+      "Weekly",
+      "Unused indexes, top queries",
+      "pg_stat_user_indexes, pg_stat_statements"
+     ],
+     [
+      "Weekly",
+      "Temp files, deadlocks, checkpoints",
+      "pg_stat_database, pg_stat_checkpointer"
+     ],
+     [
+      "Weekly",
+      "Restore test",
+      "Part 22 drill"
+     ],
+     [
+      "Monthly",
+      "Corruption check",
+      "pg_amcheck"
+     ],
+     [
+      "Monthly",
+      "Settings, roles, pg_hba.conf",
+      "pg_settings, pg_roles"
+     ],
+     [
+      "Monthly",
+      "Minor release available",
+      "apt-cache policy postgresql-18"
+     ],
+     [
+      "Monthly",
+      "Growth forecast",
+      "days_until_full.sql"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Cron job fails with peer authentication",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A job in root's crontab that runs psql as root fails like this:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: FATAL:  Peer authentication failed for user \"postgres\"",
+    "caption": "Output of sudo psql -X -U postgres -d dba"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Peer authentication requires the OS user to match the database user. Fix: run the job as the postgres user, by putting <code class=\"inline-code\">postgres</code> in the user column of an <code class=\"inline-code\">/etc/cron.d</code> file as in Step 6, or with <code class=\"inline-code\">sudo crontab -u postgres -e</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "pg_amcheck: command not found",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">sudo: pg_amcheck: command not found</code> means you called it by name. Ubuntu only puts some client programs on the PATH through its wrapper. Use the full path <code class=\"inline-code\">/usr/lib/postgresql/18/bin/pg_amcheck</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Forecasting from database size only",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">pg_database_size()</code> leaves out <code class=\"inline-code\">pg_wal</code>, server logs and anything else on the same file system. In our lab pg_wal (65 MB) was larger than all the data. Always forecast from <code class=\"inline-code\">df</code> free space, and watch WAL volume as a separate number."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Resetting statistics to get a clean week",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "It is tempting to run <code class=\"inline-code\">SELECT pg_stat_reset();</code> every Monday. The documentation warns that this also resets the counters autovacuum uses to decide when to vacuum and analyze, which can lead to bloat and stale planner statistics. If you do reset, run a database-wide <code class=\"inline-code\">ANALYZE</code> afterwards. A better habit is to save the counters each week and compare them."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "A script nobody reads",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A cron job that writes a log file no one opens is not monitoring. Either read the daily output every morning, or make the script exit non-zero and send an alert when a section finds something, and check every few weeks that the jobs still run."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Extend the capacity setup so it also records the size of the 10 largest tables in each database every day, in a new table <code class=\"inline-code\">table_size_history</code>, and write a query that shows which table grew the most in the last 7 days.",
+      "items": []
+     },
+     {
+      "content": "Add a ninth section to <code class=\"inline-code\">pg_daily_check.sh</code> that prints any database whose <code class=\"inline-code\">age(datfrozenxid)</code> is above 50% of <code class=\"inline-code\">autovacuum_freeze_max_age</code>.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Answers",
+    "text": "Answer 1: create <code class=\"inline-code\">table_size_history (snap_date date, datname name, table_name text, size_bytes bigint, PRIMARY KEY (snap_date, datname, table_name))</code>. Because a SQL session sees only its own database, run one insert per database from the shell, for example <code class=\"inline-code\">for db in shop; do psql -X -q -d \"$db\" -c \"COPY (SELECT current_date, current_database(), c.oid::regclass::text, pg_total_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','m','p') AND n.nspname NOT IN ('pg_catalog','information_schema') ORDER BY 4 DESC LIMIT 10) TO STDOUT\" | psql -X -q -d dba -c \"COPY table_size_history FROM STDIN\"; done</code>, then compare today's row with the row from 7 days ago using <code class=\"inline-code\">lag()</code> or a self-join on table_name. Answer 2: add <code class=\"inline-code\">$PSQL -c \"SELECT datname, age(datfrozenxid) FROM pg_database WHERE age(datfrozenxid) > current_setting('autovacuum_freeze_max_age')::int / 2;\"</code>; on a healthy server it returns 0 rows."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# Size of every database (psql as postgres)\nsudo -u postgres psql -X -c \"SELECT datname, pg_size_pretty(pg_database_size(datname)) FROM pg_database ORDER BY pg_database_size(datname) DESC;\"\n\n# Free space on the data directory and size of pg_wal\ndf -h /var/lib/postgresql/18/main\nsudo du -sh /var/lib/postgresql/18/main/base /var/lib/postgresql/18/main/pg_wal\n\n# Create the dba database with size_history and wal_history (Step 4), then take a snapshot\nsudo -u postgres psql -X -q -d dba -f /var/lib/postgresql/dba/capacity_snapshot.sql\n\n# Schedule snapshot (00:05) and daily check (07:00)\nsudo tee /etc/cron.d/postgresql-dba    # contents as in Step 6\nsudo chmod 644 /etc/cron.d/postgresql-dba\n\n# Days until the data disk is full\nsudo -u postgres psql -X -d dba -v free_bytes=$(df --output=avail -B1 /var/lib/postgresql/18/main | tail -1) -f /var/lib/postgresql/dba/days_until_full.sql\n\n# Daily health check\nsudo -u postgres /usr/local/bin/pg_daily_check.sh\n\n# End an abandoned session that blocks others (check the PID first)\nsudo -u postgres psql -X -c \"SELECT pg_terminate_backend(<pid>);\"\n\n# Weekly: wraparound age\nsudo -u postgres psql -X -c \"SELECT datname, age(datfrozenxid) FROM pg_database ORDER BY 2 DESC;\"\n\n# Monthly: corruption check of all databases\nsudo -u postgres /usr/lib/postgresql/18/bin/pg_amcheck --all --install-missing --progress\n\n# Monthly: changed settings and pending restarts\nsudo -u postgres psql -X -c \"SELECT name, setting, boot_val FROM pg_settings WHERE source = 'configuration file' AND setting IS DISTINCT FROM boot_val;\"\nsudo -u postgres psql -X -c \"SELECT name FROM pg_settings WHERE pending_restart;\"\n\n# Monthly: newer minor release available?\napt-cache policy postgresql-18 | head -3\n\n# Cleanup of the lab (not on a server where you keep the history)\nsudo rm /etc/cron.d/postgresql-dba\nsudo -u postgres psql -X -c \"DROP DATABASE dba;\" -c \"DROP DATABASE shop;\"",
+    "caption": ""
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "",
+    "text": "The last two commands delete the cron jobs and drop the <code class=\"inline-code\">dba</code> and <code class=\"inline-code\">shop</code> databases with all their history. Run them only on the lab server, never on a server whose history or data you want to keep."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "Capacity planning needs a history: record database size and WAL position at the same time every day",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Forecast from free disk space (<code class=\"inline-code\">df</code>), not from database size alone; pg_wal and logs share the disk",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Turn the history into growth per day and days until full, and act while the answer is still in months",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Watch connection headroom against max_connections minus the reserved slots",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Daily: cluster up, disk, connections, long or idle transactions, blocking, archiving, replication, backups, FATAL and PANIC in the log",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Weekly: wraparound age, dead rows, unused indexes, top queries, temp files, checkpoints and a restore test",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Monthly: pg_amcheck, configuration and role review, minor release check and a fresh growth forecast",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Automate with cron as the postgres user, and check that the jobs ran",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 51 we map Oracle DBA concepts to PostgreSQL, for DBAs moving from Oracle to PostgreSQL."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your disk will fill up one day. The real question is whether you find out from a query or from a 2 a.m. outage.\n\nPart 50 of my PostgreSQL DBA series: capacity planning plus a daily, weekly and monthly DBA checklist, all run on PostgreSQL 18.\n\n→ Record pg_database_size() and pg_current_wal_lsn() once a day in a small dba database. One reading tells you nothing; a history gives you a growth rate.\n→ Forecast from df free space, not database size. In my lab pg_wal was bigger than all the data.\n→ Daily: cluster up, disk, long or idle-in-transaction sessions, pg_blocking_pids(), pg_stat_archiver failures, replication, FATAL and PANIC in the log.\n→ Weekly: age(datfrozenxid), dead rows, never-used indexes, top queries from pg_stat_statements, and a restore test.\n→ Monthly: pg_amcheck for corruption (on Ubuntu it lives in /usr/lib/postgresql/18/bin), a settings and role review, and the minor release check.\n\nWhat is the one check you run every single morning?\n\nFollow the series: Part 51 maps Oracle DBA concepts to PostgreSQL.\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #DBA #Database #SQL",
+  "slides": [
+   {
+    "title": "PostgreSQL DBA daily, weekly, monthly",
+    "body": "Capacity planning and checklists, tested on PostgreSQL 18"
+   },
+   {
+    "title": "Record a size history",
+    "points": [
+     "One reading tells you nothing",
+     "Snapshot database size and WAL position daily",
+     "Run it from cron as the postgres user"
+    ],
+    "code": "INSERT INTO size_history\nSELECT current_date, datname,\n       pg_database_size(datname)\n  FROM pg_database\n WHERE datallowconn;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Days until the disk is full",
+    "points": [
+     "Average daily growth over weeks, not days",
+     "Divide df free space by it",
+     "pg_wal and logs share the disk too"
+    ]
+   },
+   {
+    "title": "Daily: is anything stuck?",
+    "code": "SELECT pid, pg_blocking_pids(pid),\n       now() - query_start AS waiting\n  FROM pg_stat_activity\n WHERE cardinality(\n         pg_blocking_pids(pid)) > 0;",
+    "lang": "postgresql",
+    "points": [
+     "Also: disk, connections, archiving, replication, FATAL in the log"
+    ]
+   },
+   {
+    "title": "Weekly: slow problems",
+    "points": [
+     "age(datfrozenxid) against autovacuum_freeze_max_age",
+     "Dead rows and last autovacuum per table",
+     "Unused indexes and top queries",
+     "Restore last night's backup"
+    ]
+   },
+   {
+    "title": "Monthly: ready for the future",
+    "points": [
+     "pg_amcheck --all for corruption",
+     "Changed settings and login roles",
+     "Newer minor release in the repository",
+     "Rerun the growth forecast"
+    ]
+   }
+  ]
+ }
+}
