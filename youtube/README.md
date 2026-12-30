@@ -200,6 +200,9 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - Ep 15 could not be scheduled on 2026-12-29: create_post for 2026-12-30 19:00 IST was refused twice with "Limit reached: You have
   already scheduled the maximum number of posts YouTube allows in a day (0)", although that day had no post. At that time Ep 8
   (6b2996dabbee64b4564c0763) was re-queued for 2026-12-29 06:21 IST, the same day as Ep 14 at 19:00.
+- 2026-12-31 run: retried Ep 15 once for 2026-12-31 19:00 IST, reusing ready asset 6b341ccbe91b07b2f62de35b (same reel.mp4).
+  create_post was refused again with the same Free plan message, nothing was created. No new episode made. Same rule
+  for the next run: retry Ep 15 once, make nothing new until automatic YouTube publishing works.
 - 2026-12-30 run: Ep 15 still unscheduled. upload_asset from the raw URL worked (asset 6b341ccbe91b07b2f62de35b, ready), but
   create_post (automatic, customScheduled 2026-12-30 19:00 IST) was refused: "Automatic publishing to YouTube is not available on
   the Free plan right now. Use notification scheduling (Notify Me) instead, or upgrade your plan." This is the real cause of the
