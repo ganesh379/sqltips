@@ -248,7 +248,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain thresholds, scale factors, worker limits and table-level overrides; parameters vary by version.
   - Format: Threshold animation · Level: Intermediate
   - Hook: Who cleans your database when the DBA is asleep?
-- [ ] Ep 058 | 2026-12-31 | Monitor Autovacuum and Vacuum Progress
+- [x] Ep 058 | 2026-12-31 | Monitor Autovacuum and Vacuum Progress (posted 2026-12-31 13:00, Buffer 6b349d45ee76f8b08e5301fe)
   - Objective: Use pg_stat_user_tables, pg_stat_progress_vacuum and logs; explain interpretation.
   - Format: Live SQL demo · Level: Intermediate
   - Hook: How to know whether autovacuum is keeping up.

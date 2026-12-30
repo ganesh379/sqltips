@@ -91,3 +91,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-28 | 13:00 | Instagram | Series Ep 055 | Why VACUUM Exists | reels/2026-12-28-1300 | 6b30a4b93b7750b7ea51093f
 - 2026-12-29 | 13:00 | Instagram | Series Ep 056 | VACUUM vs VACUUM FULL | reels/2026-12-29-1300 | 6b31f78c31208f43e1dddc26
 - 2026-12-30 | 13:00 | Instagram | Series Ep 057 | Autovacuum: How It Decides to Run | reels/2026-12-30-1300 | 6b334bcc28d8733306e84ddd
+- 2026-12-31 | 13:00 | Instagram | Series Ep 058 | Monitor Autovacuum and Vacuum Progress | reels/2026-12-31-1300 | 6b349d45ee76f8b08e5301fe
