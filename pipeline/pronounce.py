@@ -71,7 +71,7 @@ WORDS = {
     "SCRAM": "scram", "scram-sha-256": "scram shah two fifty-six", "hostssl": "host S-S-L", "hostnossl": "host no S-S-L", "IPv4": "I-P-v-four", "IPv6": "I-P-v-six", "MD5": "M-D-5", "md5": "M-D-5", "RLS": "R-L-S",
     "hba": "H-B-A", "HBA": "H-B-A", "ctl": "control", "conf": "conf", "mem": "mem",
     "stat": "stat", "xact": "transaction", "lsn": "L-S-N", "xid": "X-I-D", "oid": "O-I-D",
-    "autovacuum": "auto vacuum", "basebackup": "base backup", "isready": "is ready",
+    "autovacuum": "auto vacuum", "blks": "blocks", "n": "N", "basebackup": "base backup", "isready": "is ready",
     "waldump": "wall dump", "receivewal": "receive wall", "dumpall": "dump all",
     "statio": "stat I-O", "relfilenode": "rel file node", "fsm": "F-S-M", "vm": "V-M", "tblspc": "T-B-L-S-P-C", "filepath": "file path", "filenode": "file node", "pid": "P-I-D", "repack": "re-pack", "REPACK": "re-pack", "authid": "auth I-D", "rolpassword": "role password",
     "tableoid": "table O-I-D", "ctid": "C-T-I-D", "ctids": "C-T-I-Ds", "freespace": "free space", "pageinspect": "page inspect", "xmin": "X-min", "xmax": "X-max",
