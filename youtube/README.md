@@ -203,6 +203,9 @@ Scenes are drawn in real screen pixels (camera x 540, y 800, s 1; it only breath
 - 2026-12-31 run: retried Ep 15 once for 2026-12-31 19:00 IST, reusing ready asset 6b341ccbe91b07b2f62de35b (same reel.mp4).
   create_post was refused again with the same Free plan message, nothing was created. No new episode made. Same rule
   for the next run: retry Ep 15 once, make nothing new until automatic YouTube publishing works.
+- 2027-01-01 run: retried Ep 15 once for 2027-01-01 19:00 IST with the same ready asset 6b341ccbe91b07b2f62de35b and title
+  "pg_ctl: PostgreSQL Start, Stop, Restart, Reload ఎలా చేయాలి | PostgreSQL DBA Telugu". Refused again (HTTP 400, same Free plan
+  message), nothing created. No new episode made. Same rule for the next run.
 - 2026-12-30 run: Ep 15 still unscheduled. upload_asset from the raw URL worked (asset 6b341ccbe91b07b2f62de35b, ready), but
   create_post (automatic, customScheduled 2026-12-30 19:00 IST) was refused: "Automatic publishing to YouTube is not available on
   the Free plan right now. Use notification scheduling (Notify Me) instead, or upgrade your plan." This is the real cause of the
