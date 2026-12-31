@@ -1,0 +1,1554 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL DBA Part 51: From Oracle DBA to PostgreSQL DBA",
+ "slug": "postgresql-dba-part-51-oracle-dba-to-postgresql-dba",
+ "category": "postgresql",
+ "description": "An Oracle DBA's map to PostgreSQL 18: instance, SGA, redo, undo, users and schemas, V$ views and RMAN, with tested commands and the SQL habits to unlearn.",
+ "focusKeyword": "oracle dba to postgresql dba",
+ "tags": [
+  "postgresql-dba-series",
+  "oracle-to-postgresql",
+  "migration",
+  "architecture"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-1-dba-role-and-architecture/",
+  "/posts/plsql/oracle-database-architecture-the-hidden-engine-of-data-powerhouse/",
+  "/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Porting from Oracle PL/SQL",
+   "url": "https://www.postgresql.org/docs/18/plpgsql-porting.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Shutting Down the Server",
+   "url": "https://www.postgresql.org/docs/18/server-shutdown.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_ctl",
+   "url": "https://www.postgresql.org/docs/18/app-pg-ctl.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Schemas",
+   "url": "https://www.postgresql.org/docs/18/ddl-schemas.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Lexical Structure (identifier case folding)",
+   "url": "https://www.postgresql.org/docs/18/sql-syntax-lexical.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Routine Vacuuming",
+   "url": "https://www.postgresql.org/docs/18/routine-vacuuming.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Resource Consumption (io_method, io_workers, memory)",
+   "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Setting Parameters (ALTER SYSTEM, postgresql.auto.conf)",
+   "url": "https://www.postgresql.org/docs/18/config-setting.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: pg_settings",
+   "url": "https://www.postgresql.org/docs/18/view-pg-settings.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: System Administration Functions (pg_switch_wal)",
+   "url": "https://www.postgresql.org/docs/18/functions-admin.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: The Cumulative Statistics System",
+   "url": "https://www.postgresql.org/docs/18/monitoring-stats.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Database File Layout",
+   "url": "https://www.postgresql.org/docs/18/storage-file-layout.html"
+  },
+  {
+   "title": "pg_ctlcluster(1) man page (postgresql-common, default stop mode fast)",
+   "url": "https://manpages.ubuntu.com/manpages/noble/man1/pg_ctlcluster.1.html"
+  }
+ ],
+ "reviewNotes": "Series part 51. Publish Part 50 first (Parts 46-50 are still drafts; Part 50 is named in the intro without a link). TESTED ON PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) from apt.postgresql.org on Ubuntu 24.04.5 LTS; documentation followed: PostgreSQL 18 (/docs/18/ URLs). All PostgreSQL and shell outputs are real and from this run; PIDs, OIDs, LSNs, XIDs and timestamps are from the test run. Sandbox notes: the Ubuntu archive was unreachable, so the liburing2 dependency of postgresql-18 was met by building liburing 2.5 from source plus a placeholder package, and the cluster was created with pg_createcluster 18 main --port 5432. No systemd in the sandbox: start/stop were tested with pg_ctlcluster only (systemctl commands are given as in earlier parts but not run). The pg_ctlcluster default stop mode (fast) was checked in /usr/bin/pg_ctlcluster and its man page. The Oracle side of every mapping comes from general Oracle knowledge, not from a document fetched in this run: please check the Oracle claims (process mapping PMON/DBWn/CKPT/LGWR/ARCn, SHUTDOWN mode equivalence, '' = NULL, statement-level rollback, implicit commit on DDL, identity columns and FETCH FIRST in 12c+). The process and tool mappings are marked as closest matches, not exact equivalents. Also verify from memory-based PostgreSQL claims: old_snapshot_threshold removed in PostgreSQL 17; public schema CREATE revoked from PUBLIC in PostgreSQL 15 (the 'permission denied for schema public' error was reproduced in the test); psql ON_ERROR_ROLLBACK interactive. Observed: running SHOW in the same psql session immediately after pg_reload_conf() printed the old work_mem value (documented asynchronous reload), so the article runs checks in a new psql call and has a note about it. VACUUM VERBOSE output is trimmed to its first lines (caption says so). pgstattuple was not used. FAQ section skipped. Length is near the upper end of the series range because of the mapping tables.",
+ "generatedAt": "2026-12-31T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is Part 51 of the PostgreSQL DBA series. In Part 50 we built a capacity plan and the daily, weekly and monthly DBA checklist. This part is for the many readers who already run Oracle databases: it maps the Oracle concepts you know (instance, SGA, PGA, redo, undo, tablespaces, users and schemas, the data dictionary, RMAN, Data Guard) to their PostgreSQL equivalents, and shows you where the two products behave differently enough to cause real mistakes."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The short answer: most Oracle ideas have a PostgreSQL counterpart, but three of them work in a truly different way. PostgreSQL has <b>no undo tablespace</b> (old row versions stay inside the table and VACUUM cleans them up), a <b>user is not a schema</b> (roles belong to the whole cluster, schemas belong to one database), and <b>DDL is transactional</b> (a CREATE TABLE can be rolled back). By the end of this part you will be able to translate your Oracle habits into PostgreSQL commands on Ubuntu, and you will know which habits to drop."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What you will learn",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "How an Oracle instance and database map to a PostgreSQL cluster, its processes and its files",
+      "items": []
+     },
+     {
+      "content": "Where the SGA, PGA, spfile and ALTER SYSTEM SCOPE ideas live in PostgreSQL",
+      "items": []
+     },
+     {
+      "content": "Why an Oracle user is not the same thing as a PostgreSQL role, and how to build an Oracle-style user-and-schema pair",
+      "items": []
+     },
+     {
+      "content": "How redo, archivelog mode and undo translate to WAL, archive_mode and MVCC with VACUUM",
+      "items": []
+     },
+     {
+      "content": "Which V$ and DBA_ views to replace with which pg_ views, and the Oracle tools (RMAN, Data Pump, Data Guard, AWR) to replace with which PostgreSQL tools",
+      "items": []
+     },
+     {
+      "content": "The SQL behaviours that trip up Oracle DBAs: empty strings, DUAL, identifier case and aborted transactions",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Prerequisites",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "The earlier parts of the series. This part links back to many of them, especially <a href=\"/posts/postgresql/postgresql-dba-part-1-dba-role-and-architecture/\">Part 1</a> (architecture), <a href=\"/posts/postgresql/postgresql-dba-part-8-databases-schemas-search-path/\">Part 8</a> (databases and schemas), <a href=\"/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/\">Part 11</a> (MVCC) and <a href=\"/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/\">Part 15</a> (WAL).",
+      "items": []
+     },
+     {
+      "content": "One Ubuntu server (we call it db1) with PostgreSQL 18 installed from the PGDG repository, as in <a href=\"/posts/postgresql/postgresql-dba-part-2-install-postgresql-18-ubuntu/\">Part 2</a>, with the cluster 18 main running on port 5432.",
+      "items": []
+     },
+     {
+      "content": "A login with sudo rights, so you can run commands as the postgres operating system user.",
+      "items": []
+     },
+     {
+      "content": "Some Oracle DBA experience helps, but every PostgreSQL command is explained, so you can follow along without it.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How it works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Oracle and PostgreSQL solve the same problems: keep data safe on disk, let many sessions read and change it at once, and recover after a crash. So the big building blocks line up. Both have a shared memory cache, a log written before the data files change, background processes that flush dirty blocks, and a catalog that describes every object."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The words differ, and sometimes the same word means something else. The table below is the map you will use for the rest of this part. Read the left column as \"what you call it in Oracle\" and the right column as \"what to look for in PostgreSQL\"."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Oracle",
+      "PostgreSQL",
+      "Notes"
+     ],
+     [
+      "Instance (SGA + background processes)",
+      "Cluster \"18 main\": the postmaster process, its child processes and shared memory",
+      "One cluster = one data directory, one port"
+     ],
+     [
+      "Container database with several PDBs",
+      "One cluster with several databases",
+      "The closest match; a session connects to one database"
+     ],
+     [
+      "SGA buffer cache",
+      "<code class=\"inline-code\">shared_buffers</code>",
+      "Default 128MB; PostgreSQL also relies on the Linux page cache"
+     ],
+     [
+      "PGA (sort and hash memory)",
+      "<code class=\"inline-code\">work_mem</code>, <code class=\"inline-code\">maintenance_work_mem</code>",
+      "Set per operation, not per instance"
+     ],
+     [
+      "Redo log buffer",
+      "<code class=\"inline-code\">wal_buffers</code>",
+      "Default is sized from shared_buffers"
+     ],
+     [
+      "spfile / init.ora",
+      "<code class=\"inline-code\">postgresql.conf</code> + <code class=\"inline-code\">postgresql.auto.conf</code>",
+      "ALTER SYSTEM writes postgresql.auto.conf"
+     ],
+     [
+      "Control file",
+      "<code class=\"inline-code\">global/pg_control</code>",
+      "Inside the data directory"
+     ],
+     [
+      "Online redo logs",
+      "WAL segment files in <code class=\"inline-code\">pg_wal/</code>",
+      "16 MB files, recycled after checkpoints"
+     ],
+     [
+      "ARCHIVELOG mode",
+      "<code class=\"inline-code\">archive_mode = on</code> + <code class=\"inline-code\">archive_command</code>",
+      "Covered in Part 19"
+     ],
+     [
+      "Undo tablespace",
+      "No equivalent: old row versions stay in the table",
+      "VACUUM removes them later"
+     ],
+     [
+      "Datafiles and tablespaces",
+      "One or more files per table under <code class=\"inline-code\">base/</code>; a tablespace is just a directory",
+      "Covered in Part 9"
+     ],
+     [
+      "User = schema",
+      "Role (cluster-wide) and schema (per database) are separate objects",
+      "Create both to get Oracle behaviour"
+     ],
+     [
+      "SYS / SYSDBA, <code class=\"inline-code\">sqlplus / as sysdba</code>",
+      "The postgres superuser, <code class=\"inline-code\">sudo -u postgres psql</code>",
+      "Operating system login via peer authentication"
+     ],
+     [
+      "Listener (listener.ora)",
+      "<code class=\"inline-code\">listen_addresses</code> and <code class=\"inline-code\">port</code> in postgresql.conf, plus <code class=\"inline-code\">pg_hba.conf</code>",
+      "The postmaster itself listens; no separate listener process"
+     ],
+     [
+      "Alert log",
+      "<code class=\"inline-code\">/var/log/postgresql/postgresql-18-main.log</code>",
+      "Errors, startups, shutdowns and checkpoints all go here"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Keep one difference in mind while you read: Oracle saves old versions of changed rows in a separate undo area, while PostgreSQL writes the new version of a row next to the old one in the same table. Think of Oracle as keeping old drafts in a separate drawer, and PostgreSQL as leaving the crossed-out lines on the same page until a cleaner (VACUUM) comes by. Many of the operational differences in this part come from that one design choice."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Map the instance to a PostgreSQL cluster",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Oracle you check the instance with <code class=\"inline-code\">ps -ef | grep pmon</code> and <code class=\"inline-code\">v$instance</code>. On Ubuntu, PostgreSQL clusters are managed by the postgresql-common tools you met in Part 2, so the first command is different."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: List the clusters on the server",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as any operating system user.</b> <code class=\"inline-code\">pg_lsclusters</code> lists every cluster on the machine, like checking the oratab file for every instance."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "pg_lsclusters",
+    "caption": "List all PostgreSQL clusters on this server"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Each line is one cluster: its major version, name, port, status, owner, data directory and log file. The Log file column is your alert log. Several clusters (even of different major versions) can run on one server, each on its own port, just as several Oracle instances can share one host."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> the Status column says <code class=\"inline-code\">online</code>. If it says <code class=\"inline-code\">down</code>, start it with <code class=\"inline-code\">sudo systemctl start postgresql@18-main</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: Match the background processes",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as any user.</b> List the processes that belong to the postgres operating system user."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "ps -u postgres -o pid,cmd",
+    "caption": "Show PostgreSQL processes"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "-u postgres",
+      "Select processes owned by the postgres user"
+     ],
+     [
+      "-o pid,cmd",
+      "Print only the process ID and the full command line"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  PID CMD\n16983 /usr/lib/postgresql/18/bin/postgres -D /var/lib/postgresql/18/main -c config_file=/etc/postgresql/18/main/postgresql.conf\n16984 postgres: 18/main: io worker 0\n16985 postgres: 18/main: io worker 1\n16986 postgres: 18/main: io worker 2\n16987 postgres: 18/main: checkpointer \n16988 postgres: 18/main: background writer \n16990 postgres: 18/main: walwriter \n16991 postgres: 18/main: autovacuum launcher \n16992 postgres: 18/main: logical replication launcher ",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first line is the <b>postmaster</b>, the parent process. It listens on the port, starts a new backend process for every connection and restarts the others if one crashes. The rest are its children. Here is the closest Oracle match for each one:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "PostgreSQL process",
+      "Closest Oracle process",
+      "What it does"
+     ],
+     [
+      "postmaster (postgres -D ...)",
+      "Listener + PMON",
+      "Accepts connections, forks backends, supervises children"
+     ],
+     [
+      "backend (one per connection)",
+      "Dedicated server process",
+      "Runs the SQL for one session"
+     ],
+     [
+      "checkpointer",
+      "CKPT (and DBWn at checkpoint time)",
+      "Writes all dirty buffers at each checkpoint"
+     ],
+     [
+      "background writer",
+      "DBWn",
+      "Writes some dirty buffers ahead of time so backends rarely have to"
+     ],
+     [
+      "walwriter",
+      "LGWR",
+      "Flushes WAL from wal_buffers to pg_wal"
+     ],
+     [
+      "archiver (only when archive_mode is on)",
+      "ARCn",
+      "Copies finished WAL segments to the archive"
+     ],
+     [
+      "autovacuum launcher and workers",
+      "No equivalent",
+      "Cleans up old row versions and updates statistics"
+     ],
+     [
+      "io worker 0, 1, 2",
+      "No direct equivalent",
+      "New in PostgreSQL 18: carry out asynchronous I/O (io_method = worker, io_workers = 3 by default)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "While a session is connected you also see its backend process. Its title shows the user, database, client and current command, for example <code class=\"inline-code\">postgres: 18/main: postgres erp [local] SELECT</code>. That is the PostgreSQL version of looking up a server process in <code class=\"inline-code\">v$process</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: Startup and shutdown modes",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Oracle has SHUTDOWN NORMAL, IMMEDIATE and ABORT. PostgreSQL has three shutdown modes with very similar meanings. On Ubuntu you use <code class=\"inline-code\">pg_ctlcluster</code> (or the systemd unit postgresql@18-main) rather than calling pg_ctl directly."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Oracle",
+      "PostgreSQL mode",
+      "What PostgreSQL does"
+     ],
+     [
+      "SHUTDOWN NORMAL",
+      "smart",
+      "Refuses new connections, waits for all existing sessions to end"
+     ],
+     [
+      "SHUTDOWN IMMEDIATE",
+      "fast (the default)",
+      "Refuses new connections, rolls back active transactions, disconnects clients, then shuts down cleanly"
+     ],
+     [
+      "SHUTDOWN ABORT",
+      "immediate",
+      "Stops all processes without a clean shutdown; the next start runs crash recovery by replaying WAL"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as a user with sudo rights.</b> Stop the cluster in fast mode and start it again."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo pg_ctlcluster 18 main stop -m fast\npg_lsclusters 18 main\nsudo pg_ctlcluster 18 main start\npg_lsclusters 18 main",
+    "caption": "Fast shutdown and start, like SHUTDOWN IMMEDIATE and STARTUP"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Option",
+      "What it does"
+     ],
+     [
+      "18 main",
+      "The cluster version and name"
+     ],
+     [
+      "stop / start",
+      "The action to perform"
+     ],
+     [
+      "-m fast",
+      "Shutdown mode: smart, fast or immediate (fast is the default for pg_ctlcluster)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "Ver Cluster Port Status Owner    Data directory              Log file\n18  main    5432 down   postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log\nVer Cluster Port Status Owner    Data directory              Log file\n18  main    5432 online postgres /var/lib/postgresql/18/main /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> read the end of the server log, the way you would read the alert log after a bounce."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo tail -n 10 /var/log/postgresql/postgresql-18-main.log",
+    "caption": "Read the last lines of the server log"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "2026-12-31 12:37:50.277 UTC [16824] LOG:  received fast shutdown request\n2026-12-31 12:37:50.277 UTC [16824] LOG:  aborting any active transactions\n2026-12-31 12:37:50.279 UTC [16828] LOG:  checkpoint starting: shutdown immediate\n2026-12-31 12:37:50.302 UTC [16828] LOG:  checkpoint complete: wrote 971 buffers (5.9%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=0.014 s, sync=0.008 s, total=0.024 s; sync files=321, longest=0.001 s, average=0.001 s; distance=8813 kB, estimate=8813 kB; lsn=0/200CA20, redo lsn=0/200CA20\n2026-12-31 12:37:50.309 UTC [16824] LOG:  database system is shut down\n2026-12-31 12:37:50.469 UTC [16983] LOG:  starting PostgreSQL 18.7 (Ubuntu 18.7-1.pgdg24.04+5) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit\n2026-12-31 12:37:50.469 UTC [16983] LOG:  listening on IPv4 address \"127.0.0.1\", port 5432\n2026-12-31 12:37:50.469 UTC [16983] LOG:  listening on Unix socket \"/var/run/postgresql/.s.PGSQL.5432\"\n2026-12-31 12:37:50.472 UTC [16989] LOG:  database system was shut down at 2026-12-31 12:37:50 UTC\n2026-12-31 12:37:50.475 UTC [16983] LOG:  database system is ready to accept connections",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A fast shutdown wrote a final checkpoint, so the next start needed no recovery (\"database system was shut down at ...\"). The words \"shutdown immediate\" in the checkpoint line describe the checkpoint itself (written at once, without spreading the I/O), not the immediate shutdown mode."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Immediate shutdown and kill -9",
+    "text": "Like SHUTDOWN ABORT, <code class=\"inline-code\">-m immediate</code> skips the clean shutdown, and the documentation recommends it only in emergencies. Never stop PostgreSQL with <code class=\"inline-code\">kill -9</code> on the postmaster: the documentation warns that SIGKILL prevents the server from releasing shared memory and semaphores, and can leave child processes running."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Memory and parameters: SGA, PGA and the spfile",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 4: Find the SGA and PGA equivalents",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user in psql.</b> In Oracle you would run <code class=\"inline-code\">show parameter sga</code>. In PostgreSQL every parameter is a row in the <code class=\"inline-code\">pg_settings</code> view, the equivalent of <code class=\"inline-code\">v$parameter</code>."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql",
+    "caption": "Connect as the superuser, like sqlplus / as sysdba"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT name, current_setting(name) AS value, context\n  FROM pg_settings\n WHERE name IN ('shared_buffers','wal_buffers','work_mem',\n                'maintenance_work_mem','max_connections')\n ORDER BY name;",
+    "caption": "The main memory settings"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         name         | value |  context   \n----------------------+-------+------------\n maintenance_work_mem | 64MB  | user\n max_connections      | 100   | postmaster\n shared_buffers       | 128MB | postmaster\n wal_buffers          | 4MB   | postmaster\n work_mem             | 4MB   | user",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">shared_buffers</code> is the buffer cache, the biggest part of what you would call the SGA. Unlike Oracle, PostgreSQL reads through the Linux page cache, so the usual starting point is a modest share of RAM rather than most of it (<a href=\"/posts/postgresql/postgresql-dba-part-28-memory-tuning/\">Part 28</a> covers sizing). <code class=\"inline-code\">work_mem</code> is PGA-like memory, but it is a limit <b>per sort or hash operation</b>, not a total: one complex query in one session can use several multiples of it. There is no single PGA_AGGREGATE_LIMIT style total in PostgreSQL."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">context</code> column tells you how a change takes effect. <code class=\"inline-code\">postmaster</code> means the setting can only be changed with a restart (like SCOPE=SPFILE followed by a bounce). <code class=\"inline-code\">user</code> means any session can change it for itself with <code class=\"inline-code\">SET</code>, like ALTER SESSION."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 5: ALTER SYSTEM and the restart-only settings",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user.</b> PostgreSQL also has <code class=\"inline-code\">ALTER SYSTEM</code>. It writes the setting to <code class=\"inline-code\">/var/lib/postgresql/18/main/postgresql.auto.conf</code>, which is read after <code class=\"inline-code\">/etc/postgresql/18/main/postgresql.conf</code> and overrides it. There is no SCOPE clause: the value is always written to the file, and a reload or restart decides when it becomes active."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"ALTER SYSTEM SET work_mem = '16MB';\" -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"ALTER SYSTEM SET shared_buffers = '256MB';\" -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT name, current_setting(name) AS value, pending_restart FROM pg_settings WHERE name IN ('work_mem','shared_buffers');\"",
+    "caption": "Change one reloadable and one restart-only setting"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      name      | value | pending_restart \n----------------+-------+-----------------\n shared_buffers | 128MB | t\n work_mem       | 16MB  | f",
+    "caption": "Output (of the last command)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The reload made <code class=\"inline-code\">work_mem</code> active at once. <code class=\"inline-code\">shared_buffers</code> still shows 128MB, and <code class=\"inline-code\">pending_restart = t</code> tells you a restart (<code class=\"inline-code\">sudo systemctl restart postgresql@18-main</code>) is needed. This is the PostgreSQL version of a parameter changed with SCOPE=SPFILE."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> look at the file ALTER SYSTEM wrote."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo cat /var/lib/postgresql/18/main/postgresql.auto.conf",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "# Do not edit this file manually!\n# It will be overwritten by the ALTER SYSTEM command.\nwork_mem = '16MB'\nshared_buffers = '256MB'",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Undo:</b> remove both lines and reload. After this, the query from Step 5 shows 128MB and 4MB with pending_restart false."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "sudo -u postgres psql -c \"ALTER SYSTEM RESET work_mem;\" -c \"ALTER SYSTEM RESET shared_buffers;\" -c \"SELECT pg_reload_conf();\"",
+    "caption": "Undo the two ALTER SYSTEM changes"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "note",
+    "title": "",
+    "text": "A reload is asynchronous. The documentation says existing sessions adopt new values after they finish the command they are running, so a <code class=\"inline-code\">SHOW work_mem</code> in the same psql call right after <code class=\"inline-code\">pg_reload_conf()</code> can still print the old value. Run the check in a new command or session, as above."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Users, schemas and the data dictionary",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 6: Build an Oracle-style user and schema",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Oracle, <code class=\"inline-code\">CREATE USER hr</code> creates both a login and a schema called HR. In PostgreSQL these are two separate objects. A <b>role</b> (user) belongs to the whole cluster and can connect to any database it is allowed into. A <b>schema</b> belongs to one database. To get Oracle behaviour, create a role and a schema with the same name, owned by that role. The documentation calls this the \"user-private schemas\" pattern."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, as the postgres user in psql.</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE ROLE hr LOGIN PASSWORD 'Change_me_123';\nCREATE DATABASE erp;\n\\c erp\nCREATE SCHEMA hr AUTHORIZATION hr;\nSET ROLE hr;\nSHOW search_path;",
+    "caption": "Create the hr user, the erp database and the hr schema"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE ROLE\nCREATE DATABASE\nYou are now connected to database \"erp\" as user \"postgres\".\nCREATE SCHEMA\nSET\n   search_path   \n-----------------\n \"$user\", public",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">AUTHORIZATION hr</code> makes hr the owner of the schema. The default <code class=\"inline-code\">search_path</code> starts with <code class=\"inline-code\">\"$user\"</code>: a schema with the same name as the current user is searched first. That is why, as hr, unqualified names land in the hr schema, just as they would in Oracle. (<code class=\"inline-code\">SET ROLE hr</code> lets the superuser act as hr for the test.) Now create a small table as hr:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE employees (\n  emp_id     integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  first_name text NOT NULL,\n  dept       text,\n  salary     numeric(10,2)\n);\nINSERT INTO employees (first_name, dept, salary) VALUES\n  ('Asha','SALES',52000), ('Ravi','IT',78000),\n  ('Meena','IT',81000), ('John','HR',45000);\nSELECT current_user, current_schema();\nRESET ROLE;",
+    "caption": "Sample table, created as hr"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nINSERT 0 4\n current_user | current_schema \n--------------+----------------\n hr           | hr\n(1 row)\n\nRESET",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Note the data types: the documentation's porting chapter advises <code class=\"inline-code\">text</code> or <code class=\"inline-code\">varchar</code> instead of VARCHAR2, and <code class=\"inline-code\">numeric</code> instead of NUMBER. Identity columns work as in Oracle 12c and later."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> <code class=\"inline-code\">\\dn</code> lists schemas and their owners."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "\\dn",
+    "caption": ""
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "      List of schemas\n  Name  |       Owner       \n--------+-------------------\n hr     | hr\n public | pg_database_owner",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Undo</b> (only when you are finished with this part): <code class=\"inline-code\">\\c postgres</code>, then <code class=\"inline-code\">DROP DATABASE erp;</code> and <code class=\"inline-code\">DROP ROLE hr;</code>. Roles and privileges in depth are in <a href=\"/posts/postgresql/postgresql-dba-part-7-roles-and-privileges/\">Part 7</a>, schemas and search_path in <a href=\"/posts/postgresql/postgresql-dba-part-8-databases-schemas-search-path/\">Part 8</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 7: Replace your V$ and DBA_ queries",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, connected to erp as postgres.</b> PostgreSQL keeps its data dictionary in the <code class=\"inline-code\">pg_catalog</code> schema, plus the standard <code class=\"inline-code\">information_schema</code> views. The cumulative statistics views (<code class=\"inline-code\">pg_stat_*</code>) play the role of the V$ views. Here are the replacements you will use most:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Oracle",
+      "PostgreSQL"
+     ],
+     [
+      "DBA_TABLES",
+      "pg_tables, or information_schema.tables"
+     ],
+     [
+      "DBA_USERS",
+      "pg_roles (\\du in psql)"
+     ],
+     [
+      "DBA_SEGMENTS (size)",
+      "pg_relation_size(), pg_total_relation_size()"
+     ],
+     [
+      "DBA_DATA_FILES",
+      "pg_relation_filepath() for one table; one directory per database under base/"
+     ],
+     [
+      "V$PARAMETER",
+      "pg_settings (SHOW name)"
+     ],
+     [
+      "V$SESSION",
+      "pg_stat_activity"
+     ],
+     [
+      "V$LOCK",
+      "pg_locks, pg_blocking_pids()"
+     ],
+     [
+      "ALTER SYSTEM KILL SESSION",
+      "SELECT pg_terminate_backend(pid);"
+     ],
+     [
+      "V$SQL / AWR top SQL",
+      "pg_stat_statements extension (Part 25)"
+     ],
+     [
+      "DBMS_STATS.GATHER_TABLE_STATS",
+      "ANALYZE table_name; (autovacuum also does it)"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT schemaname, tablename, tableowner\n  FROM pg_tables WHERE schemaname = 'hr';\n\nSELECT rolname, rolsuper, rolcanlogin\n  FROM pg_roles WHERE rolname IN ('postgres','hr');\n\nSELECT pg_relation_filepath('hr.employees');",
+    "caption": "Tables, users and the file behind a table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " schemaname | tablename | tableowner \n------------+-----------+------------\n hr         | employees | hr\n(1 row)\n\n rolname  | rolsuper | rolcanlogin \n----------+----------+-------------\n postgres | t        | t\n hr       | f        | t\n(2 rows)\n\n pg_relation_filepath \n----------------------\n base/16385/16388",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The file path is relative to the data directory: the table lives in <code class=\"inline-code\">/var/lib/postgresql/18/main/base/16385/16388</code>, where 16385 is the database's OID and 16388 is the table's file number. There are no datafiles to add or resize: PostgreSQL creates and grows these files itself, and splits a table into 1 GB segment files once it gets larger. Disk space is managed at the file system level. Tablespaces exist but are only directories (<a href=\"/posts/postgresql/postgresql-dba-part-9-tablespaces/\">Part 9</a>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT pid, usename, datname, state, backend_type\n  FROM pg_stat_activity\n WHERE backend_type IN ('client backend','checkpointer','walwriter')\n ORDER BY pid;",
+    "caption": "pg_stat_activity, the V$SESSION of PostgreSQL"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  pid  | usename  | datname | state  |  backend_type  \n-------+----------+---------+--------+----------------\n 16828 |          |         |        | checkpointer\n 16831 |          |         |        | walwriter\n 16940 | postgres | erp     | active | client backend\n(3 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Like V$SESSION, pg_stat_activity shows background processes too; filter on <code class=\"inline-code\">backend_type = 'client backend'</code> for user sessions. The <code class=\"inline-code\">pid</code> is the Linux process ID you saw in Step 2, which is what <code class=\"inline-code\">pg_terminate_backend()</code> takes (<a href=\"/posts/postgresql/postgresql-dba-part-10-connections-sessions/\">Part 10</a>)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Redo, archiving and undo",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 8: Redo log switch and archivelog mode",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL's redo log is the WAL (write-ahead log, <a href=\"/posts/postgresql/postgresql-dba-part-15-wal-write-ahead-log/\">Part 15</a>). Instead of a few large online redo groups, it writes a stream of 16 MB segment files in <code class=\"inline-code\">pg_wal/</code>. <b>On db1, as postgres, connected to erp:</b>"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SHOW wal_level;\nSHOW archive_mode;\nSELECT pg_current_wal_lsn(), pg_walfile_name(pg_current_wal_lsn());\nSELECT pg_switch_wal();\nSELECT pg_walfile_name(pg_current_wal_lsn());",
+    "caption": "WAL position and a log switch"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " wal_level \n-----------\n replica\n(1 row)\n\n archive_mode \n--------------\n off\n(1 row)\n\n pg_current_wal_lsn |     pg_walfile_name      \n--------------------+--------------------------\n 0/1BCB448          | 000000010000000000000001\n(1 row)\n\n pg_switch_wal \n---------------\n 0/1BCB460\n(1 row)\n\n     pg_walfile_name      \n--------------------------\n 000000010000000000000002",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">archive_mode = off</code> is the default, which is NOARCHIVELOG in Oracle terms: you cannot do point-in-time recovery until you turn it on and set <code class=\"inline-code\">archive_command</code> (<a href=\"/posts/postgresql/postgresql-dba-part-19-wal-archiving/\">Part 19</a>). <code class=\"inline-code\">pg_current_wal_lsn()</code> is the current position in the WAL stream (a log sequence number, or LSN), the value you compare to measure replication lag, much as you compare SCNs in Oracle. <code class=\"inline-code\">pg_switch_wal()</code> is <code class=\"inline-code\">ALTER SYSTEM SWITCH LOGFILE</code>: the current segment is closed and the next one (…0002) starts."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 9: See where \"undo\" lives",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the biggest difference for an Oracle DBA. Watch what an UPDATE does to the physical location of a row. <code class=\"inline-code\">ctid</code> is the row's physical address (block, item), the closest thing to Oracle's ROWID, and <code class=\"inline-code\">xmin</code> is the transaction that created that row version (<a href=\"/posts/postgresql/postgresql-dba-part-11-mvcc-xmin-xmax/\">Part 11</a>)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT ctid, xmin, emp_id, first_name, salary\n  FROM hr.employees WHERE emp_id = 2;\nUPDATE hr.employees SET salary = 80000 WHERE emp_id = 2;\nSELECT ctid, xmin, emp_id, first_name, salary\n  FROM hr.employees WHERE emp_id = 2;",
+    "caption": "An UPDATE writes a new row version"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " ctid  | xmin | emp_id | first_name |  salary  \n-------+------+--------+------------+----------\n (0,2) |  756 |      2 | Ravi       | 78000.00\n(1 row)\n\nUPDATE 1\n ctid  | xmin | emp_id | first_name |  salary  \n-------+------+--------+------------+----------\n (0,5) |  757 |      2 | Ravi       | 80000.00",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The row moved from item 2 to item 5 of block 0. PostgreSQL did not overwrite the old row and copy the old value to undo, as Oracle would. It wrote a new version and left the old one (salary 78000) in the table as a <b>dead tuple</b>. Two lessons follow: a ctid is not a stable row ID, so never store it the way some Oracle code stores ROWIDs, and something has to remove the dead version."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT relname, n_live_tup, n_dead_tup\n  FROM pg_stat_user_tables WHERE relname = 'employees';",
+    "caption": "Count live and dead rows"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "  relname  | n_live_tup | n_dead_tup \n-----------+------------+------------\n employees |          4 |          1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "That something is VACUUM, usually run for you by autovacuum (<a href=\"/posts/postgresql/postgresql-dba-part-12-vacuum-autovacuum/\">Part 12</a>). Run it by hand to see the dead row go:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "VACUUM (VERBOSE) hr.employees;",
+    "caption": "Remove the dead row version"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "INFO:  vacuuming \"erp.hr.employees\"\nINFO:  finished vacuuming \"erp.hr.employees\": index scans: 0\npages: 0 removed, 1 remain, 1 scanned (100.00% of total), 0 eagerly scanned\ntuples: 1 removed, 4 remain, 0 are dead but not yet removable\n...",
+    "caption": "Output (first lines)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>Check it worked:</b> run the pg_stat_user_tables query again; n_dead_tup is now 0."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "What this means in practice: PostgreSQL 18 has no equivalent of <a href=\"/posts/plsql/ora-01555-snapshot-too-old/\">ORA-01555 snapshot too old</a>, because old versions stay in the table as long as a transaction might need them. (PostgreSQL 16 and older had an optional old_snapshot_threshold setting that could raise a similar error; it was removed in PostgreSQL 17.) The price is paid elsewhere. A session that keeps a transaction open for hours stops VACUUM from removing dead rows (they show up as \"dead but not yet removable\"), and tables and indexes grow. In Oracle you size and watch the undo tablespace; in PostgreSQL you watch autovacuum, long transactions and bloat. Rollback is also instant in PostgreSQL, because there is nothing to undo: the new versions simply never become visible."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "SQL habits to unlearn",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 10: Empty strings, DUAL and ROWNUM",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<b>On db1, connected to erp as postgres.</b> These come up in the first week of every migration."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SET search_path = hr, public;\nSELECT '' IS NULL AS empty_is_null, length('') AS len;\nSELECT coalesce(NULL, 'n/a') AS coalesce_result;\nSELECT * FROM dual;\nSELECT 'hello' AS greeting;\nSELECT emp_id, first_name, salary FROM employees\n ORDER BY salary DESC FETCH FIRST 2 ROWS ONLY;",
+    "caption": "Oracle habits tested in PostgreSQL"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " empty_is_null | len \n---------------+-----\n f             |   0\n(1 row)\n\n coalesce_result \n-----------------\n n/a\n(1 row)\n\nERROR:  relation \"dual\" does not exist\nLINE 1: SELECT * FROM dual;\n                      ^\n greeting \n----------\n hello\n(1 row)\n\n emp_id | first_name |  salary  \n--------+------------+----------\n      3 | Meena      | 81000.00\n      2 | Ravi       | 80000.00",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "unordered",
+    "items": [
+     {
+      "content": "<b>Empty string is not NULL.</b> In Oracle, '' is NULL. In PostgreSQL it is a real string of length 0. Code that tests <code class=\"inline-code\">col IS NULL</code> to find \"blank\" values must also test <code class=\"inline-code\">col = ''</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>NVL becomes COALESCE.</b> <code class=\"inline-code\">coalesce()</code> is standard SQL and works in both products.",
+      "items": []
+     },
+     {
+      "content": "<b>No DUAL table.</b> PostgreSQL allows SELECT without FROM, so <code class=\"inline-code\">SELECT now();</code> is enough.",
+      "items": []
+     },
+     {
+      "content": "<b>No ROWNUM.</b> Use <code class=\"inline-code\">FETCH FIRST n ROWS ONLY</code> (also valid in Oracle 12c and later) or <code class=\"inline-code\">LIMIT n</code>.",
+      "items": []
+     },
+     {
+      "content": "<b>SYSDATE becomes now() or current_date.</b> <code class=\"inline-code\">now()</code> returns the start time of the current transaction; use <code class=\"inline-code\">clock_timestamp()</code> when you need the time that keeps moving during a long transaction.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 11: Identifier case",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Oracle folds unquoted names to upper case. PostgreSQL folds them to <b>lower</b> case. Migration tools often create quoted mixed-case names, and then every query must quote them."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE \"Dept_Codes\" (code text);\nSELECT * FROM Dept_Codes;\nDROP TABLE \"Dept_Codes\";",
+    "caption": "Quoted names keep their case"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "CREATE TABLE\nERROR:  relation \"dept_codes\" does not exist\nLINE 1: SELECT * FROM Dept_Codes;\n                      ^\nDROP TABLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The unquoted <code class=\"inline-code\">Dept_Codes</code> became <code class=\"inline-code\">dept_codes</code>, which does not match the quoted table. The documentation's advice: always quote a name or never quote it. For PostgreSQL, the simplest rule is lower-case names with underscores and no quotes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 12: Transactions behave differently",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Two differences here matter for scripts and deployments. First, in Oracle every DDL statement commits the current transaction. In PostgreSQL, DDL is part of the transaction and can be rolled back:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nCREATE TABLE audit_tmp (id int);\nINSERT INTO audit_tmp VALUES (1);\nROLLBACK;\nSELECT to_regclass('hr.audit_tmp') AS audit_tmp_exists;",
+    "caption": "DDL inside a transaction"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nCREATE TABLE\nINSERT 0 1\nROLLBACK\n audit_tmp_exists \n------------------\n \n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">to_regclass()</code> returns NULL (an empty cell) because the table no longer exists. This is useful: wrap a release script in BEGIN and COMMIT, and a failure halfway leaves no half-built schema. (A few commands, such as CREATE DATABASE and CREATE INDEX CONCURRENTLY, cannot run inside a transaction block.)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Second, when a statement fails in Oracle, only that statement is rolled back and the transaction carries on. In PostgreSQL, an error puts the whole transaction into an aborted state:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nUPDATE employees SET salary = salary + 1000 WHERE emp_id = 1;\nSELECT 1/0;\nUPDATE employees SET salary = salary + 1000 WHERE emp_id = 3;\nCOMMIT;\nSELECT emp_id, salary FROM employees WHERE emp_id IN (1,3) ORDER BY emp_id;",
+    "caption": "One error aborts the whole transaction"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nUPDATE 1\nERROR:  division by zero\nERROR:  current transaction is aborted, commands ignored until end of transaction block\nROLLBACK\n emp_id |  salary  \n--------+----------\n      1 | 52000.00\n      3 | 81000.00",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "After the error, every statement is refused, and COMMIT turns into ROLLBACK (psql prints ROLLBACK). Neither salary changed. If you need Oracle-style recovery from one failing statement, use a SAVEPOINT before it and ROLLBACK TO SAVEPOINT after the error. Also remember that psql autocommits each statement unless you type BEGIN, while SQL*Plus waits for COMMIT."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "For PL/SQL developers, the porting chapter of the documentation lists more differences: there are no packages (use schemas to group functions), no package variables, and PL/pgSQL rolls back an EXCEPTION block's changes automatically. Core PostgreSQL also has no synonyms (search_path or views do the job), no optimizer hints and no autonomous transactions."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Your Oracle toolbox in PostgreSQL",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The day-to-day tools change names too. Each row links to the part of this series that covers the PostgreSQL side."
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "Oracle tool or feature",
+      "PostgreSQL equivalent",
+      "Series part"
+     ],
+     [
+      "SQL*Plus",
+      "psql",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-4-psql-commands/\">Part 4</a>"
+     ],
+     [
+      "sqlnet.ora / listener access rules",
+      "pg_hba.conf",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-6-pg-hba-conf-authentication/\">Part 6</a>"
+     ],
+     [
+      "Data Pump (expdp / impdp)",
+      "pg_dump, pg_dumpall, pg_restore",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-17-pg-dump-pg-restore/\">Part 17</a>"
+     ],
+     [
+      "RMAN",
+      "pg_basebackup for simple cases, pgBackRest for production",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-21-pgbackrest/\">Part 21</a>"
+     ],
+     [
+      "Flashback Database, RMAN point-in-time restore",
+      "Point-in-time recovery from base backup + archived WAL",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-20-point-in-time-recovery/\">Part 20</a>"
+     ],
+     [
+      "AWR / ASH top SQL",
+      "pg_stat_statements; sample pg_stat_activity yourself",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-25-pg-stat-statements/\">Part 25</a>"
+     ],
+     [
+      "Data Guard physical standby",
+      "Streaming replication (hot standby for read-only queries)",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-33-streaming-replication/\">Part 33</a>"
+     ],
+     [
+      "Data Guard broker, fast-start failover",
+      "Patroni (third-party)",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-38-patroni-high-availability/\">Part 38</a>"
+     ],
+     [
+      "GoldenGate / logical standby",
+      "Logical replication (publications and subscriptions)",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-37-logical-replication/\">Part 37</a>"
+     ],
+     [
+      "Unified auditing",
+      "pgAudit extension",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-42-pgaudit-auditing/\">Part 42</a>"
+     ],
+     [
+      "Profiles (password rules)",
+      "VALID UNTIL, passwordcheck module",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-43-password-policy-scram-secrets/\">Part 43</a>"
+     ],
+     [
+      "DBMS_SCHEDULER",
+      "cron on the server, or a scheduler extension",
+      "-"
+     ],
+     [
+      "RAC",
+      "No equivalent in core PostgreSQL; scale reads with standbys",
+      "<a href=\"/posts/postgresql/postgresql-dba-part-39-read-scaling-load-balancing/\">Part 39</a>"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "There is no RAC-style shared-disk cluster in PostgreSQL. High availability is built from standbys that each have their own copy of the data, and failover is handled by a tool such as Patroni."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes and how to fix them",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: relation \"dual\" does not exist",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Oracle scripts often use <code class=\"inline-code\">SELECT ... FROM dual</code>. Remove the <code class=\"inline-code\">FROM dual</code> clause. If you are porting a lot of code and need time, you can create a one-row view called dual, but fixing the code is cleaner."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: relation \"dept_codes\" does not exist",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The table was created with a quoted mixed-case or upper-case name (often by a migration tool), and the query does not quote it. Either quote every reference (<code class=\"inline-code\">\"Dept_Codes\"</code>) or rename the table once: <code class=\"inline-code\">ALTER TABLE \"Dept_Codes\" RENAME TO dept_codes;</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: current transaction is aborted, commands ignored until end of transaction block",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "An earlier statement in the same transaction failed. Scroll up to find the first error, fix it, then run <code class=\"inline-code\">ROLLBACK;</code> and start again. Code that expects Oracle's statement-level rollback should use SAVEPOINT. In psql you can also set <code class=\"inline-code\">\\set ON_ERROR_ROLLBACK interactive</code> so psql adds an automatic savepoint before each statement in interactive sessions."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "ERROR: permission denied for schema public",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Oracle DBAs often expect a new user to create tables anywhere it connects. Since PostgreSQL 15, ordinary users no longer have CREATE on the public schema. The fix is the pattern from Step 6: give each application user its own schema (<code class=\"inline-code\">CREATE SCHEMA app AUTHORIZATION app;</code>), or grant <code class=\"inline-code\">CREATE ON SCHEMA</code> explicitly."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sizing shared_buffers like the SGA",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Setting <code class=\"inline-code\">shared_buffers</code> to most of the RAM, the way you might size an SGA, leaves little for the Linux page cache that PostgreSQL also reads through, and for <code class=\"inline-code\">work_mem</code> in every session. Start from the guidance in <a href=\"/posts/postgresql/postgresql-dba-part-28-memory-tuning/\">Part 28</a>, and remember that <code class=\"inline-code\">shared_buffers</code> needs a restart (pending_restart in pg_settings)."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Ignoring VACUUM because Oracle has no such job",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Without undo, cleanup is your job. Never turn autovacuum off, and watch for sessions in <code class=\"inline-code\">idle in transaction</code> in pg_stat_activity: they hold back VACUUM on every table in the cluster, not just the ones they touched."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Practice exercise",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "ordered",
+    "items": [
+     {
+      "content": "Create an Oracle-style user and schema called <b>sales</b> in the erp database, create a table <code class=\"inline-code\">orders (order_id int, note text)</code> as that user without a schema prefix, and confirm with pg_tables that it landed in the sales schema.",
+      "items": []
+     },
+     {
+      "content": "Insert one row with <code class=\"inline-code\">note = ''</code> and one with <code class=\"inline-code\">note = NULL</code>, then count how many rows <code class=\"inline-code\">WHERE note IS NULL</code> returns. Predict the answer an Oracle database would give first.",
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "tip",
+    "title": "Practice answer",
+    "text": "Answer: as postgres in erp run <code class=\"inline-code\">CREATE ROLE sales LOGIN PASSWORD 'Change_me_456';</code>, <code class=\"inline-code\">CREATE SCHEMA sales AUTHORIZATION sales;</code>, <code class=\"inline-code\">SET ROLE sales;</code>, <code class=\"inline-code\">CREATE TABLE orders (order_id int, note text);</code>, <code class=\"inline-code\">INSERT INTO orders VALUES (1, ''), (2, NULL);</code>, <code class=\"inline-code\">SELECT count(*) FROM orders WHERE note IS NULL;</code> and <code class=\"inline-code\">RESET ROLE;</code>. <code class=\"inline-code\">SELECT schemaname FROM pg_tables WHERE tablename = 'orders';</code> returns sales. The count is 1 in PostgreSQL; Oracle would return 2, because there '' is stored as NULL. Clean up with <code class=\"inline-code\">DROP SCHEMA sales CASCADE;</code> and <code class=\"inline-code\">DROP ROLE sales;</code>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Quick reference",
+    "level": 2
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "bash",
+    "code": "# List clusters (like checking oratab)\npg_lsclusters\n# Background processes (like ps -ef | grep ora_)\nps -u postgres -o pid,cmd\n# SHUTDOWN IMMEDIATE / STARTUP equivalents\nsudo pg_ctlcluster 18 main stop -m fast\nsudo pg_ctlcluster 18 main start\n# Alert log equivalent\nsudo tail -n 50 /var/log/postgresql/postgresql-18-main.log\n# sqlplus / as sysdba equivalent\nsudo -u postgres psql\n# Memory settings (SGA / PGA equivalents)\nsudo -u postgres psql -c \"SELECT name, current_setting(name), context FROM pg_settings WHERE name IN ('shared_buffers','work_mem','maintenance_work_mem');\"\n# ALTER SYSTEM, reload, and check for pending restarts\nsudo -u postgres psql -c \"ALTER SYSTEM SET work_mem = '16MB';\" -c \"SELECT pg_reload_conf();\"\nsudo -u postgres psql -c \"SELECT name, pending_restart FROM pg_settings WHERE pending_restart;\"\nsudo -u postgres psql -c \"ALTER SYSTEM RESET work_mem;\" -c \"SELECT pg_reload_conf();\"\n# Oracle-style user + schema\nsudo -u postgres psql -d erp -c \"CREATE ROLE hr LOGIN PASSWORD 'Change_me_123';\" -c \"CREATE SCHEMA hr AUTHORIZATION hr;\"\n# V$SESSION equivalent\nsudo -u postgres psql -c \"SELECT pid, usename, datname, state FROM pg_stat_activity WHERE backend_type = 'client backend';\"\n# ALTER SYSTEM SWITCH LOGFILE equivalent\nsudo -u postgres psql -c \"SELECT pg_switch_wal();\"\n# Dead row versions (the PostgreSQL side of undo)\nsudo -u postgres psql -d erp -c \"SELECT relname, n_live_tup, n_dead_tup FROM pg_stat_user_tables;\"\n# Lab cleanup\nsudo -u postgres psql -c \"DROP DATABASE erp;\" -c \"DROP ROLE hr;\"",
+    "caption": "Every command from this part"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary and what's next",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "An Oracle instance maps to a PostgreSQL cluster (18 main): one postmaster, its child processes, one data directory and one port",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "SHUTDOWN NORMAL, IMMEDIATE and ABORT map to the smart, fast and immediate shutdown modes; fast is the default",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "shared_buffers is the buffer cache; work_mem is per operation, not a per-instance PGA total",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "ALTER SYSTEM writes postgresql.auto.conf; check pending_restart for settings that need a restart",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "A role is cluster-wide and a schema is per database; create both with the same name for Oracle behaviour",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "WAL is the redo log, archive_mode is archivelog mode, and pg_switch_wal() is a log switch",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "There is no undo: old row versions stay in the table until VACUUM removes them, so watch autovacuum and long transactions",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "'' is not NULL, there is no DUAL, names fold to lower case, DDL is transactional and one error aborts the whole transaction",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "In Part 52, the series finale, we put everything together as PostgreSQL DBA interview questions with worked answers."
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Oracle DBAs moving to PostgreSQL usually look for the undo tablespace first. There isn't one.\n\nPart 51 of my PostgreSQL DBA series maps Oracle concepts to PostgreSQL 18, with every command tested:\n\n→ Instance = cluster. SHUTDOWN IMMEDIATE is pg_ctlcluster 18 main stop -m fast, and the alert log is /var/log/postgresql/postgresql-18-main.log.\n→ A user is not a schema. Roles are cluster-wide, schemas are per database. CREATE SCHEMA hr AUTHORIZATION hr gives you Oracle behaviour through search_path.\n→ No undo. An UPDATE writes a new row version in the same table (the ctid changes) and VACUUM removes the old one later. No ORA-01555, but long transactions cause bloat.\n→ Redo is WAL, ARCHIVELOG is archive_mode, and ALTER SYSTEM SWITCH LOGFILE is SELECT pg_switch_wal().\n→ '' is not NULL, there is no DUAL, names fold to lower case, DDL can be rolled back, and one error aborts the whole transaction.\n\nWhich Oracle habit was hardest for you to drop in PostgreSQL?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #Oracle #DBA #Database",
+  "slides": [
+   {
+    "title": "From Oracle DBA to PostgreSQL DBA",
+    "body": "Instance, memory, redo, undo and users mapped to PostgreSQL 18"
+   },
+   {
+    "title": "Instance becomes a cluster",
+    "points": [
+     "One postmaster, child processes, one data directory, one port",
+     "LGWR is walwriter, CKPT is checkpointer, ARCn is archiver",
+     "SHUTDOWN IMMEDIATE is stop -m fast"
+    ]
+   },
+   {
+    "title": "A user is not a schema",
+    "points": [
+     "Roles belong to the whole cluster",
+     "Schemas belong to one database",
+     "Create both with the same name"
+    ],
+    "code": "CREATE ROLE hr LOGIN PASSWORD 'secret';\nCREATE SCHEMA hr AUTHORIZATION hr;\n-- search_path is \"$user\", public",
+    "lang": "postgresql"
+   },
+   {
+    "title": "There is no undo tablespace",
+    "body": "An UPDATE writes a new row version next to the old one. The ctid changes and the old version becomes a dead tuple until VACUUM removes it. No ORA-01555, but long transactions cause bloat."
+   },
+   {
+    "title": "Redo and archivelog",
+    "points": [
+     "Redo logs are 16 MB WAL files in pg_wal",
+     "ARCHIVELOG mode is archive_mode = on"
+    ],
+    "code": "SELECT pg_current_wal_lsn();\nSELECT pg_switch_wal();",
+    "lang": "postgresql"
+   },
+   {
+    "title": "SQL habits to unlearn",
+    "code": "SELECT '' IS NULL;   -- false\nSELECT now();        -- no DUAL\nSELECT * FROM employees\n FETCH FIRST 2 ROWS ONLY;\nBEGIN; CREATE TABLE t (id int);\nROLLBACK;            -- DDL undone",
+    "lang": "postgresql",
+    "points": [
+     "Unquoted names fold to lower case",
+     "One error aborts the whole transaction"
+    ]
+   }
+  ]
+ }
+}

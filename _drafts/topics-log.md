@@ -105,3 +105,4 @@
 - 2026-12-28 [PostgreSQL] postgresql troubleshooting guide -> _drafts/2026-12-28-postgresql-postgresql-dba-part-48-troubleshooting-common-errors.json
 - 2026-12-29 [PostgreSQL] rds postgresql superuser -> _drafts/2026-12-29-postgresql-postgresql-dba-part-49-managed-postgresql-rds-cloud-sql-azure.json
 - 2026-12-30 [PostgreSQL] postgresql dba daily checklist -> _drafts/2026-12-30-postgresql-postgresql-dba-part-50-capacity-planning-dba-checklist.json
+- 2026-12-31 [PostgreSQL] oracle dba to postgresql dba -> _drafts/2026-12-31-postgresql-postgresql-dba-part-51-oracle-dba-to-postgresql-dba.json
