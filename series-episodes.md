@@ -252,7 +252,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Use pg_stat_user_tables, pg_stat_progress_vacuum and logs; explain interpretation.
   - Format: Live SQL demo · Level: Intermediate
   - Hook: How to know whether autovacuum is keeping up.
-- [ ] Ep 059 | 2027-01-01 | Transaction ID Wraparound
+- [x] Ep 059 | 2027-01-01 | Transaction ID Wraparound (posted 2027-01-01 13:00, Buffer 6b35fcff6fcef7f14c6451ee)
   - Objective: Explain XID age, freezing, anti-wraparound vacuum and emergency risk; show monitoring query.
   - Format: Countdown visual · Level: Advanced
   - Hook: The PostgreSQL outage risk every DBA must monitor.
