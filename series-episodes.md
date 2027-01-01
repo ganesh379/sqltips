@@ -256,7 +256,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain XID age, freezing, anti-wraparound vacuum and emergency risk; show monitoring query.
   - Format: Countdown visual · Level: Advanced
   - Hook: The PostgreSQL outage risk every DBA must monitor.
-- [ ] Ep 060 | 2027-01-02 | Freeze and Visibility: VACUUM FREEZE
+- [x] Ep 060 | 2027-01-02 | Freeze and Visibility: VACUUM FREEZE (posted 2027-01-02 13:00, Buffer 6b373c40392b2fb2d387ab03)
   - Objective: Explain freezing and visibility horizon without recommending manual freeze as routine fix.
   - Format: Tuple lifecycle · Level: Advanced
   - Hook: Why does PostgreSQL freeze old transaction IDs?
