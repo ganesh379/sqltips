@@ -75,7 +75,7 @@ WORDS = {
     "waldump": "wall dump", "receivewal": "receive wall", "dumpall": "dump all",
     "statio": "stat I-O", "relfilenode": "rel file node", "fsm": "F-S-M", "vm": "V-M", "tblspc": "T-B-L-S-P-C", "filepath": "file path", "filenode": "file node", "pid": "P-I-D", "repack": "re-pack", "REPACK": "re-pack", "authid": "auth I-D", "rolpassword": "role password",
     "tableoid": "table O-I-D", "ctid": "C-T-I-D", "ctids": "C-T-I-Ds", "freespace": "free space", "pageinspect": "page inspect", "xmin": "X-min", "xmax": "X-max",
-    "relfrozenxid": "rel frozen X-I-D", "datfrozenxid": "dat frozen X-I-D",
+    "relfrozenxid": "rel frozen X-I-D", "datfrozenxid": "dat frozen X-I-D", "HEAP": "heap", "XMIN": "X-min", "FROZEN": "frozen",
     "pglz": "P-G L-Z", "seq": "seek",
     "walsender": "wall sender", "walreceiver": "wall receiver", "walwriter": "wall writer",
     # extensions, tools and related products
