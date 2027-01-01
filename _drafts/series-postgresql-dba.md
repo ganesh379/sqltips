@@ -50,3 +50,4 @@
 - Part 49 | postgresql-dba-part-49-managed-postgresql-rds-cloud-sql-azure | 2026-12-29
 - Part 50 | postgresql-dba-part-50-capacity-planning-dba-checklist | 2026-12-30
 - Part 51 | postgresql-dba-part-51-oracle-dba-to-postgresql-dba | 2026-12-31
+- Part 52 | postgresql-dba-part-52-interview-questions | 2027-01-01
