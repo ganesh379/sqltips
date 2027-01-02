@@ -94,3 +94,4 @@ One line per post: date | slot (IST) | channel | category | topic | folder | Buf
 - 2026-12-31 | 13:00 | Instagram | Series Ep 058 | Monitor Autovacuum and Vacuum Progress | reels/2026-12-31-1300 | 6b349d45ee76f8b08e5301fe
 - 2027-01-01 | 13:00 | Instagram | Series Ep 059 | Transaction ID Wraparound | reels/2027-01-01-1300 | 6b35fcff6fcef7f14c6451ee
 - 2027-01-02 | 13:00 | Instagram | Series Ep 060 | Freeze and Visibility: VACUUM FREEZE | reels/2027-01-02-1300 | 6b373c40392b2fb2d387ab03
+- 2027-01-03 | 13:00 | Instagram | Series Ep 061 | Table and Index Bloat | reels/2027-01-03-1300 | 6b3890a35871fb99d5d21499

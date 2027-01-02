@@ -260,7 +260,7 @@ Accuracy rule (from the plan): verify every claim against the official PostgreSQ
   - Objective: Explain freezing and visibility horizon without recommending manual freeze as routine fix.
   - Format: Tuple lifecycle · Level: Advanced
   - Hook: Why does PostgreSQL freeze old transaction IDs?
-- [ ] Ep 061 | 2027-01-03 | Table and Index Bloat
+- [x] Ep 061 | 2027-01-03 | Table and Index Bloat (posted 2027-01-03 13:00, Buffer 6b3890a35871fb99d5d21499)
   - Objective: Explain dead space, page density, measurement caveats and causes; avoid equating file size directly with bloat.
   - Format: Bloat visualization · Level: Advanced
   - Hook: Why is your table growing even after deleting rows?
