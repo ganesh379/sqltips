@@ -1,0 +1,972 @@
+{
+ "schemaVersion": 1,
+ "title": "PostgreSQL ON DELETE CASCADE: Examples, ALTER TABLE and Pitfalls",
+ "slug": "postgresql-on-delete-cascade",
+ "category": "postgresql",
+ "description": "How PostgreSQL ON DELETE CASCADE works, how to add it to an existing foreign key, SET NULL vs RESTRICT, and the mistakes that lose data. Real output.",
+ "focusKeyword": "postgresql on delete cascade",
+ "tags": [
+  "postgresql",
+  "foreign-key",
+  "constraints",
+  "delete"
+ ],
+ "related": [
+  "/posts/postgresql/postgresql-dba-part-27-index-strategy/",
+  "/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/",
+  "/posts/postgresql/postgresql-delete-duplicate-rows-but-keep-one/"
+ ],
+ "sources": [
+  {
+   "title": "PostgreSQL 18 docs: Constraints (5.5.5 Foreign Keys)",
+   "url": "https://www.postgresql.org/docs/18/ddl-constraints.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: CREATE TABLE (REFERENCES, referential actions, ENFORCED)",
+   "url": "https://www.postgresql.org/docs/18/sql-createtable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: ALTER TABLE (ADD ... NOT VALID, VALIDATE CONSTRAINT, ALTER CONSTRAINT, locks)",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: TRUNCATE",
+   "url": "https://www.postgresql.org/docs/18/sql-truncate.html"
+  },
+  {
+   "title": "PostgreSQL 18 docs: Dependency Tracking",
+   "url": "https://www.postgresql.org/docs/18/ddl-depend.html"
+  }
+ ],
+ "reviewNotes": "Regular Saturday article (the PostgreSQL DBA series finished with Part 52). IMPORTANT: NOT tested on PostgreSQL 18. postgresql-18 (18.7-1.pgdg24.04+5) from apt.postgresql.org could not be installed in this run: its dependency liburing2 lives in the Ubuntu archive, which this sandbox cannot reach, and a step to fetch the library another way was blocked. Per the fallback rule, all examples were run on the distribution package PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on Ubuntu 24.04.5 LTS, in the order shown, in a fresh database; outputs are real 16.16 output (psql: prefixes removed, trailing header spaces trimmed). Nothing used is version-specific (foreign keys, pg_constraint.confdeltype, NOT VALID/VALIDATE, TRUNCATE/DROP CASCADE behave the same in 18). The one block captioned '(expected output on 18; tested on 16)' is the SET NULL on NOT NULL error, because PostgreSQL 18 stores not-null constraints in pg_constraint and the wording could in principle differ; please re-run it on 18. Facts were checked against the PostgreSQL 18 documentation (/docs/18/). Statements to double-check: 'SET NULL/SET DEFAULT column lists since PostgreSQL 15' (from release notes memory, the 18 docs confirm the feature but not the version), and 'ALTER CONSTRAINT can change ENFORCED (new in 18)' (synopsis in 18 ALTER TABLE page). No article or draft on this site covered ON DELETE CASCADE before (only a one-line Oracle interview question).",
+ "generatedAt": "2027-01-02T13:00:00Z",
+ "blocks": [
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">ON DELETE CASCADE</code> tells PostgreSQL that when a parent row is deleted, every child row that references it through a foreign key must be deleted too, in the same statement. You add it to the foreign key, for example <code class=\"inline-code\">REFERENCES customers (customer_id) ON DELETE CASCADE</code>. Without it, PostgreSQL refuses to delete a parent row that still has children."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This tutorial shows the syntax, how to add cascading to a foreign key that already exists (PostgreSQL has no one-word switch for that), how to see what a delete will remove before you run it, and the mistakes that cause lost data or slow deletes. Every example was run in psql and the output is shown."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How ON DELETE CASCADE works",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A foreign key links a column in a child table (for example <b>orders.customer_id</b>) to a primary key or unique column in a parent table (<b>customers.customer_id</b>). The foreign key guarantees that every order points at a customer that exists."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The interesting question is what happens when you delete a customer who still has orders. That is decided by the foreign key's <b>referential action</b>, the <code class=\"inline-code\">ON DELETE</code> clause. PostgreSQL supports five:"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "ON DELETE action",
+      "What happens to child rows when the parent row is deleted"
+     ],
+     [
+      "NO ACTION (default)",
+      "The delete fails with an error if child rows still exist. The check can be deferred to the end of the transaction if the constraint is deferrable."
+     ],
+     [
+      "RESTRICT",
+      "The delete fails if child rows exist. Unlike NO ACTION, the check can never be deferred."
+     ],
+     [
+      "CASCADE",
+      "The child rows are deleted automatically."
+     ],
+     [
+      "SET NULL",
+      "The foreign key column(s) in the child rows are set to NULL."
+     ],
+     [
+      "SET DEFAULT",
+      "The foreign key column(s) are set to their column default. A parent row matching that default must exist, or the delete fails."
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The cascaded deletes run as part of your <code class=\"inline-code\">DELETE</code> statement, inside the same transaction. If the transaction rolls back, the child rows come back too. Cascading also chains: if orders cascade from customers and order items cascade from orders, deleting one customer removes that customer's orders and all their order items."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "There is a matching <code class=\"inline-code\">ON UPDATE</code> clause that fires when the referenced key value is changed. <code class=\"inline-code\">ON UPDATE CASCADE</code> copies the new key value into the child rows. It is used far less often, because primary keys rarely change."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Sample setup",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Create a small shop schema in a scratch database. Notice the different actions on purpose: orders use the default (no action), order items cascade from orders, and customers point at an account manager with SET NULL."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE employees (\n    emp_id integer PRIMARY KEY,\n    name   text NOT NULL\n);\n\nCREATE TABLE customers (\n    customer_id        integer PRIMARY KEY,\n    name               text NOT NULL,\n    account_manager_id integer REFERENCES employees (emp_id) ON DELETE SET NULL\n);\n\nCREATE TABLE orders (\n    order_id    integer PRIMARY KEY,\n    customer_id integer NOT NULL REFERENCES customers (customer_id),\n    order_date  date NOT NULL,\n    amount      numeric(10,2) NOT NULL\n);\n\nCREATE TABLE order_items (\n    item_id  integer PRIMARY KEY,\n    order_id integer NOT NULL REFERENCES orders (order_id) ON DELETE CASCADE,\n    product  text NOT NULL,\n    qty      integer NOT NULL\n);\n\nINSERT INTO employees VALUES (10, 'Rahul Nair'), (11, 'Priya Das');\n\nINSERT INTO customers VALUES\n  (1, 'Asha Rao',     10),\n  (2, 'Vikram Singh', 10),\n  (3, 'Meera Iyer',   11);\n\nINSERT INTO orders VALUES\n  (101, 1, '2026-12-01', 2500.00),\n  (102, 1, '2026-12-15',  899.00),\n  (103, 2, '2026-12-20', 1200.00),\n  (104, 3, '2026-12-22',  450.00);\n\nINSERT INTO order_items VALUES\n  (1, 101, 'Keyboard',  1),\n  (2, 101, 'Mouse',     2),\n  (3, 102, 'USB cable', 3),\n  (4, 103, 'Monitor',   1),\n  (5, 104, 'Webcam',    1);",
+    "caption": "Sample tables: employees, customers, orders, order_items"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 1: deleting a parent row with ON DELETE CASCADE",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The foreign key on <code class=\"inline-code\">order_items.order_id</code> was created with <code class=\"inline-code\">ON DELETE CASCADE</code>. Delete order 103 and then look for its items:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DELETE FROM orders WHERE order_id = 103 RETURNING *;\n\nSELECT * FROM order_items WHERE order_id = 103;",
+    "caption": "Delete an order; its items go with it"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": " order_id | customer_id | order_date | amount\n----------+-------------+------------+---------\n      103 |           2 | 2026-12-20 | 1200.00\n(1 row)\n\nDELETE 1\n\n item_id | order_id | product | qty\n---------+----------+---------+-----\n(0 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The command tag says <code class=\"inline-code\">DELETE 1</code> and <code class=\"inline-code\">RETURNING</code> shows only the order. The cascaded delete of item 4 (the monitor) is not counted and not returned, but the second query proves it is gone. Keep this in mind: the row count your application sees does not include cascaded rows."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 2: the error you get without CASCADE",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The foreign key from orders to customers uses the default action. Customer 1 has two orders, so this delete is refused:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DELETE FROM customers WHERE customer_id = 1;",
+    "caption": "Delete a customer who still has orders"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  update or delete on table \"customers\" violates foreign key constraint \"orders_customer_id_fkey\" on table \"orders\"\nDETAIL:  Key (customer_id)=(1) is still referenced from table \"orders\".",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "This is the foreign key doing its job. The error names the constraint (orders_customer_id_fkey) and the child table, which is exactly what you need for the next step. You now have two choices: delete the children yourself first, or change the foreign key so that PostgreSQL does it for you."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 3: add ON DELETE CASCADE to an existing foreign key",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL cannot change the action of an existing foreign key in place. <code class=\"inline-code\">ALTER TABLE ... ALTER CONSTRAINT</code> can only change whether a foreign key is deferrable and (new in PostgreSQL 18) whether it is enforced, not its ON DELETE action. So you drop the constraint and add it again with the new action."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 1: find the constraint name and its current action",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT conrelid::regclass   AS child_table,\n       conname              AS constraint_name,\n       confrelid::regclass  AS parent_table,\n       confdeltype          AS on_delete\n  FROM pg_constraint\n WHERE contype = 'f'\n   AND connamespace = 'public'::regnamespace\n ORDER BY 1;",
+    "caption": "List foreign keys and their ON DELETE action"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "child_table",
+      "constraint_name",
+      "parent_table",
+      "on_delete"
+     ],
+     [
+      "customers",
+      "customers_account_manager_id_fkey",
+      "employees",
+      "n"
+     ],
+     [
+      "orders",
+      "orders_customer_id_fkey",
+      "customers",
+      "a"
+     ],
+     [
+      "order_items",
+      "order_items_order_id_fkey",
+      "orders",
+      "c"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The <code class=\"inline-code\">confdeltype</code> column of the <code class=\"inline-code\">pg_constraint</code> catalog stores the action as one letter: <b>a</b> = no action, <b>r</b> = restrict, <b>c</b> = cascade, <b>n</b> = set null, <b>d</b> = set default. In psql you can also run <code class=\"inline-code\">\\d orders</code> and read the foreign key lines."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 2: drop and re-add the constraint in one statement",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nALTER TABLE orders\n  DROP CONSTRAINT orders_customer_id_fkey,\n  ADD CONSTRAINT orders_customer_id_fkey\n      FOREIGN KEY (customer_id) REFERENCES customers (customer_id)\n      ON DELETE CASCADE;\nCOMMIT;",
+    "caption": "Replace the foreign key with a cascading one"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "BEGIN\nALTER TABLE\nCOMMIT",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Putting both subcommands in one <code class=\"inline-code\">ALTER TABLE</code>, inside a transaction, means there is no moment where orders has no foreign key at all. Keeping the same constraint name means error messages and monitoring scripts stay the same."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Step 3: check the new definition",
+    "level": 3
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT conname, pg_get_constraintdef(oid) AS definition\n  FROM pg_constraint\n WHERE conrelid = 'orders'::regclass AND contype = 'f';",
+    "caption": "Confirm the new action"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "         conname         |                                  definition\n-------------------------+-------------------------------------------------------------------------------\n orders_customer_id_fkey | FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "warning",
+    "title": "Locking on big tables",
+    "text": "Re-adding a foreign key makes PostgreSQL scan the whole child table to check every existing row, and the combined <code class=\"inline-code\">ALTER TABLE</code> holds the strictest lock any of its subcommands needs (<code class=\"inline-code\">DROP CONSTRAINT</code> takes an ACCESS EXCLUSIVE lock), so reads and writes on orders wait until it finishes. On a large table, use the NOT VALID method in the best practices section below."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 4: see what a cascading delete will remove before you run it",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "A cascading delete can remove far more rows than the one you named. Before deleting customer 1, count the rows each level will lose:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT (SELECT count(*) FROM orders WHERE customer_id = 1) AS orders_to_delete,\n       (SELECT count(*) FROM order_items oi\n          JOIN orders o USING (order_id)\n         WHERE o.customer_id = 1) AS items_to_delete;",
+    "caption": "Preview the rows a cascade will delete"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "orders_to_delete",
+      "items_to_delete"
+     ],
+     [
+      "2",
+      "3"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Then run the delete inside a transaction, check the result, and only commit when it matches what you expected:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nDELETE FROM customers WHERE customer_id = 1;\nSELECT count(*) AS orders_left FROM orders WHERE customer_id = 1;\nSELECT count(*) AS items_left FROM order_items WHERE order_id IN (101, 102);\nROLLBACK;   -- or COMMIT when you are sure\n\nSELECT count(*) AS orders_after_rollback FROM orders WHERE customer_id = 1;",
+    "caption": "Test a cascading delete safely"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DELETE 1\n orders_left\n-------------\n           0\n\n items_left\n------------\n          0\n\nROLLBACK\n orders_after_rollback\n-----------------------\n                     2",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Inside the transaction both orders and all three items were gone, one level through orders and the next level through order_items. After ROLLBACK the orders are back, because cascaded deletes belong to the same transaction as the statement that caused them."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Now delete for real and look at what remains:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DELETE FROM customers WHERE customer_id = 1;\nSELECT * FROM orders ORDER BY order_id;\nSELECT * FROM order_items ORDER BY item_id;",
+    "caption": "Commit the cascading delete"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DELETE 1\n order_id | customer_id | order_date | amount\n----------+-------------+------------+--------\n      104 |           3 | 2026-12-22 | 450.00\n(1 row)\n\n item_id | order_id | product | qty\n---------+----------+---------+-----\n       5 |      104 | Webcam  |   1\n(1 row)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Only Meera's order and its webcam are left. (Order 103 and its item were removed in Example 1.)"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Example 5: ON DELETE SET NULL instead of deleting",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Cascading is right for rows that have no meaning without their parent, like order items. It is wrong for rows that should survive. A customer should not disappear because their account manager left the company. For that, <code class=\"inline-code\">ON DELETE SET NULL</code> keeps the child row and clears the link:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DELETE FROM employees WHERE emp_id = 10;\nSELECT * FROM customers ORDER BY customer_id;",
+    "caption": "Delete an employee referenced with SET NULL"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "DELETE 1\n customer_id |     name     | account_manager_id\n-------------+--------------+--------------------\n           2 | Vikram Singh |\n           3 | Meera Iyer   |                 11\n(2 rows)",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Vikram is still a customer; his account_manager_id is now NULL (shown as blank by psql), so someone can assign a new manager later."
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Since PostgreSQL 15, SET NULL and SET DEFAULT on delete can take a column list, for example <code class=\"inline-code\">FOREIGN KEY (tenant_id, author_id) REFERENCES users ON DELETE SET NULL (author_id)</code>. Only the listed columns are cleared. This matters for multi-column keys where one column (tenant_id here) is also part of the child's primary key and must never become NULL. Column lists are allowed only for ON DELETE, not ON UPDATE."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "CASCADE in TRUNCATE and DROP TABLE is a different thing",
+    "level": 2
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The word CASCADE also appears in <code class=\"inline-code\">TRUNCATE</code> and <code class=\"inline-code\">DROP TABLE</code>, and people mix them up. They do not depend on the foreign key's ON DELETE action at all."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "TRUNCATE customers;",
+    "caption": "TRUNCATE a table that other tables reference"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  cannot truncate a table referenced in a foreign key constraint\nDETAIL:  Table \"orders\" references \"customers\".\nHINT:  Truncate table \"orders\" at the same time, or use TRUNCATE ... CASCADE.",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nTRUNCATE customers CASCADE;\nROLLBACK;",
+    "caption": "TRUNCATE ... CASCADE empties every referencing table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  truncate cascades to table \"orders\"\nNOTICE:  truncate cascades to table \"order_items\"\nTRUNCATE TABLE",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">TRUNCATE ... CASCADE</code> empties every table that references customers, and every table that references those, completely, not just matching rows. It also does not fire ON DELETE triggers. Treat it as a very blunt tool."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nDROP TABLE customers CASCADE;\nSELECT count(*) AS orders_still_there FROM orders;\nROLLBACK;",
+    "caption": "DROP TABLE ... CASCADE removes the constraint, not the child table"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "NOTICE:  drop cascades to constraint orders_customer_id_fkey on table orders\nDROP TABLE\n orders_still_there\n--------------------\n                  1",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "<code class=\"inline-code\">DROP TABLE ... CASCADE</code> drops the parent table and the foreign key constraints that point at it. The orders table and its rows stay; they simply lose their foreign key."
+   }
+  },
+  {
+   "type": "callout",
+   "data": {
+    "type": "danger",
+    "title": "Before you TRUNCATE ... CASCADE",
+    "text": "TRUNCATE ... CASCADE can wipe tables you did not name. Run it only inside a transaction you can roll back, read the NOTICE lines, and never run it on production data without a tested backup."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Common mistakes",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "1. Writing CASCADE in the DELETE statement",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "There is no CASCADE option on DELETE. The behaviour lives in the foreign key definition."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DELETE FROM customers WHERE customer_id = 2 CASCADE;",
+    "caption": "This is not valid SQL"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  syntax error at or near \"CASCADE\"\nLINE 1: DELETE FROM customers WHERE customer_id = 2 CASCADE;\n                                                    ^",
+    "caption": "Output"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Fix: change the foreign key as in Example 3, or delete the child rows first in the same transaction."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "2. SET NULL on a NOT NULL column",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "If the child column is NOT NULL, SET NULL cannot work, and PostgreSQL only finds out when you delete a parent row:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE TABLE payments (\n    payment_id integer PRIMARY KEY,\n    order_id   integer NOT NULL REFERENCES orders (order_id) ON DELETE SET NULL,\n    paid       numeric(10,2) NOT NULL\n);\nINSERT INTO payments VALUES (1, 104, 450.00);\nDELETE FROM orders WHERE order_id = 104;",
+    "caption": "A foreign key action that can never succeed"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "text",
+    "code": "ERROR:  null value in column \"order_id\" of relation \"payments\" violates not-null constraint\nDETAIL:  Failing row contains (1, null, 450.00).\nCONTEXT:  SQL statement \"UPDATE ONLY \"public\".\"payments\" SET \"order_id\" = NULL WHERE $1 OPERATOR(pg_catalog.=) \"order_id\"\"",
+    "caption": "Output (expected output on 18; tested on 16)"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The CONTEXT line shows how the action works internally: PostgreSQL runs an UPDATE on the child table. Fix: drop NOT NULL from the column, or choose a different action (RESTRICT is usually right for payments, which you should not lose)."
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "DROP TABLE payments;",
+    "caption": "Clean up the broken example before continuing"
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "3. Cascading into data you must keep",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Putting ON DELETE CASCADE on every foreign key is convenient until someone deletes a customer and the invoices, payments and audit rows vanish with it. Use CASCADE only for child rows that are part of the parent (order items, addresses of a user). Use RESTRICT or NO ACTION for financial and audit records, and soft-delete the parent (an is_active flag) if the business needs to hide it."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "4. Thinking RETURNING or the row count shows everything deleted",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "As Example 1 showed, the DELETE count and RETURNING cover only the table you named. If you need a record of cascaded rows, count them first (Example 4) or capture them with a trigger on the child table."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Performance tips and best practices",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Index the foreign key column in the child table",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "PostgreSQL creates an index for a primary key automatically, but not for the referencing column of a foreign key. Every parent delete has to look for matching child rows, so without an index each deleted parent row can mean a scan of the whole child table. Deleting many parents from a big parent table then becomes very slow. This query lists foreign keys whose columns are not at the start of any index on the child table:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "SELECT c.conrelid::regclass AS child_table,\n       c.conname            AS constraint_name,\n       pg_get_constraintdef(c.oid) AS definition\n  FROM pg_constraint c\n WHERE c.contype = 'f'\n   AND NOT EXISTS (\n         SELECT 1\n           FROM pg_index i\n          WHERE i.indrelid = c.conrelid\n            AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey\n       )\n ORDER BY 1;",
+    "caption": "Find foreign keys without a supporting index"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "child_table",
+      "constraint_name",
+      "definition"
+     ],
+     [
+      "customers",
+      "customers_account_manager_id_fkey",
+      "FOREIGN KEY (account_manager_id) REFERENCES employees(emp_id) ON DELETE SET NULL"
+     ],
+     [
+      "orders",
+      "orders_customer_id_fkey",
+      "FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE"
+     ],
+     [
+      "order_items",
+      "order_items_order_id_fkey",
+      "FOREIGN KEY (order_id) REFERENCES orders(order_id) ON DELETE CASCADE"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "CREATE INDEX orders_customer_id_idx ON orders (customer_id);\nCREATE INDEX order_items_order_id_idx ON order_items (order_id);\nCREATE INDEX customers_account_manager_id_idx ON customers (account_manager_id);",
+    "caption": "Add the missing indexes"
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "On a busy production table, use <code class=\"inline-code\">CREATE INDEX CONCURRENTLY</code> so writes are not blocked while the index builds. See the <a href=\"/posts/postgresql/postgresql-dba-part-27-index-strategy/\">index strategy guide</a> for more on choosing indexes."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Change a foreign key on a large table with NOT VALID",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "To switch a big table to CASCADE without a long lock, add the new constraint as <code class=\"inline-code\">NOT VALID</code>, which skips the check of existing rows, and validate it in a separate step:"
+   }
+  },
+  {
+   "type": "sqlcode",
+   "data": {
+    "language": "postgresql",
+    "code": "BEGIN;\nALTER TABLE order_items\n  DROP CONSTRAINT order_items_order_id_fkey,\n  ADD CONSTRAINT order_items_order_id_fkey\n      FOREIGN KEY (order_id) REFERENCES orders (order_id)\n      ON DELETE CASCADE NOT VALID;\nCOMMIT;\n\nALTER TABLE order_items VALIDATE CONSTRAINT order_items_order_id_fkey;\n\nSELECT conname, convalidated\n  FROM pg_constraint\n WHERE conname = 'order_items_order_id_fkey';",
+    "caption": "Swap the action without a long table scan under a strong lock"
+   }
+  },
+  {
+   "type": "table",
+   "data": {
+    "withHeadings": true,
+    "content": [
+     [
+      "conname",
+      "convalidated"
+     ],
+     [
+      "order_items_order_id_fkey",
+      "t"
+     ]
+    ]
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "The first transaction is quick because it does not scan the table, and new inserts and updates are checked from that moment. <code class=\"inline-code\">VALIDATE CONSTRAINT</code> then scans the existing rows while holding only a SHARE UPDATE EXCLUSIVE lock on order_items (plus a ROW SHARE lock on orders), so normal reads and writes keep running. The cascade action itself works as soon as the constraint exists, validated or not. If the first step has to wait for locks, see <a href=\"/posts/postgresql/postgresql-dba-part-29-locks-blocking-deadlocks/\">locks, blocking and deadlocks</a>."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Delete large amounts in batches",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "One DELETE that cascades into millions of child rows runs as a single long transaction, holds row locks until it ends and produces a lot of WAL. For big clean-ups, delete parents in batches (for example a few thousand ids per transaction) so each transaction stays short."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Frequently asked questions",
+    "level": 2
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "How do I add ON DELETE CASCADE to an existing foreign key in PostgreSQL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Drop the constraint and add it back with the new action in one <code class=\"inline-code\">ALTER TABLE</code>: <code class=\"inline-code\">ALTER TABLE orders DROP CONSTRAINT orders_customer_id_fkey, ADD CONSTRAINT orders_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers (customer_id) ON DELETE CASCADE;</code> Find the constraint name in pg_constraint or with \\d in psql. There is no ALTER CONSTRAINT option for the ON DELETE action."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Is ON DELETE CASCADE a good idea?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Yes for child rows that only exist as part of the parent, such as order lines or a user's settings. No for records you must keep, such as payments, invoices and audit logs. There, RESTRICT or NO ACTION protects you from deleting history by accident."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between ON DELETE CASCADE and ON DELETE SET NULL?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "CASCADE deletes the child rows. SET NULL keeps them and sets the foreign key column to NULL, which requires that column to allow NULLs."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "What is the difference between RESTRICT and NO ACTION?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "Both stop you deleting a parent that still has children. NO ACTION, the default, can be deferred to the end of the transaction on a deferrable constraint, so other statements get a chance to fix the children first. RESTRICT is checked immediately and can never be deferred."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Does ON DELETE CASCADE work with TRUNCATE?",
+    "level": 3
+   }
+  },
+  {
+   "type": "paragraph",
+   "data": {
+    "text": "No. TRUNCATE does not delete rows one by one and ignores the ON DELETE action. TRUNCATE on a referenced table fails unless you list the child tables too or add CASCADE, which empties the child tables completely."
+   }
+  },
+  {
+   "type": "header",
+   "data": {
+    "text": "Summary",
+    "level": 2
+   }
+  },
+  {
+   "type": "list",
+   "data": {
+    "style": "checklist",
+    "items": [
+     {
+      "content": "<code class=\"inline-code\">ON DELETE CASCADE</code> is part of the foreign key, not of the DELETE statement.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "The default action is NO ACTION, which raises an error while child rows exist.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "To change the action, drop and re-add the constraint in one ALTER TABLE; check confdeltype in pg_constraint.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Preview the rows a cascade will remove and test the delete inside a transaction.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Use SET NULL or RESTRICT for rows that must survive, and never SET NULL on a NOT NULL column.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "Index every foreign key column in the child table so cascading deletes stay fast.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "On large tables, add the new constraint as NOT VALID and run VALIDATE CONSTRAINT separately.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     },
+     {
+      "content": "CASCADE in TRUNCATE and DROP TABLE is different: TRUNCATE empties child tables, DROP removes the constraints.",
+      "meta": {
+       "checked": true
+      },
+      "items": []
+     }
+    ]
+   }
+  }
+ ],
+ "linkedin": {
+  "post": "Your DELETE said \"DELETE 1\". It actually removed rows from three tables. That is ON DELETE CASCADE at work.\n\nWhat every PostgreSQL developer should know about it:\n\n→ CASCADE lives in the foreign key, not in DELETE. DELETE ... CASCADE is a syntax error.\n→ The default is NO ACTION: the delete fails with \"violates foreign key constraint\" while child rows exist.\n→ You cannot switch an existing foreign key to CASCADE. Drop and re-add it in one ALTER TABLE.\n→ The DELETE count and RETURNING show only the parent rows. Count the children first, then test inside BEGIN ... ROLLBACK.\n→ PostgreSQL does not index the child column for you. Without that index, every cascading delete scans the child table.\n\nAnd keep CASCADE away from payments and audit tables. Use RESTRICT or SET NULL where rows must survive.\n\nWhich action do you use most on your foreign keys: CASCADE, RESTRICT or SET NULL?\n\nFull tutorial with examples: link in the first comment.\n#PostgreSQL #SQL #Database #DBA",
+  "slides": [
+   {
+    "title": "PostgreSQL ON DELETE CASCADE",
+    "body": "Syntax, changing existing keys, and the traps that lose data"
+   },
+   {
+    "title": "Five ON DELETE actions",
+    "points": [
+     "NO ACTION (default): error while children exist",
+     "RESTRICT: error, never deferred",
+     "CASCADE: child rows are deleted too",
+     "SET NULL / SET DEFAULT: child rows kept, link cleared"
+    ]
+   },
+   {
+    "title": "Declare it on the foreign key",
+    "code": "CREATE TABLE order_items (\n  item_id  integer PRIMARY KEY,\n  order_id integer NOT NULL\n    REFERENCES orders (order_id)\n    ON DELETE CASCADE,\n  product  text NOT NULL\n);",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Change an existing foreign key",
+    "code": "ALTER TABLE orders\n  DROP CONSTRAINT orders_customer_id_fkey,\n  ADD CONSTRAINT orders_customer_id_fkey\n    FOREIGN KEY (customer_id)\n    REFERENCES customers (customer_id)\n    ON DELETE CASCADE;",
+    "lang": "postgresql"
+   },
+   {
+    "title": "Test before you commit",
+    "points": [
+     "DELETE count and RETURNING show only the parent rows",
+     "Count child rows first",
+     "Run the delete inside BEGIN, check, then COMMIT or ROLLBACK"
+    ]
+   },
+   {
+    "title": "Index the child column",
+    "body": "PostgreSQL indexes primary keys, not foreign key columns. Without an index on orders (customer_id), each deleted customer means a scan of orders. On big tables add new keys as NOT VALID, then VALIDATE CONSTRAINT."
+   }
+  ]
+ }
+}

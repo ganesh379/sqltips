@@ -107,3 +107,4 @@
 - 2026-12-30 [PostgreSQL] postgresql dba daily checklist -> _drafts/2026-12-30-postgresql-postgresql-dba-part-50-capacity-planning-dba-checklist.json
 - 2026-12-31 [PostgreSQL] oracle dba to postgresql dba -> _drafts/2026-12-31-postgresql-postgresql-dba-part-51-oracle-dba-to-postgresql-dba.json
 - 2027-01-01 [PostgreSQL] postgresql dba interview questions and answers -> _drafts/2027-01-01-postgresql-postgresql-dba-part-52-interview-questions.json
+- 2027-01-02 [PostgreSQL] postgresql on delete cascade -> _drafts/2027-01-02-postgresql-postgresql-on-delete-cascade.json
